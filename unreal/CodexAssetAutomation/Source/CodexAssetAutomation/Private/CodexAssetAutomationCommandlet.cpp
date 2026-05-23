@@ -1604,15 +1604,25 @@ TSharedRef<FJsonObject> ImportAssetsIntoSandbox(const TSharedPtr<FJsonObject>& R
         FString SourceFile;
         FString DestinationPath;
         FString QuarantineId;
+        FString ImportKind;
+        FString SkeletonAssetPath;
         bool bReplaceExisting = false;
         Import->TryGetStringField(TEXT("source_file"), SourceFile);
         Import->TryGetStringField(TEXT("destination_path"), DestinationPath);
         Import->TryGetStringField(TEXT("quarantine_id"), QuarantineId);
+        Import->TryGetStringField(TEXT("import_kind"), ImportKind);
+        Import->TryGetStringField(TEXT("skeleton_asset"), SkeletonAssetPath);
         Import->TryGetBoolField(TEXT("replace_existing"), bReplaceExisting);
+        ImportKind = NormalizeImportKind(ImportKind);
 
         Group->SetStringField(TEXT("source_file"), SourceFile);
         Group->SetStringField(TEXT("destination_path"), DestinationPath);
         Group->SetStringField(TEXT("quarantine_id"), QuarantineId);
+        Group->SetStringField(TEXT("import_kind"), ImportKind);
+        if (!SkeletonAssetPath.IsEmpty())
+        {
+            Group->SetStringField(TEXT("skeleton_asset"), SkeletonAssetPath);
+        }
         Group->SetBoolField(TEXT("replace_existing"), bReplaceExisting);
 
         if (!IFileManager::Get().FileExists(*SourceFile))
