@@ -867,9 +867,12 @@ Commands:
             $"-Out={outPath}",
             "-unattended",
             "-nop4",
-            "-NoSplash",
-            "-NoSound"
+            "-NoSplash"
         };
+        if (!mode.Equals("ImportAssets", StringComparison.OrdinalIgnoreCase))
+        {
+            args.Add("-NoSound");
+        }
         if (mode.Equals("Observe", StringComparison.OrdinalIgnoreCase))
         {
             args.Add("-AllowCommandletRendering");

@@ -21,6 +21,7 @@
 #include "Factories/FbxSkeletalMeshImportData.h"
 #include "Factories/FbxStaticMeshImportData.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "IAssetTools.h"
 #include "ImageUtils.h"
 #include "Materials/MaterialInterface.h"
@@ -32,6 +33,7 @@
 #include "Misc/ObjectThumbnail.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Modules/ModuleManager.h"
 #include "ObjectTools.h"
 #include "PackageMigrationContext.h"
 #include "Serialization/JsonReader.h"
@@ -1536,7 +1538,19 @@ bool ImportWithAssetTask(
         return false;
     }
 
+    const FString Extension = FPaths::GetExtension(SourceFile).ToLower();
+    if (Extension == TEXT("wav") || Extension == TEXT("ogg") || Extension == TEXT("flac") || Extension == TEXT("aif") || Extension == TEXT("aiff"))
+    {
+        FModuleManager::Get().LoadModule(TEXT("BinkAudioDecoder"));
+        FModuleManager::Get().LoadModule(TEXT("AudioFormatBink"));
+    }
+
     FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools"));
+    if (IConsoleVariable* SyncToBrowserCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Interchange.FeatureFlags.Import.SyncToBrowser")))
+    {
+        SyncToBrowserCVar->Set(false, ECVF_SetByCode);
+    }
+
     TArray<UAssetImportTask*> Tasks;
     Tasks.Add(Task);
     AssetToolsModule.Get().ImportAssetTasks(Tasks);
