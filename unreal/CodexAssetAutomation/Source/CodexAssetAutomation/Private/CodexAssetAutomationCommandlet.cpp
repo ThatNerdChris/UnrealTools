@@ -3,9 +3,11 @@
 #include "CodexAssetAutomationBPLibrary.h"
 
 #include "Animation/AnimSequence.h"
+#include "Animation/Skeleton.h"
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "AssetImportTask.h"
 #include "AssetToolsModule.h"
 #include "Dom/JsonObject.h"
 #include "Engine/Blueprint.h"
@@ -14,6 +16,10 @@
 #include "Engine/Texture2D.h"
 #include "Editor.h"
 #include "FileHelpers.h"
+#include "Factories/FbxAnimSequenceImportData.h"
+#include "Factories/FbxImportUI.h"
+#include "Factories/FbxSkeletalMeshImportData.h"
+#include "Factories/FbxStaticMeshImportData.h"
 #include "HAL/FileManager.h"
 #include "IAssetTools.h"
 #include "ImageUtils.h"
@@ -1346,6 +1352,217 @@ TSharedRef<FJsonObject> RenderObservationThumbnail(UObject* Asset, const FAssetD
     Image->SetNumberField(TEXT("height"), Thumbnail.GetImageHeight());
     Image->SetNumberField(TEXT("bytes"), static_cast<double>(Bytes));
     return Image;
+}
+
+bool IsImageImportExtension(const FString& SourceFile)
+{
+    const FString Extension = FPaths::GetExtension(SourceFile).ToLower();
+    return Extension == TEXT("png")
+        || Extension == TEXT("jpg")
+        || Extension == TEXT("jpeg")
+        || Extension == TEXT("bmp")
+        || Extension == TEXT("exr")
+        || Extension == TEXT("hdr")
+        || Extension == TEXT("tga");
+}
+
+FString NormalizeImportKind(FString ImportKind)
+{
+    ImportKind.TrimStartAndEndInline();
+    ImportKind = ImportKind.ToLower();
+    ImportKind.ReplaceInline(TEXT("-"), TEXT("_"));
+    return ImportKind.IsEmpty() ? TEXT("auto") : ImportKind;
+}
+
+void AppendImportedAssetRecord(UObject* ImportedAsset, TArray<UPackage*>& PackagesToSave, TArray<TSharedPtr<FJsonValue>>& ImportedAssetObjects)
+{
+    if (!IsValid(ImportedAsset))
+    {
+        return;
+    }
+
+    UPackage* ImportedPackage = ImportedAsset->GetOutermost();
+    if (ImportedPackage != nullptr)
+    {
+        PackagesToSave.AddUnique(ImportedPackage);
+    }
+
+    TSharedRef<FJsonObject> AssetObject = MakeShared<FJsonObject>();
+    AssetObject->SetStringField(TEXT("object_path"), ImportedAsset->GetPathName());
+    AssetObject->SetStringField(TEXT("package"), ImportedPackage != nullptr ? ImportedPackage->GetName() : FString());
+    AssetObject->SetStringField(TEXT("asset_class"), ImportedAsset->GetClass() ? ImportedAsset->GetClass()->GetName() : FString());
+    AssetObject->SetStringField(TEXT("domain"), DomainForAsset(ImportedAsset));
+    if (ImportedPackage != nullptr)
+    {
+        AssetObject->SetStringField(TEXT("package_file"), FPackageName::LongPackageNameToFilename(ImportedPackage->GetName(), FPackageName::GetAssetPackageExtension()));
+    }
+    ImportedAssetObjects.Add(JsonObjectValue(AssetObject));
+}
+
+bool LoadSkeletonForImport(const FString& SkeletonAssetPath, USkeleton*& OutSkeleton, FString& OutFailureReason)
+{
+    OutSkeleton = nullptr;
+    if (SkeletonAssetPath.IsEmpty())
+    {
+        OutFailureReason = TEXT("Animation FBX import requires a --skeleton /Game/... skeleton asset");
+        return false;
+    }
+
+    FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+    FAssetData SkeletonAssetData;
+    UObject* SkeletonObject = LoadAssetFromPath(AssetRegistryModule.Get(), SkeletonAssetPath, SkeletonAssetData);
+    OutSkeleton = Cast<USkeleton>(SkeletonObject);
+    if (!IsValid(OutSkeleton))
+    {
+        OutFailureReason = FString::Printf(TEXT("Skeleton asset could not be loaded or is not a USkeleton: %s"), *SkeletonAssetPath);
+        return false;
+    }
+    return true;
+}
+
+bool ConfigureFbxImportTask(UAssetImportTask* Task, const FString& ImportKind, const FString& SkeletonAssetPath, FString& OutFailureReason)
+{
+    if (!Task)
+    {
+        OutFailureReason = TEXT("Import task was not allocated");
+        return false;
+    }
+
+    if (!FPaths::GetExtension(Task->Filename).Equals(TEXT("fbx"), ESearchCase::IgnoreCase))
+    {
+        return true;
+    }
+
+    const FString Kind = NormalizeImportKind(ImportKind);
+    UFbxImportUI* Options = NewObject<UFbxImportUI>(Task);
+    Options->ResetToDefault();
+    Options->bAutomatedImportShouldDetectType = Kind == TEXT("auto");
+    Options->bImportMaterials = false;
+    Options->bImportTextures = false;
+    Options->bOverrideFullName = true;
+
+    if (Kind == TEXT("auto"))
+    {
+        Task->Options = Options;
+        return true;
+    }
+
+    if (Kind == TEXT("static_mesh") || Kind == TEXT("staticmesh"))
+    {
+        Options->OriginalImportType = FBXIT_StaticMesh;
+        Options->MeshTypeToImport = FBXIT_StaticMesh;
+        Options->bAutomatedImportShouldDetectType = false;
+        Options->bImportAsSkeletal = false;
+        Options->bImportMesh = true;
+        Options->bImportAnimations = false;
+        if (Options->StaticMeshImportData)
+        {
+            Options->StaticMeshImportData->bGenerateLightmapUVs = true;
+            Options->StaticMeshImportData->bAutoGenerateCollision = true;
+            Options->StaticMeshImportData->bCombineMeshes = true;
+            Options->StaticMeshImportData->bOneConvexHullPerUCX = false;
+        }
+        Task->Options = Options;
+        return true;
+    }
+
+    if (Kind == TEXT("skeletal_mesh") || Kind == TEXT("skeletalmesh"))
+    {
+        Options->OriginalImportType = FBXIT_SkeletalMesh;
+        Options->MeshTypeToImport = FBXIT_SkeletalMesh;
+        Options->bAutomatedImportShouldDetectType = false;
+        Options->bImportAsSkeletal = true;
+        Options->bImportMesh = true;
+        Options->bImportAnimations = false;
+        Options->bCreatePhysicsAsset = true;
+        if (Options->SkeletalMeshImportData)
+        {
+            Options->SkeletalMeshImportData->bImportMeshLODs = true;
+        }
+        Task->Options = Options;
+        return true;
+    }
+
+    if (Kind == TEXT("animation") || Kind == TEXT("anim_sequence") || Kind == TEXT("animsequence"))
+    {
+        USkeleton* Skeleton = nullptr;
+        if (!LoadSkeletonForImport(SkeletonAssetPath, Skeleton, OutFailureReason))
+        {
+            return false;
+        }
+
+        Options->OriginalImportType = FBXIT_Animation;
+        Options->MeshTypeToImport = FBXIT_Animation;
+        Options->bAutomatedImportShouldDetectType = false;
+        Options->bImportAsSkeletal = true;
+        Options->bImportMesh = false;
+        Options->bImportAnimations = true;
+        Options->Skeleton = Skeleton;
+        Task->Options = Options;
+        return true;
+    }
+
+    OutFailureReason = FString::Printf(TEXT("Unsupported FBX import kind '%s'. Expected auto, static_mesh, skeletal_mesh, or animation."), *ImportKind);
+    return false;
+}
+
+bool ImportWithAssetTask(
+    const FString& SourceFile,
+    const FString& DestinationPath,
+    const FString& AssetName,
+    const bool bReplaceExisting,
+    const FString& ImportKind,
+    const FString& SkeletonAssetPath,
+    TArray<UObject*>& OutImportedAssets,
+    FString& OutFailureReason)
+{
+    UAssetImportTask* Task = NewObject<UAssetImportTask>();
+    Task->Filename = SourceFile;
+    Task->DestinationPath = DestinationPath;
+    Task->DestinationName = AssetName;
+    Task->bReplaceExisting = bReplaceExisting;
+    Task->bReplaceExistingSettings = bReplaceExisting;
+    Task->bAutomated = true;
+    Task->bAsync = false;
+    Task->bSave = false;
+
+    if (!ConfigureFbxImportTask(Task, ImportKind, SkeletonAssetPath, OutFailureReason))
+    {
+        return false;
+    }
+
+    FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools"));
+    TArray<UAssetImportTask*> Tasks;
+    Tasks.Add(Task);
+    AssetToolsModule.Get().ImportAssetTasks(Tasks);
+
+    const TArray<UObject*>& ImportedObjects = Task->GetObjects();
+    for (UObject* ImportedObject : ImportedObjects)
+    {
+        if (IsValid(ImportedObject))
+        {
+            OutImportedAssets.AddUnique(ImportedObject);
+        }
+    }
+
+    for (const FString& ObjectPath : Task->ImportedObjectPaths)
+    {
+        UObject* ImportedObject = LoadObject<UObject>(nullptr, *ObjectPath);
+        if (IsValid(ImportedObject))
+        {
+            OutImportedAssets.AddUnique(ImportedObject);
+        }
+    }
+
+    if (OutImportedAssets.IsEmpty())
+    {
+        OutFailureReason = Task->ImportedObjectPaths.IsEmpty()
+            ? TEXT("Unreal AssetImportTask returned no imported objects or object paths")
+            : FString::Printf(TEXT("Unreal AssetImportTask returned object paths but they could not be loaded: %s"), *FString::Join(Task->ImportedObjectPaths, TEXT(", ")));
+        return false;
+    }
+
+    return true;
 }
 
 TSharedRef<FJsonObject> ImportAssetsIntoSandbox(const TSharedPtr<FJsonObject>& Request)
