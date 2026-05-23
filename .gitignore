@@ -1,0 +1,16 @@
+.codexuefn/
+**/bin/
+**/obj/
+**/Binaries/
+**/Intermediate/
+**/DerivedDataCache/
+**/Saved/
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+*.sln
+*.VC.db
+*.opensdf
+*.log
