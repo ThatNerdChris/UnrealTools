@@ -546,6 +546,12 @@ TSharedRef<FJsonObject> BuildCapabilityObject()
     Object->SetBoolField(TEXT("uses_live_uefn_python_bridge"), false);
     Object->SetNumberField(TEXT("uefn_static_mesh_vertex_limit"), UefnStaticMeshVertexLimit);
     Object->SetStringField(TEXT("asset_tools_migration_api"), TEXT("IAssetTools::MigratePackages"));
+    Object->SetBoolField(TEXT("generic_asset_import_task"), true);
+    Object->SetBoolField(TEXT("image_texture_import"), true);
+    Object->SetBoolField(TEXT("fbx_static_mesh_import"), true);
+    Object->SetBoolField(TEXT("fbx_skeletal_mesh_import"), true);
+    Object->SetBoolField(TEXT("fbx_animation_import_requires_skeleton"), true);
+    Object->SetBoolField(TEXT("audio_import_via_unreal_factories"), true);
 
     TSharedPtr<FJsonObject> LibraryCaps = ParseJsonObjectString(UCodexAssetAutomationBPLibrary::GetPluginCapabilityJson());
     if (LibraryCaps.IsValid())
@@ -1435,7 +1441,6 @@ bool ConfigureFbxImportTask(UAssetImportTask* Task, const FString& ImportKind, c
 
     const FString Kind = NormalizeImportKind(ImportKind);
     UFbxImportUI* Options = NewObject<UFbxImportUI>(Task);
-    Options->ResetToDefault();
     Options->bAutomatedImportShouldDetectType = Kind == TEXT("auto");
     Options->bImportMaterials = false;
     Options->bImportTextures = false;
@@ -1477,7 +1482,7 @@ bool ConfigureFbxImportTask(UAssetImportTask* Task, const FString& ImportKind, c
         Options->bCreatePhysicsAsset = true;
         if (Options->SkeletalMeshImportData)
         {
-            Options->SkeletalMeshImportData->bImportMeshLODs = true;
+            Options->SkeletalMeshImportData->ImportContentType = FBXICT_All;
         }
         Task->Options = Options;
         return true;
@@ -1689,102 +1694,103 @@ TSharedRef<FJsonObject> ImportAssetsIntoSandbox(const TSharedPtr<FJsonObject>& R
             continue;
         }
 
-        FImage SourceImage;
-        if (!FImageUtils::LoadImage(*SourceFile, SourceImage) || SourceImage.GetNumPixels() <= 0)
+        TArray<UObject*> ImportedAssets;
+        if (IsImageImportExtension(SourceFile))
         {
-            Group->SetStringField(TEXT("status"), TEXT("failed"));
-            Group->SetStringField(TEXT("reason"), TEXT("Source file is not a supported image import format or could not be decoded"));
-            ImportedGroups.Add(JsonObjectValue(Group));
-            AddIssue(Issues, TEXT("error"), TEXT("import.decode_failed"), FString::Printf(TEXT("Source file could not be decoded by Unreal image utilities: %s"), *SourceFile));
-            ++ErrorCount;
-            continue;
-        }
+            Group->SetStringField(TEXT("import_method"), TEXT("FImageUtils::CreateTexture"));
 
-        UPackage* Package = bPackageExists ? LoadPackage(nullptr, *PackageName, LOAD_None) : CreatePackage(*PackageName);
-        if (Package == nullptr)
-        {
-            Group->SetStringField(TEXT("status"), TEXT("failed"));
-            Group->SetStringField(TEXT("reason"), TEXT("Failed to create destination package"));
-            ImportedGroups.Add(JsonObjectValue(Group));
-            AddIssue(Issues, TEXT("error"), TEXT("import.package_create_failed"), FString::Printf(TEXT("Failed to create destination package: %s"), *PackageName));
-            ++ErrorCount;
-            continue;
-        }
-        Package->FullyLoad();
-
-        UObject* ExistingObject = StaticFindObject(UObject::StaticClass(), Package, *AssetName);
-        if (ExistingObject != nullptr && !bReplaceExisting)
-        {
-            Group->SetStringField(TEXT("status"), TEXT("failed"));
-            Group->SetStringField(TEXT("reason"), FString::Printf(TEXT("Destination object already exists: %s.%s"), *PackageName, *AssetName));
-            ImportedGroups.Add(JsonObjectValue(Group));
-            AddIssue(Issues, TEXT("error"), TEXT("import.destination_object_exists"), FString::Printf(TEXT("Destination object already exists: %s.%s"), *PackageName, *AssetName));
-            ++ErrorCount;
-            continue;
-        }
-
-        UTexture* Texture = nullptr;
-        if (ExistingObject != nullptr)
-        {
-            Texture = Cast<UTexture>(ExistingObject);
-            if (!IsValid(Texture))
+            FImage SourceImage;
+            if (!FImageUtils::LoadImage(*SourceFile, SourceImage) || SourceImage.GetNumPixels() <= 0)
             {
                 Group->SetStringField(TEXT("status"), TEXT("failed"));
-                Group->SetStringField(TEXT("reason"), TEXT("Destination object exists but is not a texture asset"));
+                Group->SetStringField(TEXT("reason"), TEXT("Source file is not a supported image import format or could not be decoded"));
                 ImportedGroups.Add(JsonObjectValue(Group));
-                AddIssue(Issues, TEXT("error"), TEXT("import.destination_type_mismatch"), FString::Printf(TEXT("Destination object exists but is not a texture asset: %s.%s"), *PackageName, *AssetName));
+                AddIssue(Issues, TEXT("error"), TEXT("import.decode_failed"), FString::Printf(TEXT("Source file could not be decoded by Unreal image utilities: %s"), *SourceFile));
                 ++ErrorCount;
                 continue;
             }
 
-            Texture->Modify();
-            Texture->Source.Init(SourceImage);
-            Texture->SetModernSettingsForNewOrChangedTexture();
-            Texture->PostEditChange();
+            UPackage* Package = bPackageExists ? LoadPackage(nullptr, *PackageName, LOAD_None) : CreatePackage(*PackageName);
+            if (Package == nullptr)
+            {
+                Group->SetStringField(TEXT("status"), TEXT("failed"));
+                Group->SetStringField(TEXT("reason"), TEXT("Failed to create destination package"));
+                ImportedGroups.Add(JsonObjectValue(Group));
+                AddIssue(Issues, TEXT("error"), TEXT("import.package_create_failed"), FString::Printf(TEXT("Failed to create destination package: %s"), *PackageName));
+                ++ErrorCount;
+                continue;
+            }
+            Package->FullyLoad();
+
+            UObject* ExistingObject = StaticFindObject(UObject::StaticClass(), Package, *AssetName);
+            if (ExistingObject != nullptr && !bReplaceExisting)
+            {
+                Group->SetStringField(TEXT("status"), TEXT("failed"));
+                Group->SetStringField(TEXT("reason"), FString::Printf(TEXT("Destination object already exists: %s.%s"), *PackageName, *AssetName));
+                ImportedGroups.Add(JsonObjectValue(Group));
+                AddIssue(Issues, TEXT("error"), TEXT("import.destination_object_exists"), FString::Printf(TEXT("Destination object already exists: %s.%s"), *PackageName, *AssetName));
+                ++ErrorCount;
+                continue;
+            }
+
+            UTexture* Texture = nullptr;
+            if (ExistingObject != nullptr)
+            {
+                Texture = Cast<UTexture>(ExistingObject);
+                if (!IsValid(Texture))
+                {
+                    Group->SetStringField(TEXT("status"), TEXT("failed"));
+                    Group->SetStringField(TEXT("reason"), TEXT("Destination object exists but is not a texture asset"));
+                    ImportedGroups.Add(JsonObjectValue(Group));
+                    AddIssue(Issues, TEXT("error"), TEXT("import.destination_type_mismatch"), FString::Printf(TEXT("Destination object exists but is not a texture asset: %s.%s"), *PackageName, *AssetName));
+                    ++ErrorCount;
+                    continue;
+                }
+
+                Texture->Modify();
+                Texture->Source.Init(SourceImage);
+                Texture->SetModernSettingsForNewOrChangedTexture();
+                Texture->PostEditChange();
+            }
+            else
+            {
+                Texture = FImageUtils::CreateTexture(ETextureClass::TwoD, SourceImage, Package, AssetName, RF_Public | RF_Standalone, true);
+            }
+
+            if (!IsValid(Texture))
+            {
+                Group->SetStringField(TEXT("status"), TEXT("failed"));
+                Group->SetStringField(TEXT("reason"), TEXT("Unreal failed to create a UTexture2D from the decoded source image"));
+                ImportedGroups.Add(JsonObjectValue(Group));
+                AddIssue(Issues, TEXT("error"), TEXT("import.texture_create_failed"), FString::Printf(TEXT("Failed to create texture asset from source file: %s"), *SourceFile));
+                ++ErrorCount;
+                continue;
+            }
+
+            Texture->MarkPackageDirty();
+            FAssetRegistryModule::AssetCreated(Texture);
+            ImportedAssets.Add(Texture);
         }
         else
         {
-            Texture = FImageUtils::CreateTexture(ETextureClass::TwoD, SourceImage, Package, AssetName, RF_Public | RF_Standalone, true);
+            Group->SetStringField(TEXT("import_method"), TEXT("UAssetImportTask"));
+            FString ImportFailureReason;
+            if (!ImportWithAssetTask(SourceFile, DestinationPath, AssetName, bReplaceExisting, ImportKind, SkeletonAssetPath, ImportedAssets, ImportFailureReason))
+            {
+                Group->SetStringField(TEXT("status"), TEXT("failed"));
+                Group->SetStringField(TEXT("reason"), ImportFailureReason);
+                ImportedGroups.Add(JsonObjectValue(Group));
+                AddIssue(Issues, TEXT("error"), TEXT("import.asset_task_failed"), FString::Printf(TEXT("Unreal AssetImportTask failed for source file %s: %s"), *SourceFile, *ImportFailureReason));
+                ++ErrorCount;
+                continue;
+            }
         }
 
-        if (!IsValid(Texture))
-        {
-            Group->SetStringField(TEXT("status"), TEXT("failed"));
-            Group->SetStringField(TEXT("reason"), TEXT("Unreal failed to create a UTexture2D from the decoded source image"));
-            ImportedGroups.Add(JsonObjectValue(Group));
-            AddIssue(Issues, TEXT("error"), TEXT("import.texture_create_failed"), FString::Printf(TEXT("Failed to create texture asset from source file: %s"), *SourceFile));
-            ++ErrorCount;
-            continue;
-        }
-
-        Texture->MarkPackageDirty();
-        FAssetRegistryModule::AssetCreated(Texture);
-
-        TArray<UObject*> ImportedAssets;
-        ImportedAssets.Add(Texture);
         TArray<UPackage*> PackagesToSave;
         TArray<TSharedPtr<FJsonValue>> ImportedAssetObjects;
         for (UObject* ImportedAsset : ImportedAssets)
         {
-            if (!IsValid(ImportedAsset))
-            {
-                continue;
-            }
-            UPackage* ImportedPackage = ImportedAsset->GetOutermost();
-            if (ImportedPackage != nullptr)
-            {
-                PackagesToSave.AddUnique(ImportedPackage);
-            }
-
-            TSharedRef<FJsonObject> AssetObject = MakeShared<FJsonObject>();
-            AssetObject->SetStringField(TEXT("object_path"), ImportedAsset->GetPathName());
-            AssetObject->SetStringField(TEXT("package"), ImportedPackage != nullptr ? ImportedPackage->GetName() : FString());
-            AssetObject->SetStringField(TEXT("asset_class"), ImportedAsset->GetClass() ? ImportedAsset->GetClass()->GetName() : FString());
-            if (ImportedPackage != nullptr)
-            {
-                AssetObject->SetStringField(TEXT("package_file"), FPackageName::LongPackageNameToFilename(ImportedPackage->GetName(), FPackageName::GetAssetPackageExtension()));
-            }
-            ImportedAssetObjects.Add(JsonObjectValue(AssetObject));
+            AppendImportedAssetRecord(ImportedAsset, PackagesToSave, ImportedAssetObjects);
         }
 
         const bool bSaved = PackagesToSave.Num() > 0 && UEditorLoadingAndSavingUtils::SavePackages(PackagesToSave, false);

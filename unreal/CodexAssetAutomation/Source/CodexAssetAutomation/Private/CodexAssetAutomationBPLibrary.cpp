@@ -34,6 +34,7 @@
 #include "ReferenceSkeleton.h"
 #include "Rendering/SkeletalMeshLODModel.h"
 #include "Rendering/SkeletalMeshModel.h"
+#include "RHIGlobals.h"
 #include "SkeletalMeshTypes.h"
 #include "RHIShaderPlatform.h"
 #include "Serialization/JsonSerializer.h"
@@ -1834,6 +1835,7 @@ FString UCodexAssetAutomationBPLibrary::GetPluginCapabilityJson()
     Object->SetBoolField(TEXT("texture_format_extractor"), true);
     Object->SetBoolField(TEXT("material_graph_extractor"), true);
     Object->SetBoolField(TEXT("material_compile_extractor"), true);
+    Object->SetBoolField(TEXT("material_property_analysis_extractor"), true);
     Object->SetBoolField(TEXT("skeletal_reflection_extractor"), true);
     Object->SetBoolField(TEXT("animation_reflection_extractor"), true);
     Object->SetBoolField(TEXT("control_rig_reflection_extractor"), true);
@@ -2181,31 +2183,64 @@ FString UCodexAssetAutomationBPLibrary::BuildMaterialReportJson(UObject* Asset)
     }
     Object->SetArrayField(TEXT("used_textures"), StringArray(UsedTexturePaths));
 
-    FMaterialResource* Resource = MaterialInterface->GetMaterialResource(GMaxRHIShaderPlatform);
+    EShaderPlatform AnalysisShaderPlatform = GMaxRHIShaderPlatform;
+    if (AnalysisShaderPlatform == SP_NumPlatforms)
+    {
+        AnalysisShaderPlatform = GetFeatureLevelShaderPlatform(GMaxRHIFeatureLevel);
+    }
+
+    MaterialInterface->ForceRecompileForRendering(EMaterialShaderPrecompileMode::Synchronous);
+    FMaterialResource* Resource = MaterialInterface->GetMaterialResource(AnalysisShaderPlatform);
     if (!Resource)
     {
         MaterialInterface->CacheShaders(EMaterialShaderPrecompileMode::Synchronous);
-        Resource = MaterialInterface->GetMaterialResource(GMaxRHIShaderPlatform);
+        Resource = MaterialInterface->GetMaterialResource(AnalysisShaderPlatform);
     }
     if (!Resource && BaseMaterial)
     {
         const_cast<UMaterial*>(BaseMaterial)->ForceRecompileForRendering(EMaterialShaderPrecompileMode::Synchronous);
-        Resource = MaterialInterface->GetMaterialResource(GMaxRHIShaderPlatform);
+        Resource = MaterialInterface->GetMaterialResource(AnalysisShaderPlatform);
     }
-    Object->SetStringField(TEXT("shader_platform"), ShaderPlatformToString(GMaxRHIShaderPlatform));
-    Object->SetNumberField(TEXT("shader_platform_code"), static_cast<int32>(GMaxRHIShaderPlatform));
+    Object->SetStringField(TEXT("shader_platform"), ShaderPlatformToString(AnalysisShaderPlatform));
+    Object->SetNumberField(TEXT("shader_platform_code"), static_cast<int32>(AnalysisShaderPlatform));
     if (!Resource)
     {
         Object->SetStringField(TEXT("compile_status"), TEXT("unknown"));
-        Object->SetArrayField(TEXT("compile_errors"), SingleStringArray(TEXT("material resource is unavailable for current shader platform")));
+        Object->SetArrayField(TEXT("compile_errors"), SingleStringArray(TEXT("material resource is unavailable after synchronous ForceRecompileForRendering and CacheShaders")));
         return WriteJson(Object);
     }
 
     FMaterialAnalysisResult Analysis;
-    MaterialInterface->AnalyzeMaterialTranslationOutput(Resource, GMaxRHIShaderPlatform, true, Analysis);
+    MaterialInterface->AnalyzeMaterialTranslationOutput(Resource, AnalysisShaderPlatform, true, Analysis);
     Object->SetBoolField(TEXT("translation_success"), Analysis.bTranslationSuccess);
     Object->SetNumberField(TEXT("estimated_texture_samples_vs"), Analysis.EstimatedNumTextureSamplesVS);
     Object->SetNumberField(TEXT("estimated_texture_samples_ps"), Analysis.EstimatedNumTextureSamplesPS);
+
+    TArray<TSharedPtr<FJsonValue>> PropertyAnalyses;
+    struct FPropertyToAnalyze
+    {
+        EMaterialProperty Property;
+        const TCHAR* Name;
+    };
+    const FPropertyToAnalyze PropertiesToAnalyze[] = {
+        {MP_BaseColor, TEXT("base_color")},
+        {MP_Roughness, TEXT("roughness")},
+        {MP_Normal, TEXT("normal")},
+        {MP_EmissiveColor, TEXT("emissive_color")}
+    };
+    for (const FPropertyToAnalyze& PropertyToAnalyze : PropertiesToAnalyze)
+    {
+        FMaterialAnalysisResult PropertyAnalysis;
+        MaterialInterface->AnalyzeMaterialPropertyEx(PropertyToAnalyze.Property, PropertyAnalysis);
+        TSharedRef<FJsonObject> PropertyObject = MakeShared<FJsonObject>();
+        PropertyObject->SetStringField(TEXT("property"), PropertyToAnalyze.Name);
+        PropertyObject->SetNumberField(TEXT("texture_coordinate_count"), PropertyAnalysis.TextureCoordinates.FindLast(true) + 1);
+        PropertyObject->SetBoolField(TEXT("requires_vertex_data"), PropertyAnalysis.bRequiresVertexData);
+        PropertyObject->SetNumberField(TEXT("estimated_texture_samples_vs"), PropertyAnalysis.EstimatedNumTextureSamplesVS);
+        PropertyObject->SetNumberField(TEXT("estimated_texture_samples_ps"), PropertyAnalysis.EstimatedNumTextureSamplesPS);
+        PropertyAnalyses.Add(ObjectValue(PropertyObject));
+    }
+    Object->SetArrayField(TEXT("property_analysis"), PropertyAnalyses);
 
     const TArray<FString>& CompileErrors = Resource->GetCompileErrors();
     Object->SetArrayField(TEXT("compile_errors"), StringArray(CompileErrors));

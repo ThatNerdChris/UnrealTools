@@ -63,7 +63,7 @@ Commands:
   capability
   validate --asset /Game/Path/Asset [--asset /Game/Other/Asset]
   observe --asset /Game/Path/Asset
-  import --file <quarantined-file> --dest /Game/Folder [--replace-existing]
+  import --file <quarantined-file> --dest /Game/Folder [--kind auto|static-mesh|skeletal-mesh|animation] [--skeleton /Game/Path/Skeleton] [--replace-existing]
   plan --asset /Game/Path/Asset [--conflict skip|overwrite]
   approve --packet <packet-id-or-path> [--allow-waivers]
   export --packet <packet-id-or-path>
@@ -497,6 +497,8 @@ Commands:
             return Fail("--dest must be a /Game/... sandbox content path.");
         }
 
+        var importKind = Get(options, "kind") ?? Get(options, "import-kind") ?? Get(options, "type") ?? "auto";
+        var skeletonAsset = Get(options, "skeleton") ?? Get(options, "skeleton-asset");
         var imports = new JsonArray();
         foreach (var file in files)
         {
@@ -521,6 +523,8 @@ Commands:
                 ["original_file"] = file,
                 ["quarantine_id"] = hash,
                 ["destination_path"] = destinationPath,
+                ["import_kind"] = importKind,
+                ["skeleton_asset"] = skeletonAsset,
                 ["replace_existing"] = Has(options, "replace-existing")
             });
         }
