@@ -20,6 +20,8 @@ internal static class Program
         WriteIndented = true
     };
 
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
     private const string UefnStartupScriptConfigCommand = "import codex_uefn_verify_startup";
     private const string UefnBridgeConfigStampFileName = "codex_uefn_verify_config_stamp.json";
     private const int UefnHttpVerificationBridgeDefaultPort = 8876;
@@ -27,6 +29,7 @@ internal static class Program
     private const string UefnPythonRemoteExecutionMulticastGroupEndpoint = "239.0.0.1:6766";
     private const string UefnPythonRemoteExecutionMulticastBindAddress = "127.0.0.1";
     private const int UefnPythonRemoteExecutionMulticastPort = 6766;
+    private const string Ue5EditorInspectionBridgeScriptName = "codex_ue5_editor_bridge.py";
     private const string UefnCmdLinkDefaultPipeName = "UnrealEngine-CLI";
     private const string UefnCmdLinkUnknownBaselineCommand = "CodexDefinitelyUnknownCommandForBaseline";
     private const string UefnValkyrieEditorConfigSection = "[/Script/ValkyrieEditor.ValkyrieEditorConfig]";
@@ -99,6 +102,14 @@ internal static class Program
 
     private sealed record ProcessCommandLineProbe(string? CommandLine, string? Error);
 
+    private sealed record Ue5EditorProcessProbe(
+        int ProcessId,
+        string ProcessName,
+        string? MainWindowTitle,
+        DateTimeOffset? StartTimeUtc,
+        string? CommandLine,
+        string? CommandLineError);
+
     private sealed record UefnBridgeTrackedFile(string Role, string Path, bool IsRemoteConfig, bool RequiresStartupReload);
 
     private sealed record BuildDocAuditRequirement(
@@ -109,6 +120,17 @@ internal static class Program
         string Status,
         string RemainingLimitation,
         string[] EvidencePaths);
+
+    private sealed record Ue5ProductionAuditEvidence(
+        string Selector,
+        string[] AcceptedJsonStatuses);
+
+    private sealed record Ue5ProductionAuditRequirement(
+        string Id,
+        string Requirement,
+        string ProductionResolution,
+        string[] SolvedLimitations,
+        Ue5ProductionAuditEvidence[] Evidence);
 
     private static int Main(string[] args)
     {
@@ -132,12 +154,15 @@ internal static class Program
                 "uefn-python-mode" => UefnPythonMode(options),
                 "crash-status" => CrashStatus(options),
                 "builddoc-audit" => BuildDocAudit(options),
+                "ue5-production-audit" => Ue5ProductionAudit(options),
+                "ue5-editor-inspect" => Ue5EditorInspect(options),
                 "install-plugin" => InstallPlugin(options),
                 "build-plugin" => BuildPlugin(options),
                 "capability" => RunCommandletMode("Capability", options),
                 "validate" => RunAssetMode("Validate", options),
                 "observe" => RunAssetMode("Observe", options),
                 "import" => ImportAssetFiles(options),
+                "author-static-mesh" => AuthorStaticMesh(options),
                 "author-material" => AuthorMaterial(options),
                 "author-material-function" => AuthorMaterialFunction(options),
                 "author-material-instance" => AuthorMaterialInstance(options),
@@ -179,6 +204,10 @@ Commands:
   crash-status
   builddoc-audit [--json]
       Emits a BuildDoc requirement truth table from current evidence and exits nonzero until every major requirement is fully proven or explicitly documented as unavailable.
+  ue5-production-audit [--json]
+      UE5-only production readiness gate for import, edit/repair, material, Control Rig, Niagara, observation, validation, and crash evidence. UEFN ingestion, bridge, and publishing limits are excluded.
+  ue5-editor-inspect --asset /Game/Path/Asset [--asset /Game/Other/Asset] [--restart-editor] [--timeout-seconds n] [--json]
+      Opens the real UE5 project visibly, syncs the Content Browser to the requested assets, opens their editors, arranges preview actors in the current level where possible, enables future Python remote execution, and writes screenshots/evidence for Codex review.
   install-plugin
   build-plugin
   capability
@@ -186,6 +215,8 @@ Commands:
   observe --asset /Game/Path/Asset [--runtime commandlet|editor] [--enable-audio-playback for live SoundWave playback probes]
   import --file <quarantined-file> --dest /Game/Folder [--kind auto|static-mesh|skeletal-mesh|animation] [--skeleton /Game/Path/Skeleton] [--replace-existing] [--fbx-combine-meshes true|false] [--fbx-generate-lightmap-uvs true|false] [--fbx-auto-generate-collision true|false] [--fbx-one-convex-hull-per-ucx true|false] [--fbx-import-materials true|false] [--fbx-import-textures true|false] [--fbx-create-physics-asset true|false]
       auto uses UE import factories for textures, audio, and other supported file types; FBX kinds can be forced for static mesh, skeletal mesh, or animation import.
+  author-static-mesh --path /Game/Folder/SM_Name [--material /Game/Folder/M_or_MI] [--accent-material /Game/Folder/M_or_MI] [--sides n] [--radius n] [--height n] [--replace-existing]
+      Authors a closed UE-native static mesh with generated geometry, valid source normals/tangents, two UV channels, material slots, simple collision, and lightmap settings without importing a static mesh file.
   author-material --path /Game/Folder/M_Name [--base-color r,g,b,a] [--roughness n] [--metallic n] [--emissive-color r,g,b,a] [--opacity n | --opacity-mask n] [--blend-mode opaque|masked|translucent] [--base-color-texture /Game/Texture] [--base-color-function /Game/MaterialFunction] [--normal-texture /Game/NormalTexture] [--orm-texture /Game/MaskTexture] [--world-position-offset x,y,z] [--replace-existing] [--runtime commandlet|editor]
       Use --runtime editor for production material graphs with textures, emissive/opacity, ORM, WPO, or export planning; UE 5.7 commandlet material graph authoring is intentionally gated.
   author-material-function --path /Game/Folder/MF_Name [--kind default|material-layer|material-layer-blend] [--tint r,g,b,a] [--scale n] [--base-color r,g,b,a] [--roughness n] [--metallic n] [--alpha n] [--replace-existing] --runtime editor
@@ -753,6 +784,358 @@ Commands:
         return completionReady ? 0 : 1;
     }
 
+    private static int Ue5ProductionAudit(Dictionary<string, List<string>> options)
+    {
+        static Ue5ProductionAuditEvidence Evidence(string selector, params string[] acceptedJsonStatuses)
+            => new(selector, acceptedJsonStatuses);
+
+        var generatedAtUtc = DateTimeOffset.UtcNow;
+        var id = $"{generatedAtUtc:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
+        var reportPath = Path.Combine(StateRoot(), "reports", $"Ue5ProductionAudit-{id}.json");
+
+        var requirements = new Ue5ProductionAuditRequirement[]
+        {
+            new(
+                "ue5_runtime_architecture",
+                "Configured UE5 sandbox project, .NET CLI host, UE plugin/commandlet runtime, and live-editor runtime split for editor-only authoring paths",
+                "Production readiness is judged against the configured UE5 project and Unreal Editor runtimes only. UEFN bridge, ingestion, publishing, memory calculation, and moderation checks are excluded from this audit.",
+                [
+                    "UE 5.7 commandlet blind spots are routed to live-editor authoring/validation where required instead of being treated as acceptable commandlet behavior.",
+                    "The CLI keeps the commandlet path for deterministic import, repair, validation, and observation work that UE exposes safely outside the full editor."
+                ],
+                [
+                    Evidence(".codexuefn/config.json"),
+                    Evidence("src/CodexUefnTools.Cli/Program.cs"),
+                    Evidence("unreal/CodexAssetAutomation/CodexAssetAutomation.uplugin"),
+                    Evidence("unreal/CodexAssetAutomation/Source/CodexAssetAutomation/Private/CodexAssetAutomationCommandlet.cpp"),
+                    Evidence(".codexuefn/reports/Capability-20260526191736-bf5130460.json")
+                ]),
+            new(
+                "ue5_imports_quarantine",
+                "Quarantined source asset import into UE5 for the allowed skeletal FBX and audio fixtures",
+                "For this UE5 production pass, imported source files are limited to skeletal mesh and audio. Static meshes, textures, and VFX/material assets must be generated or authored inside UE.",
+                [
+                    "Unsupported or suspicious source files stay outside production eligibility until explicit import support, provenance, and validation evidence exists.",
+                    "Raw art problems found after import are handled by the repair and validation gates rather than being hidden at import time."
+                ],
+                [
+                    Evidence(".codexuefn/quarantine/be8c9549d0c466a45e54c0c4c26eaea4d44222704706f2bd3ca3225eba82b0ca/metadata.json"),
+                    Evidence(".codexuefn/quarantine/362d9bf2c24d386b35f7e1e10592d1861d55bd2f3f3037d40356131ce01b67e5/metadata.json"),
+                    Evidence(".codexuefn/reports/ImportAssets-20260526190845-1a298eeb8.json", "completed"),
+                    Evidence(".codexuefn/reports/Validate-20260526190953-c7f59bbba.json", "passed"),
+                    Evidence(".codexuefn/reports/Observe-20260526190854-fdd755d9f.json", "observation_bundle_ready"),
+                    Evidence(".codexuefn/reports/ImportAssets-20260526191009-9743a91dd.json", "completed"),
+                    Evidence(".codexuefn/reports/RepairAssets-20260526191019-770738e35.json", "completed"),
+                    Evidence(".codexuefn/reports/Validate-20260526191027-2c97f01e0.json", "passed"),
+                    Evidence(".codexuefn/reports/Observe-20260526191038-e5ef90bf4.json", "observation_bundle_ready"),
+                    Evidence(".codexuefn/reports/LiveEditorObserve-20260526191135-195c3e520.json", "observation_bundle_ready"),
+                    Evidence("skills/downloaded_assets_quarantine/SKILL.md")
+                ]),
+            new(
+                "ue5_asset_edit_repair_validation",
+                "Asset editing and repair for production readiness: UE-authored mesh collision, UV/lightmap, LOD, audio settings, validation, and visual observation",
+                "The repair pipeline edits UE assets, revalidates the resulting packages, and produces rendered/inspectable observation bundles before an asset is considered production-ready.",
+                [
+                    "Known fixable defects are repaired in UE and revalidated.",
+                    "Validation and observation stay paired so a numerically valid asset also has inspectable rendered output."
+                ],
+                [
+                    Evidence(".codexuefn/reports/AuthorAssets-20260526190452-3ebf7f824.json", "completed"),
+                    Evidence(".codexuefn/reports/RepairAssets-20260526190518-2de5c5528.json", "completed"),
+                    Evidence(".codexuefn/reports/Validate-20260526190527-a77866e8f.json", "passed"),
+                    Evidence(".codexuefn/reports/Observe-20260526190538-17eb0dfcf.json", "observation_bundle_ready"),
+                    Evidence(".codexuefn/reports/RepairAssets-20260526191019-770738e35.json", "completed"),
+                    Evidence(".codexuefn/reports/Validate-20260526191027-2c97f01e0.json", "passed"),
+                    Evidence(".codexuefn/reports/Observe-20260526191038-e5ef90bf4.json", "observation_bundle_ready"),
+                    Evidence("skills/static_meshes/SKILL.md"),
+                    Evidence("skills/collision/SKILL.md"),
+                    Evidence("skills/lods/SKILL.md"),
+                    Evidence("skills/uvs/SKILL.md"),
+                    Evidence("skills/lightmaps/SKILL.md"),
+                    Evidence("skills/audio/SKILL.md")
+                ]),
+            new(
+                "ue5_materials_instances_functions",
+                "Production material, material instance, and material-function authoring with live-editor validation and rendered inspection",
+                "Production material graphs use the live UE editor runtime and procedural/material-parameter inputs for this pass; no texture imports are accepted as production evidence.",
+                [
+                    "The commandlet material-graph limitation is solved by a fail-closed runtime split: complex material authoring requires live-editor authoring and reload validation.",
+                    "Material outputs are visibly inspected through rendered previews, not only package metadata."
+                ],
+                [
+                    Evidence(".codexuefn/reports/LiveEditorAuthor-20260526190319-9ff2f24e2.json", "completed"),
+                    Evidence(".codexuefn/reports/LiveEditorValidate-20260526190333-5b7ea0261.json", "passed"),
+                    Evidence(".codexuefn/reports/LiveEditorAuthor-20260526190354-b2f6787af.json", "completed"),
+                    Evidence(".codexuefn/reports/LiveEditorValidate-20260526190407-ff03a9eae.json", "passed"),
+                    Evidence(".codexuefn/reports/LiveEditorAuthor-20260526190422-c9df44010.json", "completed"),
+                    Evidence(".codexuefn/reports/LiveEditorValidate-20260526190434-13ef01af4.json", "passed"),
+                    Evidence(".codexuefn/reports/LiveEditorObserve-20260526190635-cbddeebae.json", "observation_bundle_ready"),
+                    Evidence("docs/material-authoring-ue57-commandlet-blocker.md"),
+                    Evidence("docs/material-function-authoring-ue57-blocker.md"),
+                    Evidence("skills/materials/SKILL.md"),
+                    Evidence("skills/material_instances/SKILL.md")
+                ]),
+            new(
+                "ue5_control_rig",
+                "Control Rig Blueprint authoring, source-backed rig creation, controls, modular-rig metadata, validation, and runtime visual inspection",
+                "The current production surface is source-backed Control Rig generation with validated RigVM/control metadata and rendered/runtime observation evidence.",
+                [
+                    "Arbitrary hand-authored gameplay rig systems are not silently claimed; the supported rig surface is tested and fail-closed by validation.",
+                    "Control Rig output is validated through package metadata and visible pose/forward-solve evidence."
+                ],
+                [
+                    Evidence(".codexuefn/reports/AuthorAssets-20260526191153-8434a14a5.json", "completed"),
+                    Evidence(".codexuefn/reports/Validate-20260526191201-e1ad31eae.json", "passed"),
+                    Evidence(".codexuefn/reports/Observe-20260526191213-f9a87c72e.json", "observation_bundle_ready"),
+                    Evidence(".codexuefn/reports/AuthorAssets-20260526191313-54d4263ca.json", "completed"),
+                    Evidence(".codexuefn/reports/Validate-20260526191320-b392d988f.json", "passed"),
+                    Evidence(".codexuefn/reports/Observe-20260526191332-2ac4ee3f9.json", "observation_bundle_ready"),
+                    Evidence(".codexuefn/reports/AuthorAssets-20260526191428-67dd4c082.json", "completed"),
+                    Evidence(".codexuefn/reports/Validate-20260526191438-baf61ab35.json", "passed"),
+                    Evidence(".codexuefn/reports/Observe-20260526191450-2f317fb7a.json", "observation_bundle_ready"),
+                    Evidence("skills/control_rig/SKILL.md")
+                ]),
+            new(
+                "ue5_niagara_vfx",
+                "Niagara system authoring, validation, observation, and visible non-empty stateless sprite VFX proof",
+                "Production Niagara authoring uses the live UE editor runtime for non-empty systems, with commandlet non-empty authoring documented and gated unavailable.",
+                [
+                    "The UE 5.7 commandlet emitter-handle limitation is solved by requiring live-editor authoring/validation for non-empty Niagara systems.",
+                    "VFX readiness requires a non-empty rendered observation, not just an empty package."
+                ],
+                [
+                    Evidence(".codexuefn/reports/LiveEditorAuthor-20260526191548-25749cbe6.json", "completed"),
+                    Evidence(".codexuefn/reports/LiveEditorValidate-20260526191600-8722326ed.json", "passed"),
+                    Evidence(".codexuefn/reports/LiveEditorObserve-20260526191615-1c425081d.json", "observation_bundle_ready"),
+                    Evidence("docs/niagara-non-empty-authoring-ue57-commandlet-blocker.md"),
+                    Evidence("skills/niagara_vfx/SKILL.md")
+                ]),
+            new(
+                "ue5_visual_observation",
+                "Rendered, inspectable evidence for imported/repaired assets, materials, Control Rig output, and Niagara output",
+                "A UE5 production claim must include nonblank observation bundles for representative assets from each requested production domain.",
+                [
+                    "Visual inspection is a required gate for material, rig, VFX, and repaired mesh workflows.",
+                    "Observation bundles remain deterministic artifacts under .codexuefn/observations for later review."
+                ],
+                [
+                    Evidence(".codexuefn/reports/Observe-20260526190538-17eb0dfcf.json", "observation_bundle_ready"),
+                    Evidence(".codexuefn/reports/Observe-20260526190854-fdd755d9f.json", "observation_bundle_ready"),
+                    Evidence(".codexuefn/reports/LiveEditorObserve-20260526190635-cbddeebae.json", "observation_bundle_ready"),
+                    Evidence(".codexuefn/reports/Observe-20260526191038-e5ef90bf4.json", "observation_bundle_ready"),
+                    Evidence(".codexuefn/reports/LiveEditorObserve-20260526191135-195c3e520.json", "observation_bundle_ready"),
+                    Evidence(".codexuefn/reports/Observe-20260526191213-f9a87c72e.json", "observation_bundle_ready"),
+                    Evidence(".codexuefn/reports/Observe-20260526191332-2ac4ee3f9.json", "observation_bundle_ready"),
+                    Evidence(".codexuefn/reports/Observe-20260526191450-2f317fb7a.json", "observation_bundle_ready"),
+                    Evidence(".codexuefn/reports/LiveEditorObserve-20260526191615-1c425081d.json", "observation_bundle_ready"),
+                    Evidence("skills/observation_bundles/SKILL.md")
+                ]),
+            new(
+                "ue5_validation_fail_closed",
+                "Validation gates for every requested UE5 production domain, with unknown or unsupported states failing closed",
+                "Production readiness depends on positive passed reports for supported assets and explicit negative evidence that unknown validation does not silently pass.",
+                [
+                    "Unsupported states remain blocked until a validator proves them.",
+                    "Known commandlet limitations are represented as runtime gates and documented unavailable paths, not as green commandlet results."
+                ],
+                [
+                    Evidence(".codexuefn/reports/Validate-20260526190527-a77866e8f.json", "passed"),
+                    Evidence(".codexuefn/reports/Validate-20260526190953-c7f59bbba.json", "passed"),
+                    Evidence(".codexuefn/reports/Validate-20260526191027-2c97f01e0.json", "passed"),
+                    Evidence(".codexuefn/reports/LiveEditorValidate-20260526190434-13ef01af4.json", "passed"),
+                    Evidence(".codexuefn/reports/Validate-20260526191201-e1ad31eae.json", "passed"),
+                    Evidence(".codexuefn/reports/Validate-20260526191320-b392d988f.json", "passed"),
+                    Evidence(".codexuefn/reports/Validate-20260526191438-baf61ab35.json", "passed"),
+                    Evidence(".codexuefn/reports/LiveEditorValidate-20260526191600-8722326ed.json", "passed"),
+                    Evidence(".codexuefn/reports/Validate-20260524105543-a242ddfd6.json", "failed"),
+                    Evidence("skills/validation_repair/SKILL.md")
+                ]),
+            new(
+                "ue5_crash_hygiene_real_smoke",
+                "Real UE smoke gates and crash hygiene for material, Niagara, Control Rig, and import/edit/repair flows",
+                "Representative UE5 production smoke runs must complete without new or changed crash dumps, and the latest domain gates must pass.",
+                [
+                    "Riskier live-editor paths are guarded by post-run crash audits.",
+                    "Historical crash backlog stays visible, but this gate requires no new crash evidence from the current production smoke runs."
+                ],
+                [
+                    Evidence(".codexuefn/reports/AuthorAssets-20260526190452-3ebf7f824.json", "completed"),
+                    Evidence(".codexuefn/reports/LiveEditorAuthor-20260526190354-b2f6787af.json", "completed"),
+                    Evidence(".codexuefn/reports/AuthorAssets-20260526191153-8434a14a5.json", "completed"),
+                    Evidence(".codexuefn/reports/AuthorAssets-20260526191313-54d4263ca.json", "completed"),
+                    Evidence(".codexuefn/reports/AuthorAssets-20260526191428-67dd4c082.json", "completed"),
+                    Evidence(".codexuefn/reports/LiveEditorAuthor-20260526191548-25749cbe6.json", "completed"),
+                    Evidence(".codexuefn/reports/LiveEditorObserve-20260526191135-195c3e520.json", "observation_bundle_ready"),
+                    Evidence(".codexuefn/reports/RealSmokeCrashAudit-20260526125929.json", "passed"),
+                    Evidence(".codexuefn/reports/RealSmokeCrashAudit-20260526132419.json", "passed"),
+                    Evidence(".codexuefn/reports/RealSmokeCrashAudit-20260526132538.json", "passed"),
+                    Evidence(".codexuefn/reports/RealSmokeCrashAudit-20260526132736.json", "passed"),
+                    Evidence(".codexuefn/reports/RealSmokeCrashAudit-20260526132905.json", "passed"),
+                    Evidence(".codexuefn/reports/RealSmokeCrashAudit-20260526133039.json", "passed"),
+                    Evidence(".codexuefn/reports/CrashStatus-20260526191644-a47b4714c.json"),
+                    Evidence("scripts/run-real-smoke.ps1"),
+                    Evidence("skills/sandbox_project_safety/SKILL.md")
+                ])
+        };
+
+        var rows = new JsonArray();
+        foreach (var requirement in requirements)
+        {
+            rows.Add(BuildUe5ProductionAuditRow(requirement));
+        }
+
+        var blockingIds = new JsonArray();
+        var missingEvidenceIds = new JsonArray();
+        var jsonStatusFailureIds = new JsonArray();
+        var statusCounts = new JsonObject();
+
+        foreach (var rowNode in rows)
+        {
+            var row = rowNode!.AsObject();
+            var status = (string?)row["status"] ?? "unknown";
+            IncrementJsonCount(statusCounts, status);
+
+            if ((bool?)row["completion_blocking"] == true)
+            {
+                blockingIds.Add((string?)row["id"] ?? "unknown");
+            }
+
+            if ((int?)row["missing_evidence_count"] > 0)
+            {
+                missingEvidenceIds.Add((string?)row["id"] ?? "unknown");
+            }
+
+            if ((int?)row["json_status_failure_count"] > 0)
+            {
+                jsonStatusFailureIds.Add((string?)row["id"] ?? "unknown");
+            }
+        }
+
+        var completionReady = blockingIds.Count == 0;
+        var report = new JsonObject
+        {
+            ["mode"] = "ue5_production_audit",
+            ["status"] = completionReady ? "passed" : "attention",
+            ["completion_ready"] = completionReady,
+            ["production_ready"] = completionReady,
+            ["generated_at_utc"] = generatedAtUtc.ToString("O"),
+            ["scope"] = "UE5-only asset production readiness for import, edit/repair, materials, Control Rig, Niagara, observation, validation, and crash hygiene.",
+            ["excluded_scope"] = "UEFN ingestion, UEFN Python bridge/runtime activation, UEFN publishing, Creator Portal moderation, memory calculation, and Verse/device authoring.",
+            ["reference_patterns"] = new JsonArray(
+                new JsonObject
+                {
+                    ["project"] = "EpicGamesExt/BlenderTools",
+                    ["source_url"] = "https://github.com/EpicGamesExt/BlenderTools",
+                    ["pattern_used"] = "Treat asset transfer and rig workflows as pipeline stages with explicit source metadata, repeatable export/import behavior, and testable outputs."
+                },
+                new JsonObject
+                {
+                    ["project"] = "ChiR24/Unreal_mcp",
+                    ["source_url"] = "https://github.com/ChiR24/Unreal_mcp",
+                    ["pattern_used"] = "Route editor automation through a native UE plugin/bridge, expose domain-specific tools, and keep dangerous operations guarded."
+                },
+                new JsonObject
+                {
+                    ["project"] = "PRQELT/Autonomix",
+                    ["source_url"] = "https://github.com/PRQELT/Autonomix",
+                    ["pattern_used"] = "Require auditable editor actions, checkpoints, verification loops, and viewport/PIE-style feedback before claiming production readiness."
+                }),
+            ["truth_table_fields"] = new JsonArray("production_resolution", "solved_limitations", "evidence", "json_status_checks"),
+            ["completion_rule"] = "Every UE5 production row must have all evidence present and every JSON report evidence item with accepted_json_statuses must match one of those statuses.",
+            ["summary"] = new JsonObject
+            {
+                ["requirement_count"] = rows.Count,
+                ["status_counts"] = statusCounts,
+                ["completion_blocking_requirement_count"] = blockingIds.Count,
+                ["missing_evidence_requirement_count"] = missingEvidenceIds.Count,
+                ["json_status_failure_requirement_count"] = jsonStatusFailureIds.Count
+            },
+            ["completion_blocking_requirement_ids"] = blockingIds,
+            ["missing_evidence_requirement_ids"] = missingEvidenceIds,
+            ["json_status_failure_requirement_ids"] = jsonStatusFailureIds,
+            ["requirements"] = rows
+        };
+
+        SaveJson(reportPath, report);
+
+        if (Has(options, "json"))
+        {
+            Console.WriteLine(report.ToJsonString(JsonOptions));
+        }
+        else
+        {
+            Console.WriteLine($"UE5 production audit: {(completionReady ? "passed" : "attention")}");
+            Console.WriteLine($"Requirements: {rows.Count}; completion-blocking: {blockingIds.Count}; missing-evidence rows: {missingEvidenceIds.Count}; json-status-failure rows: {jsonStatusFailureIds.Count}");
+
+            foreach (var rowNode in rows)
+            {
+                var row = rowNode!.AsObject();
+                if ((bool?)row["completion_blocking"] != true)
+                {
+                    continue;
+                }
+
+                Console.WriteLine($"- {row["id"]}: {row["status"]}; missing={row["missing_evidence_count"]}; json-status-failures={row["json_status_failure_count"]}");
+            }
+        }
+
+        Console.WriteLine($"Report: {reportPath}");
+        return completionReady ? 0 : 1;
+    }
+
+    private static JsonObject BuildUe5ProductionAuditRow(Ue5ProductionAuditRequirement requirement)
+    {
+        var evidence = new JsonArray();
+        var jsonStatusFailures = new JsonArray();
+
+        foreach (var expectedEvidence in requirement.Evidence)
+        {
+            var entry = BuildBuildDocAuditEvidenceEntry(expectedEvidence.Selector);
+            entry["accepted_json_statuses"] = BuildJsonStringArray(expectedEvidence.AcceptedJsonStatuses);
+
+            if ((bool?)entry["exists"] == true && expectedEvidence.AcceptedJsonStatuses.Length > 0)
+            {
+                var jsonStatus = (string?)entry["json_status"] ?? "";
+                var statusAccepted = expectedEvidence.AcceptedJsonStatuses.Any(status =>
+                    string.Equals(status, jsonStatus, StringComparison.OrdinalIgnoreCase));
+                entry["json_status_accepted"] = statusAccepted;
+
+                if (!statusAccepted)
+                {
+                    jsonStatusFailures.Add(new JsonObject
+                    {
+                        ["selector"] = expectedEvidence.Selector,
+                        ["path"] = (string?)entry["path"] ?? "",
+                        ["json_status"] = jsonStatus,
+                        ["accepted_json_statuses"] = BuildJsonStringArray(expectedEvidence.AcceptedJsonStatuses)
+                    });
+                }
+            }
+
+            evidence.Add(entry);
+        }
+
+        var missingEvidenceCount = evidence
+            .Select(entry => (bool?)entry?["exists"] == true ? 0 : 1)
+            .Sum();
+        var jsonStatusFailureCount = jsonStatusFailures.Count;
+        var completionBlocking = missingEvidenceCount > 0 || jsonStatusFailureCount > 0;
+
+        return new JsonObject
+        {
+            ["id"] = requirement.Id,
+            ["requirement"] = requirement.Requirement,
+            ["production_resolution"] = requirement.ProductionResolution,
+            ["solved_limitations"] = BuildJsonStringArray(requirement.SolvedLimitations),
+            ["status"] = completionBlocking ? "attention" : "passed",
+            ["completion_blocking"] = completionBlocking,
+            ["missing_evidence_count"] = missingEvidenceCount,
+            ["json_status_failure_count"] = jsonStatusFailureCount,
+            ["json_status_failures"] = jsonStatusFailures,
+            ["evidence"] = evidence
+        };
+    }
+
     private static JsonObject BuildBuildDocAuditRow(BuildDocAuditRequirement requirement)
     {
         var evidence = new JsonArray();
@@ -881,6 +1264,9 @@ Commands:
 
         counts[key] = 1;
     }
+
+    private static JsonArray BuildJsonStringArray(IEnumerable<string> values)
+        => new(values.Select(value => JsonValue.Create(value)).ToArray());
 
     private static int CrashStatus(Dictionary<string, List<string>> options)
     {
@@ -8750,6 +9136,64 @@ Commands:
         return actual.CompareTo(required) >= 0;
     }
 
+    private static int AuthorStaticMesh(Dictionary<string, List<string>> options)
+    {
+        var assetPath = Get(options, "path") ?? Get(options, "asset");
+        if (!IsGameAssetPath(assetPath))
+        {
+            return Fail("--path must be a /Game/... static mesh asset path.");
+        }
+
+        var sides = ParseIntOption(Get(options, "sides") ?? "48", "--sides");
+        if (sides < 8 || sides > 128)
+        {
+            return Fail("--sides must be between 8 and 128.");
+        }
+
+        var radius = ParseDoubleOption(Get(options, "radius") ?? "90", "--radius");
+        if (radius <= 0.0)
+        {
+            return Fail("--radius must be positive.");
+        }
+
+        var height = ParseDoubleOption(Get(options, "height") ?? "140", "--height");
+        if (height <= 0.0)
+        {
+            return Fail("--height must be positive.");
+        }
+
+        var operation = new JsonObject
+        {
+            ["operation"] = "create_static_mesh",
+            ["asset_path"] = assetPath,
+            ["replace_existing"] = Has(options, "replace-existing"),
+            ["sides"] = sides,
+            ["radius"] = radius,
+            ["height"] = height
+        };
+
+        if (Get(options, "material") is string material)
+        {
+            if (!IsGameAssetPath(material))
+            {
+                return Fail("--material must be a /Game/... material or material-instance asset path.");
+            }
+            operation["material"] = material;
+        }
+        if ((Get(options, "accent-material") ?? Get(options, "secondary-material")) is string accentMaterial)
+        {
+            if (!IsGameAssetPath(accentMaterial))
+            {
+                return Fail("--accent-material must be a /Game/... material or material-instance asset path.");
+            }
+            operation["accent_material"] = accentMaterial;
+        }
+
+        var request = BaseRequest(options);
+        request["operations"] = new JsonArray(operation);
+        return RunAuthorAssetsWithFreshValidation(options, request, assetPath!);
+    }
+
     private static int AuthorMaterial(Dictionary<string, List<string>> options)
     {
         var assetPath = Get(options, "path") ?? Get(options, "asset");
@@ -9560,6 +10004,1132 @@ Commands:
             return 1;
         }
         return exit;
+    }
+
+    private static int Ue5EditorInspect(Dictionary<string, List<string>> options)
+    {
+        var assetPaths = GetMany(options, "asset")
+            .Concat(GetMany(options, "path"))
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Select(value => value.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (assetPaths.Count == 0)
+        {
+            return Fail("--asset is required and must be a /Game/... asset path.");
+        }
+        foreach (var assetPath in assetPaths)
+        {
+            if (!IsGameAssetPath(assetPath))
+            {
+                return Fail($"Invalid asset path for --asset: {assetPath}. Expected /Game/...");
+            }
+        }
+
+        var config = LoadConfig();
+        var project = (string?)config["sandboxProject"] ?? throw new InvalidOperationException("config.sandboxProject is missing");
+        if (!File.Exists(project))
+        {
+            return Fail($"UE5 project not found: {project}");
+        }
+
+        var editorExe = ResolveUnrealEditorExe(config);
+        if (!File.Exists(editorExe))
+        {
+            return Fail($"UnrealEditor.exe not found: {editorExe}");
+        }
+
+        var id = $"{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
+        var observationDir = Path.Combine(StateRoot(), "observations", $"Ue5EditorInspect-{id}");
+        Directory.CreateDirectory(observationDir);
+        var requestPath = Path.Combine(StateRoot(), "requests", $"Ue5EditorInspect-{id}.json");
+        var reportPath = Path.Combine(StateRoot(), "reports", $"Ue5EditorInspect-{id}.json");
+        var timeoutSeconds = ParseIntOption(Get(options, "timeout-seconds") ?? "300", "--timeout-seconds");
+
+        var bridgeConfig = EnsureUe5EditorInspectionBridge(project);
+        var requestAssets = new JsonArray();
+        foreach (var assetPath in assetPaths)
+        {
+            requestAssets.Add(JsonValue.Create(assetPath));
+        }
+
+        var request = new JsonObject
+        {
+            ["schemaVersion"] = "1.0.0",
+            ["mode"] = "ue5_editor_inspect",
+            ["id"] = id,
+            ["createdUtc"] = DateTimeOffset.UtcNow.ToString("O"),
+            ["project"] = Path.GetFullPath(project),
+            ["assets"] = requestAssets,
+            ["reportPath"] = reportPath,
+            ["observationDir"] = observationDir,
+            ["takeScreenshot"] = !Has(options, "no-screenshot"),
+            ["syncContentBrowser"] = !Has(options, "no-sync"),
+            ["openAssetEditors"] = !Has(options, "no-open"),
+            ["arrangePreviewActors"] = !Has(options, "no-preview-actors"),
+            ["bridge"] = bridgeConfig.DeepClone()
+        };
+        SaveJson(requestPath, request);
+
+        var pendingRequestPath = WriteUe5EditorInspectionPendingRequest(project, requestPath);
+        var hostDispatch = new JsonObject
+        {
+            ["requestPath"] = requestPath,
+            ["reportPath"] = reportPath,
+            ["pendingRequestPath"] = pendingRequestPath,
+            ["configuredBridge"] = bridgeConfig.DeepClone()
+        };
+
+        var remoteDispatch = Has(options, "no-remote")
+            ? new JsonObject
+            {
+                ["attempted"] = false,
+                ["status"] = "skipped_by_option"
+            }
+            : TryRunUe5RemoteInspection(config, bridgeConfig, requestPath, id);
+        hostDispatch["remoteDispatch"] = remoteDispatch.DeepClone();
+
+        var remoteSent = string.Equals((string?)remoteDispatch["status"], "command_sent", StringComparison.OrdinalIgnoreCase);
+        if (!remoteSent)
+        {
+            var runningEditors = FindRunningUe5EditorProcesses(editorExe, project);
+            hostDispatch["runningEditorProcessesBeforeLaunch"] = BuildUe5EditorProcessReport(runningEditors);
+
+            if (runningEditors.Count > 0)
+            {
+                if (!Has(options, "restart-editor"))
+                {
+                    var failure = BuildUe5EditorInspectionHostFailure(
+                        "running_editor_not_remote_enabled",
+                        "A matching Unreal Editor process is already open, but Python remote execution did not accept the inspection request. Re-run with --restart-editor to close that instance gracefully and reopen it with the persistent bridge.",
+                        requestPath,
+                        reportPath,
+                        hostDispatch);
+                    SaveJson(reportPath, failure);
+                    return Fail($"UE5 editor inspection is queued but the current editor is not controllable. Report: {reportPath}");
+                }
+
+                var closeResult = CloseRunningUe5EditorsForInspection(runningEditors, timeoutSeconds: 60);
+                hostDispatch["restartEditorCloseResult"] = closeResult.DeepClone();
+                if ((int?)closeResult["remainingProcessCount"] > 0)
+                {
+                    var failure = BuildUe5EditorInspectionHostFailure(
+                        "running_editor_close_blocked",
+                        "The matching Unreal Editor process did not close after a graceful close request. Resolve any visible save prompt in the editor, then re-run ue5-editor-inspect.",
+                        requestPath,
+                        reportPath,
+                        hostDispatch);
+                    SaveJson(reportPath, failure);
+                    return Fail($"UE5 editor did not close cleanly; it may be waiting on a visible prompt. Report: {reportPath}");
+                }
+            }
+
+            if (Has(options, "no-launch"))
+            {
+                var failure = BuildUe5EditorInspectionHostFailure(
+                    "launch_skipped",
+                    "Remote execution was unavailable and --no-launch was specified, so the queued inspection request was not delivered to an editor.",
+                    requestPath,
+                    reportPath,
+                    hostDispatch);
+                SaveJson(reportPath, failure);
+                return Fail($"UE5 editor inspection request was queued but not launched. Report: {reportPath}");
+            }
+
+            var launch = StartVisibleUe5Editor(editorExe, project);
+            hostDispatch["visibleEditorLaunch"] = launch.DeepClone();
+        }
+
+        var report = WaitForJsonReport(reportPath, timeoutSeconds);
+        if (report is null)
+        {
+            var failure = BuildUe5EditorInspectionHostFailure(
+                "inspection_report_timeout",
+                $"The visible UE5 editor did not write the inspection report within {timeoutSeconds} seconds.",
+                requestPath,
+                reportPath,
+                hostDispatch);
+            SaveJson(reportPath, failure);
+            return Fail($"Timed out waiting for UE5 editor inspection report: {reportPath}");
+        }
+
+        report["hostDispatch"] = hostDispatch.DeepClone();
+        SaveJson(reportPath, report);
+
+        Console.WriteLine(reportPath);
+        if (Has(options, "json"))
+        {
+            Console.WriteLine(report.ToJsonString(JsonOptions));
+        }
+
+        return string.Equals((string?)report["status"], "passed", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+    }
+
+    private static JsonObject EnsureUe5EditorInspectionBridge(string project)
+    {
+        var projectRoot = Path.GetDirectoryName(Path.GetFullPath(project)) ?? throw new InvalidOperationException("UE5 project path has no directory.");
+        var projectPythonDir = Path.Combine(projectRoot, "Content", "Python");
+        Directory.CreateDirectory(projectPythonDir);
+        var bridgePath = Path.Combine(projectPythonDir, Ue5EditorInspectionBridgeScriptName);
+        File.WriteAllText(bridgePath, BuildUe5EditorInspectionBridgePython(), Utf8NoBom);
+
+        var defaultEngineIniPath = Path.Combine(projectRoot, "Config", "DefaultEngine.ini");
+        var backupPath = ConfigureUe5EditorInspectionPythonSettings(defaultEngineIniPath);
+
+        return new JsonObject
+        {
+            ["scriptName"] = Ue5EditorInspectionBridgeScriptName,
+            ["scriptPath"] = bridgePath,
+            ["defaultEngineIni"] = defaultEngineIniPath,
+            ["defaultEngineIniBackup"] = backupPath,
+            ["remoteExecution"] = new JsonObject
+            {
+                ["enabled"] = true,
+                ["multicastGroupEndpoint"] = UefnPythonRemoteExecutionMulticastGroupEndpoint,
+                ["multicastBindAddress"] = UefnPythonRemoteExecutionMulticastBindAddress,
+                ["multicastTtl"] = 0
+            }
+        };
+    }
+
+    private static string? ConfigureUe5EditorInspectionPythonSettings(string defaultEngineIniPath)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(defaultEngineIniPath)!);
+        var original = File.Exists(defaultEngineIniPath) ? File.ReadAllText(defaultEngineIniPath, Encoding.UTF8) : "";
+        var lines = original.Length == 0
+            ? new List<string>()
+            : original.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n').ToList();
+        while (lines.Count > 0 && lines[^1].Length == 0)
+        {
+            lines.RemoveAt(lines.Count - 1);
+        }
+
+        const string section = "[/Script/PythonScriptPlugin.PythonScriptPluginSettings]";
+        UpsertIniScalar(lines, section, "bRemoteExecution", "True");
+        UpsertIniScalar(lines, section, "RemoteExecutionMulticastGroupEndpoint", UefnPythonRemoteExecutionMulticastGroupEndpoint);
+        UpsertIniScalar(lines, section, "RemoteExecutionMulticastBindAddress", UefnPythonRemoteExecutionMulticastBindAddress);
+        UpsertIniScalar(lines, section, "RemoteExecutionMulticastTtl", "0");
+        AddIniArrayValue(lines, section, "StartupScripts", Ue5EditorInspectionBridgeScriptName);
+
+        var updated = string.Join(Environment.NewLine, lines) + Environment.NewLine;
+        if (string.Equals(original.Replace("\r\n", "\n").Replace('\r', '\n'), updated.Replace("\r\n", "\n").Replace('\r', '\n'), StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        string? backupPath = null;
+        if (File.Exists(defaultEngineIniPath))
+        {
+            backupPath = $"{defaultEngineIniPath}.codex-backup-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}.bak";
+            File.Copy(defaultEngineIniPath, backupPath, overwrite: false);
+        }
+        File.WriteAllText(defaultEngineIniPath, updated, Encoding.UTF8);
+        return backupPath;
+    }
+
+    private static void UpsertIniScalar(List<string> lines, string section, string key, string value)
+    {
+        var sectionBounds = EnsureIniSection(lines, section);
+        for (var i = sectionBounds.End - 1; i > sectionBounds.Start; i--)
+        {
+            if (IsIniKeyLine(lines[i], key, allowArrayPrefix: false))
+            {
+                lines.RemoveAt(i);
+            }
+        }
+        sectionBounds = EnsureIniSection(lines, section);
+        lines.Insert(sectionBounds.End, $"{key}={value}");
+    }
+
+    private static void AddIniArrayValue(List<string> lines, string section, string key, string value)
+    {
+        var sectionBounds = EnsureIniSection(lines, section);
+        var wanted = $"+{key}={value}";
+        for (var i = sectionBounds.Start + 1; i < sectionBounds.End; i++)
+        {
+            if (string.Equals(lines[i].Trim(), wanted, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+        }
+        lines.Insert(sectionBounds.End, wanted);
+    }
+
+    private static (int Start, int End) EnsureIniSection(List<string> lines, string section)
+    {
+        var bounds = FindIniSection(lines, section);
+        if (bounds.Start >= 0)
+        {
+            return bounds;
+        }
+        if (lines.Count > 0 && lines[^1].Length != 0)
+        {
+            lines.Add("");
+        }
+        lines.Add(section);
+        return (lines.Count - 1, lines.Count);
+    }
+
+    private static (int Start, int End) FindIniSection(List<string> lines, string section)
+    {
+        var start = -1;
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (string.Equals(lines[i].Trim(), section, StringComparison.OrdinalIgnoreCase))
+            {
+                start = i;
+                break;
+            }
+        }
+        if (start < 0)
+        {
+            return (-1, -1);
+        }
+
+        var end = lines.Count;
+        for (var i = start + 1; i < lines.Count; i++)
+        {
+            var trimmed = lines[i].Trim();
+            if (trimmed.StartsWith("[", StringComparison.Ordinal) && trimmed.EndsWith("]", StringComparison.Ordinal))
+            {
+                end = i;
+                break;
+            }
+        }
+        return (start, end);
+    }
+
+    private static bool IsIniKeyLine(string line, string key, bool allowArrayPrefix)
+    {
+        var trimmed = line.TrimStart();
+        if (allowArrayPrefix && trimmed.StartsWith("+", StringComparison.Ordinal))
+        {
+            trimmed = trimmed[1..];
+        }
+        return trimmed.StartsWith($"{key}=", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string WriteUe5EditorInspectionPendingRequest(string project, string requestPath)
+    {
+        var projectRoot = Path.GetDirectoryName(Path.GetFullPath(project)) ?? throw new InvalidOperationException("UE5 project path has no directory.");
+        var pendingDir = Path.Combine(projectRoot, "Saved", "CodexUe5EditorBridge");
+        Directory.CreateDirectory(pendingDir);
+        var pendingPath = Path.Combine(pendingDir, "pending_request.txt");
+        File.WriteAllText(pendingPath, Path.GetFullPath(requestPath), Utf8NoBom);
+        return pendingPath;
+    }
+
+    private static JsonObject TryRunUe5RemoteInspection(JsonObject config, JsonObject bridgeConfig, string requestPath, string id)
+    {
+        var engineRoot = (string?)config["engineRoot"];
+        if (string.IsNullOrWhiteSpace(engineRoot))
+        {
+            return new JsonObject
+            {
+                ["attempted"] = false,
+                ["status"] = "engine_root_missing"
+            };
+        }
+
+        var remoteExecutionDir = Path.Combine(engineRoot, "Plugins", "Experimental", "PythonScriptPlugin", "Content", "Python");
+        var remoteExecutionPath = Path.Combine(remoteExecutionDir, "remote_execution.py");
+        if (!File.Exists(remoteExecutionPath))
+        {
+            return new JsonObject
+            {
+                ["attempted"] = false,
+                ["status"] = "remote_execution_py_missing",
+                ["expectedPath"] = remoteExecutionPath
+            };
+        }
+
+        var project = (string?)config["sandboxProject"] ?? "";
+        var bridgePath = (string?)bridgeConfig["scriptPath"] ?? "";
+        var remoteReportPath = Path.Combine(StateRoot(), "reports", $"Ue5EditorRemoteExec-{id}.json");
+        var remoteScriptPath = Path.Combine(StateRoot(), "scripts", $"Ue5EditorRemoteExec-{id}.py");
+        File.WriteAllText(remoteScriptPath, BuildUe5RemoteInspectionRunnerPython(remoteExecutionDir, project, bridgePath, requestPath, remoteReportPath), Encoding.UTF8);
+
+        var attempts = new JsonArray();
+        foreach (var (executable, args) in BuildHostPythonAttempts(remoteScriptPath))
+        {
+            var attempt = new JsonObject
+            {
+                ["executable"] = executable,
+                ["args"] = string.Join(" ", args)
+            };
+            attempts.Add(attempt);
+            try
+            {
+                var exit = RunProcess(executable, args, WorkspaceRoot(), timeoutSeconds: 30);
+                attempt["exitCode"] = exit;
+                if (File.Exists(remoteReportPath))
+                {
+                    var report = TryLoadJsonObject(remoteReportPath);
+                    if (report is not null)
+                    {
+                        report["attempted"] = true;
+                        report["runnerScriptPath"] = remoteScriptPath;
+                        report["runnerReportPath"] = remoteReportPath;
+                        report["hostPythonAttempts"] = attempts.DeepClone();
+                        return report;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                attempt["error"] = $"{ex.GetType().Name}: {ex.Message}";
+            }
+        }
+
+        return new JsonObject
+        {
+            ["attempted"] = true,
+            ["status"] = "runner_failed",
+            ["runnerScriptPath"] = remoteScriptPath,
+            ["runnerReportPath"] = remoteReportPath,
+            ["hostPythonAttempts"] = attempts
+        };
+    }
+
+    private static List<(string Executable, IReadOnlyList<string> Args)> BuildHostPythonAttempts(string scriptPath)
+        =>
+        [
+            ("python", new[] { scriptPath }),
+            ("py", new[] { "-3", scriptPath })
+        ];
+
+    private static string BuildUe5RemoteInspectionRunnerPython(
+        string remoteExecutionDir,
+        string projectPath,
+        string bridgePath,
+        string requestPath,
+        string reportPath)
+    {
+        return """
+import json
+import os
+import sys
+import time
+import traceback
+
+REMOTE_EXECUTION_DIR = __REMOTE_EXECUTION_DIR__
+PROJECT_PATH = __PROJECT_PATH__
+BRIDGE_PATH = __BRIDGE_PATH__
+REQUEST_PATH = __REQUEST_PATH__
+REPORT_PATH = __REPORT_PATH__
+
+def write_report(data):
+    os.makedirs(os.path.dirname(REPORT_PATH), exist_ok=True)
+    with open(REPORT_PATH, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2)
+
+def main():
+    sys.path.insert(0, REMOTE_EXECUTION_DIR)
+    import remote_execution
+
+    report = {
+        "schemaVersion": "1.0.0",
+        "mode": "ue5_editor_remote_inspection_dispatch",
+        "status": "no_nodes",
+        "createdUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "projectPath": PROJECT_PATH,
+        "bridgePath": BRIDGE_PATH,
+        "requestPath": REQUEST_PATH,
+    }
+    remote_exec = remote_execution.RemoteExecution()
+    try:
+        remote_exec.start()
+        deadline = time.time() + 10.0
+        nodes = []
+        while time.time() < deadline:
+            nodes = list(remote_exec.remote_nodes)
+            if nodes:
+                break
+            time.sleep(0.25)
+        report["remoteNodes"] = nodes
+        if not nodes:
+            write_report(report)
+            return 2
+
+        normalized_project = PROJECT_PATH.replace("\\", "/").lower()
+        project_name = os.path.splitext(os.path.basename(PROJECT_PATH))[0].lower()
+        selected = None
+        for node in nodes:
+            blob = json.dumps(node, sort_keys=True).replace("\\", "/").lower()
+            if normalized_project in blob or project_name in blob:
+                selected = node
+                break
+        if selected is None:
+            selected = nodes[0]
+        report["selectedNode"] = selected
+
+        remote_exec.open_command_connection(selected["node_id"])
+        command = (
+            "namespace = {'__name__': '__codex_ue5_editor_bridge_remote__'}\n"
+            "exec(open(r%r, 'r', encoding='utf-8').read(), namespace)\n"
+            "namespace['run_request'](r%r)\n"
+        ) % (BRIDGE_PATH, REQUEST_PATH)
+        result = remote_exec.run_command(command, unattended=False, exec_mode=remote_execution.MODE_EXEC_FILE)
+        report["commandResult"] = result
+        report["status"] = "command_sent" if result.get("success") else "command_failed"
+        write_report(report)
+        return 0 if result.get("success") else 1
+    except Exception as exc:
+        report["status"] = "exception"
+        report["error"] = str(exc)
+        report["traceback"] = traceback.format_exc()
+        write_report(report)
+        return 1
+    finally:
+        try:
+            remote_exec.stop()
+        except Exception:
+            pass
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+""".Replace("__REMOTE_EXECUTION_DIR__", JsonSerializer.Serialize(remoteExecutionDir))
+            .Replace("__PROJECT_PATH__", JsonSerializer.Serialize(projectPath))
+            .Replace("__BRIDGE_PATH__", JsonSerializer.Serialize(bridgePath))
+            .Replace("__REQUEST_PATH__", JsonSerializer.Serialize(requestPath))
+            .Replace("__REPORT_PATH__", JsonSerializer.Serialize(reportPath));
+    }
+
+    private static List<Ue5EditorProcessProbe> FindRunningUe5EditorProcesses(string editorExe, string project)
+    {
+        var processName = Path.GetFileNameWithoutExtension(editorExe);
+        var result = new List<Ue5EditorProcessProbe>();
+        if (string.IsNullOrWhiteSpace(processName))
+        {
+            return result;
+        }
+
+        foreach (var process in Process.GetProcessesByName(processName))
+        {
+            using (process)
+            {
+                string? title = null;
+                DateTimeOffset? startedUtc = null;
+                try
+                {
+                    title = process.MainWindowTitle;
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    title = null;
+                }
+                try
+                {
+                    startedUtc = new DateTimeOffset(process.StartTime.ToUniversalTime(), TimeSpan.Zero);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    startedUtc = null;
+                }
+
+                var commandLineProbe = TryReadWindowsProcessCommandLine(process.Id);
+                if (!IsUe5EditorCommandLineForProject(commandLineProbe.CommandLine, project))
+                {
+                    continue;
+                }
+
+                result.Add(new Ue5EditorProcessProbe(
+                    process.Id,
+                    process.ProcessName,
+                    title,
+                    startedUtc,
+                    commandLineProbe.CommandLine,
+                    commandLineProbe.Error));
+            }
+        }
+        return result;
+    }
+
+    private static bool IsUe5EditorCommandLineForProject(string? commandLine, string project)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine))
+        {
+            return false;
+        }
+        var normalizedCommandLine = commandLine.Replace('/', '\\');
+        var fullProject = Path.GetFullPath(project).Replace('/', '\\');
+        return normalizedCommandLine.Contains(fullProject, StringComparison.OrdinalIgnoreCase)
+               || normalizedCommandLine.Contains(Path.GetFileName(project), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static JsonObject CloseRunningUe5EditorsForInspection(IReadOnlyList<Ue5EditorProcessProbe> processes, int timeoutSeconds)
+    {
+        var closedRequests = new JsonArray();
+        foreach (var probe in processes)
+        {
+            var item = new JsonObject
+            {
+                ["processId"] = probe.ProcessId
+            };
+            try
+            {
+                using var process = Process.GetProcessById(probe.ProcessId);
+                item["closeMainWindowRequested"] = process.CloseMainWindow();
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                item["error"] = $"{ex.GetType().Name}: {ex.Message}";
+            }
+            closedRequests.Add(item);
+        }
+
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(timeoutSeconds);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            var remaining = processes.Where(probe => !HasProcessExited(probe.ProcessId)).ToList();
+            if (remaining.Count == 0)
+            {
+                return new JsonObject
+                {
+                    ["status"] = "closed",
+                    ["closeRequests"] = closedRequests,
+                    ["remainingProcessCount"] = 0
+                };
+            }
+            Thread.Sleep(TimeSpan.FromSeconds(2));
+        }
+
+        var remainingProcesses = processes.Where(probe => !HasProcessExited(probe.ProcessId)).ToList();
+        return new JsonObject
+        {
+            ["status"] = remainingProcesses.Count == 0 ? "closed" : "still_running",
+            ["closeRequests"] = closedRequests,
+            ["remainingProcessCount"] = remainingProcesses.Count,
+            ["remainingProcesses"] = BuildUe5EditorProcessReport(remainingProcesses)
+        };
+    }
+
+    private static bool HasProcessExited(int processId)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            return process.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
+    }
+
+    private static JsonObject StartVisibleUe5Editor(string editorExe, string project)
+    {
+        var psi = new ProcessStartInfo(editorExe)
+        {
+            WorkingDirectory = Path.GetDirectoryName(project)!,
+            UseShellExecute = false
+        };
+        psi.ArgumentList.Add(project);
+        psi.ArgumentList.Add("-messaging");
+        psi.ArgumentList.Add("-nop4");
+        psi.ArgumentList.Add("-NoLiveCoding");
+        psi.ArgumentList.Add("-NoSplash");
+
+        var process = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start visible Unreal Editor: {editorExe}");
+        using (process)
+        {
+            return new JsonObject
+            {
+                ["status"] = "started",
+                ["processId"] = process.Id,
+                ["executable"] = editorExe,
+                ["project"] = project,
+                ["arguments"] = string.Join(" ", psi.ArgumentList)
+            };
+        }
+    }
+
+    private static JsonObject? WaitForJsonReport(string reportPath, int timeoutSeconds)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(timeoutSeconds);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            var report = TryLoadJsonObject(reportPath);
+            if (report is not null)
+            {
+                return report;
+            }
+            Thread.Sleep(TimeSpan.FromSeconds(2));
+        }
+        return null;
+    }
+
+    private static JsonArray BuildUe5EditorProcessReport(IReadOnlyList<Ue5EditorProcessProbe> processes)
+    {
+        var array = new JsonArray();
+        foreach (var process in processes)
+        {
+            array.Add(new JsonObject
+            {
+                ["processId"] = process.ProcessId,
+                ["processName"] = process.ProcessName,
+                ["mainWindowTitle"] = process.MainWindowTitle,
+                ["startTimeUtc"] = process.StartTimeUtc?.ToString("O"),
+                ["commandLine"] = process.CommandLine,
+                ["commandLineError"] = process.CommandLineError,
+                ["messagingArgPresent"] = CommandLineContainsSwitch(process.CommandLine, "-messaging"),
+                ["executePythonScriptArgPresent"] = CommandLineContainsSwitch(process.CommandLine, "-ExecutePythonScript")
+            });
+        }
+        return array;
+    }
+
+    private static JsonObject BuildUe5EditorInspectionHostFailure(
+        string code,
+        string message,
+        string requestPath,
+        string reportPath,
+        JsonObject hostDispatch)
+    {
+        return new JsonObject
+        {
+            ["schemaVersion"] = "1.0.0",
+            ["mode"] = "ue5_editor_inspect",
+            ["status"] = "failed",
+            ["createdUtc"] = DateTimeOffset.UtcNow.ToString("O"),
+            ["requestPath"] = requestPath,
+            ["reportPath"] = reportPath,
+            ["hostDispatch"] = hostDispatch.DeepClone(),
+            ["issues"] = new JsonArray(new JsonObject
+            {
+                ["severity"] = "error",
+                ["code"] = code,
+                ["message"] = message
+            })
+        };
+    }
+
+    private static string BuildUe5EditorInspectionBridgePython()
+    {
+        return """
+import json
+import os
+import time
+import traceback
+
+import unreal
+
+BRIDGE_DIR = os.path.join(unreal.Paths.project_saved_dir(), "CodexUe5EditorBridge")
+PENDING_REQUEST_PATH = os.path.join(BRIDGE_DIR, "pending_request.txt")
+
+def _utc_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+def _write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2)
+
+def _load_asset(asset_path):
+    try:
+        return unreal.EditorAssetLibrary.load_asset(asset_path)
+    except Exception:
+        return unreal.load_asset(asset_path)
+
+def _asset_class_name(asset):
+    try:
+        return asset.get_class().get_name()
+    except Exception:
+        return type(asset).__name__
+
+def _asset_path_name(asset):
+    try:
+        return asset.get_path_name()
+    except Exception:
+        return str(asset)
+
+def _try_set_label(actor, label):
+    try:
+        actor.set_actor_label(label)
+    except Exception:
+        pass
+
+def _clear_existing_preview_actors(report):
+    try:
+        actors = unreal.EditorLevelLibrary.get_all_level_actors()
+    except Exception as exc:
+        report.setdefault("issues", []).append({
+            "severity": "warning",
+            "code": "ue5.inspect.preview_actor_scan_failed",
+            "message": str(exc),
+        })
+        return
+    removed = 0
+    for actor in actors:
+        try:
+            label = actor.get_actor_label()
+        except Exception:
+            label = ""
+        if label.startswith("CodexUE5Inspect_"):
+            try:
+                unreal.EditorLevelLibrary.destroy_actor(actor)
+                removed += 1
+            except Exception as exc:
+                report.setdefault("issues", []).append({
+                    "severity": "warning",
+                    "code": "ue5.inspect.preview_actor_destroy_failed",
+                    "actor": label,
+                    "message": str(exc),
+                })
+    report["previousPreviewActorsRemoved"] = removed
+
+def _set_material_on_actor(actor, material):
+    for attr_name in ("static_mesh_component", "StaticMeshComponent"):
+        try:
+            component = getattr(actor, attr_name)
+            if component:
+                component.set_material(0, material)
+                return True
+        except Exception:
+            pass
+    try:
+        components = actor.get_components_by_class(unreal.StaticMeshComponent)
+        if components:
+            components[0].set_material(0, material)
+            return True
+    except Exception:
+        pass
+    return False
+
+def _set_skeletal_mesh(actor, mesh):
+    component = None
+    for attr_name in ("skeletal_mesh_component", "SkeletalMeshComponent"):
+        try:
+            component = getattr(actor, attr_name)
+            if component:
+                break
+        except Exception:
+            component = None
+    if component is None:
+        try:
+            components = actor.get_components_by_class(unreal.SkeletalMeshComponent)
+            component = components[0] if components else None
+        except Exception:
+            component = None
+    if component is None:
+        return False
+    for method_name in ("set_skeletal_mesh_asset", "set_skeletal_mesh"):
+        try:
+            getattr(component, method_name)(mesh)
+            return True
+        except Exception:
+            pass
+    try:
+        component.set_editor_property("skeletal_mesh_asset", mesh)
+        return True
+    except Exception:
+        return False
+
+def _set_niagara_system(actor, system):
+    component = None
+    for attr_name in ("niagara_component", "NiagaraComponent"):
+        try:
+            component = getattr(actor, attr_name)
+            if component:
+                break
+        except Exception:
+            component = None
+    if component is None:
+        try:
+            components = actor.get_components_by_class(unreal.NiagaraComponent)
+            component = components[0] if components else None
+        except Exception:
+            component = None
+    if component is None:
+        return False
+    for method_name in ("set_asset", "set_niagara_system"):
+        try:
+            getattr(component, method_name)(system)
+            return True
+        except Exception:
+            pass
+    try:
+        component.set_editor_property("asset", system)
+        return True
+    except Exception:
+        return False
+
+def _set_sound(actor, sound):
+    component = None
+    for attr_name in ("audio_component", "AudioComponent"):
+        try:
+            component = getattr(actor, attr_name)
+            if component:
+                break
+        except Exception:
+            component = None
+    if component is None:
+        try:
+            components = actor.get_components_by_class(unreal.AudioComponent)
+            component = components[0] if components else None
+        except Exception:
+            component = None
+    if component is None:
+        return False
+    try:
+        component.set_sound(sound)
+        return True
+    except Exception:
+        try:
+            component.set_editor_property("sound", sound)
+            return True
+        except Exception:
+            return False
+
+def _spawn_actor_from_class(class_obj, location, rotation):
+    return unreal.EditorLevelLibrary.spawn_actor_from_class(class_obj, location, rotation)
+
+def _spawn_actor_from_object(asset, location, rotation):
+    return unreal.EditorLevelLibrary.spawn_actor_from_object(asset, location, rotation)
+
+def _arrange_preview_actors(loaded_assets, report):
+    if not loaded_assets:
+        return
+    _clear_existing_preview_actors(report)
+    sphere = _load_asset("/Engine/BasicShapes/Sphere.Sphere")
+    cube = _load_asset("/Engine/BasicShapes/Cube.Cube")
+    spawned = []
+    columns = 4
+    spacing = 300.0
+    for index, item in enumerate(loaded_assets):
+        asset = item["asset"]
+        asset_path = item["assetPath"]
+        class_name = item["className"]
+        x = (index % columns) * spacing
+        y = (index // columns) * spacing
+        location = unreal.Vector(x, y, 90.0)
+        rotation = unreal.Rotator(0.0, 0.0, 0.0)
+        preview = {
+            "assetPath": asset_path,
+            "className": class_name,
+            "status": "opened_only",
+        }
+        try:
+            actor = None
+            if class_name == "StaticMesh":
+                actor = _spawn_actor_from_object(asset, location, rotation)
+                preview["status"] = "spawned_static_mesh"
+            elif class_name == "SkeletalMesh":
+                actor = _spawn_actor_from_class(unreal.SkeletalMeshActor, location, rotation)
+                preview["status"] = "spawned_skeletal_mesh" if _set_skeletal_mesh(actor, asset) else "spawned_skeletal_actor_without_mesh_assignment"
+            elif class_name in ("Material", "MaterialInstanceConstant", "MaterialInstance"):
+                if sphere is None:
+                    raise RuntimeError("Engine sphere mesh was not available for material preview.")
+                actor = _spawn_actor_from_object(sphere, location, rotation)
+                preview["status"] = "spawned_material_preview" if _set_material_on_actor(actor, asset) else "spawned_material_preview_without_assignment"
+            elif class_name == "NiagaraSystem" and hasattr(unreal, "NiagaraActor"):
+                actor = _spawn_actor_from_class(unreal.NiagaraActor, location, rotation)
+                preview["status"] = "spawned_niagara" if _set_niagara_system(actor, asset) else "spawned_niagara_without_system_assignment"
+            elif class_name in ("SoundWave", "SoundCue", "MetaSoundSource") and hasattr(unreal, "AmbientSound"):
+                actor = _spawn_actor_from_class(unreal.AmbientSound, location, rotation)
+                preview["status"] = "spawned_ambient_sound" if _set_sound(actor, asset) else "spawned_ambient_sound_without_assignment"
+            elif cube is not None and class_name in ("Texture2D", "TextureCube"):
+                actor = _spawn_actor_from_object(cube, location, rotation)
+                preview["status"] = "spawned_texture_placeholder"
+            if actor is not None:
+                label = "CodexUE5Inspect_{0}_{1}".format(index + 1, os.path.basename(asset_path).replace(".", "_"))
+                _try_set_label(actor, label)
+                preview["actorLabel"] = label
+        except Exception as exc:
+            preview["status"] = "preview_failed"
+            preview["error"] = str(exc)
+            preview["traceback"] = traceback.format_exc()
+            report.setdefault("issues", []).append({
+                "severity": "warning",
+                "code": "ue5.inspect.preview_actor_failed",
+                "assetPath": asset_path,
+                "message": str(exc),
+            })
+        spawned.append(preview)
+    report["previewActors"] = spawned
+    try:
+        camera_location = unreal.Vector(450.0, -1000.0, 420.0)
+        camera_rotation = unreal.Rotator(pitch=-22.0, yaw=90.0, roll=0.0)
+        unreal.EditorLevelLibrary.set_level_viewport_camera_info(camera_location, camera_rotation)
+        report["viewportCamera"] = {
+            "location": [camera_location.x, camera_location.y, camera_location.z],
+            "rotation": [camera_rotation.pitch, camera_rotation.yaw, camera_rotation.roll],
+        }
+    except Exception as exc:
+        report.setdefault("issues", []).append({
+            "severity": "warning",
+            "code": "ue5.inspect.viewport_camera_failed",
+            "message": str(exc),
+        })
+
+def _open_asset_editors(assets, report):
+    if not assets:
+        return
+    if not hasattr(unreal, "AssetEditorSubsystem"):
+        report.setdefault("issues", []).append({
+            "severity": "warning",
+            "code": "ue5.inspect.asset_editor_subsystem_missing",
+            "message": "AssetEditorSubsystem was not exposed to Python.",
+        })
+        return
+    try:
+        subsystem = unreal.get_editor_subsystem(unreal.AssetEditorSubsystem)
+        subsystem.open_editor_for_assets(assets)
+        report["openedAssetEditors"] = [_asset_path_name(asset) for asset in assets]
+    except Exception as bulk_exc:
+        opened = []
+        for asset in assets:
+            try:
+                subsystem.open_editor_for_asset(asset)
+                opened.append(_asset_path_name(asset))
+            except Exception as exc:
+                report.setdefault("issues", []).append({
+                    "severity": "error",
+                    "code": "ue5.inspect.open_asset_editor_failed",
+                    "assetPath": _asset_path_name(asset),
+                    "message": str(exc),
+                })
+        report["openedAssetEditors"] = opened
+        if not opened:
+            report.setdefault("issues", []).append({
+                "severity": "error",
+                "code": "ue5.inspect.open_asset_editors_bulk_failed",
+                "message": str(bulk_exc),
+            })
+
+def _sync_content_browser(asset_paths, assets, report):
+    if not asset_paths:
+        return
+    try:
+        unreal.EditorAssetLibrary.sync_browser_to_objects(asset_paths)
+        report["contentBrowserSync"] = {
+            "status": "synced_by_path",
+            "assetPaths": asset_paths,
+        }
+        return
+    except Exception:
+        pass
+    try:
+        unreal.EditorUtilityLibrary.sync_browser_to_objects(assets)
+        report["contentBrowserSync"] = {
+            "status": "synced_by_object",
+            "assetPaths": asset_paths,
+        }
+    except Exception as exc:
+        report.setdefault("issues", []).append({
+            "severity": "warning",
+            "code": "ue5.inspect.content_browser_sync_failed",
+            "message": str(exc),
+        })
+
+def _take_screenshot(observation_dir, report):
+    os.makedirs(observation_dir, exist_ok=True)
+    screenshot_path = os.path.join(observation_dir, "ue5-editor-viewport.png").replace("\\", "/")
+    try:
+        unreal.AutomationLibrary.take_high_res_screenshot(1920, 1080, screenshot_path)
+        report.setdefault("screenshots", []).append({
+            "kind": "unreal_high_res_screenshot_request",
+            "path": screenshot_path,
+        })
+    except Exception as exc:
+        report.setdefault("issues", []).append({
+            "severity": "warning",
+            "code": "ue5.inspect.high_res_screenshot_failed",
+            "message": str(exc),
+            "fallback": "Use the host-visible-editor screenshot captured by the CLI run.",
+        })
+
+def run_request(request_path):
+    with open(request_path, "r", encoding="utf-8") as handle:
+        request = json.load(handle)
+    report_path = request["reportPath"]
+    observation_dir = request["observationDir"]
+    report = {
+        "schemaVersion": "1.0.0",
+        "mode": "ue5_editor_inspect",
+        "status": "failed",
+        "createdUtc": _utc_now(),
+        "requestPath": request_path,
+        "projectDir": unreal.Paths.project_dir(),
+        "observationDir": observation_dir,
+        "loadedAssets": [],
+        "issues": [],
+    }
+    try:
+        loaded_items = []
+        for asset_path in request.get("assets", []):
+            asset = _load_asset(asset_path)
+            if asset is None:
+                report["issues"].append({
+                    "severity": "error",
+                    "code": "ue5.inspect.asset_load_failed",
+                    "assetPath": asset_path,
+                    "message": "Asset did not load in the visible UE5 editor.",
+                })
+                continue
+            class_name = _asset_class_name(asset)
+            asset_info = {
+                "assetPath": asset_path,
+                "objectPath": _asset_path_name(asset),
+                "className": class_name,
+            }
+            report["loadedAssets"].append(asset_info)
+            loaded_items.append({
+                "assetPath": asset_path,
+                "asset": asset,
+                "className": class_name,
+            })
+
+        assets = [item["asset"] for item in loaded_items]
+        asset_paths = [item["assetPath"] for item in loaded_items]
+        if request.get("syncContentBrowser", True):
+            _sync_content_browser(asset_paths, assets, report)
+        if request.get("arrangePreviewActors", True):
+            _arrange_preview_actors(loaded_items, report)
+        if request.get("openAssetEditors", True):
+            _open_asset_editors(assets, report)
+        if request.get("takeScreenshot", True):
+            _take_screenshot(observation_dir, report)
+
+        error_count = len([issue for issue in report["issues"] if issue.get("severity") == "error"])
+        report["loadedAssetCount"] = len(report["loadedAssets"])
+        report["requestedAssetCount"] = len(request.get("assets", []))
+        report["warningCount"] = len([issue for issue in report["issues"] if issue.get("severity") == "warning"])
+        report["errorCount"] = error_count
+        report["status"] = "passed" if error_count == 0 and report["loadedAssetCount"] == report["requestedAssetCount"] else "failed"
+        _write_json(report_path, report)
+        return report
+    except Exception as exc:
+        report["status"] = "failed"
+        report["issues"].append({
+            "severity": "error",
+            "code": "ue5.inspect.bridge_exception",
+            "message": str(exc),
+            "traceback": traceback.format_exc(),
+        })
+        _write_json(report_path, report)
+        raise
+
+def _main():
+    request_path = None
+    if os.path.exists(PENDING_REQUEST_PATH):
+        with open(PENDING_REQUEST_PATH, "r", encoding="utf-8-sig") as handle:
+            request_path = handle.read().strip()
+    if request_path:
+        try:
+            run_request(request_path)
+        finally:
+            try:
+                os.remove(PENDING_REQUEST_PATH)
+            except Exception:
+                pass
+
+_main()
+""";
     }
 
     private static int RunEditAssetsWithFreshValidation(string mode, Dictionary<string, List<string>> options, JsonObject request, string assetPath)

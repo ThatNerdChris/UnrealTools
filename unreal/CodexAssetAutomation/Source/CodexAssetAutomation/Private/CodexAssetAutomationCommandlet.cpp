@@ -7822,6 +7822,287 @@ bool CreateFallbackLightmapUvLayout(FMeshDescription& MeshDescription, const int
     return TriangleIndex > 0;
 }
 
+UStaticMesh* AuthorStaticMeshAsset(
+    const TSharedPtr<FJsonObject>& Operation,
+    IAssetRegistry& AssetRegistry,
+    FString& OutFailureReason)
+{
+    FString AssetPath;
+    if (!Operation->TryGetStringField(TEXT("asset_path"), AssetPath) || AssetPath.IsEmpty())
+    {
+        OutFailureReason = TEXT("create_static_mesh requires asset_path");
+        return nullptr;
+    }
+
+    bool bReplaceExisting = false;
+    Operation->TryGetBoolField(TEXT("replace_existing"), bReplaceExisting);
+
+    double NumberValue = 0.0;
+    int32 SideCount = 48;
+    if (Operation->TryGetNumberField(TEXT("sides"), NumberValue))
+    {
+        SideCount = FMath::RoundToInt(NumberValue);
+    }
+    SideCount = FMath::Clamp(SideCount, 8, 128);
+
+    float Radius = 90.0f;
+    if (Operation->TryGetNumberField(TEXT("radius"), NumberValue))
+    {
+        Radius = static_cast<float>(NumberValue);
+    }
+    Radius = FMath::Clamp(Radius, 10.0f, 1000.0f);
+
+    float Height = 140.0f;
+    if (Operation->TryGetNumberField(TEXT("height"), NumberValue))
+    {
+        Height = static_cast<float>(NumberValue);
+    }
+    Height = FMath::Clamp(Height, 20.0f, 2000.0f);
+
+    auto ResolveMaterial = [&AssetRegistry, &OutFailureReason](const FString& MaterialPath, UMaterialInterface* FallbackMaterial) -> UMaterialInterface*
+    {
+        if (MaterialPath.IsEmpty())
+        {
+            return FallbackMaterial;
+        }
+
+        FAssetData MaterialAssetData;
+        UMaterialInterface* Material = Cast<UMaterialInterface>(LoadAssetFromPath(AssetRegistry, MaterialPath, MaterialAssetData));
+        if (!IsValid(Material))
+        {
+            OutFailureReason = FString::Printf(TEXT("Material could not be loaded or is not a UMaterialInterface: %s"), *MaterialPath);
+            return nullptr;
+        }
+        return Material;
+    };
+
+    FString PrimaryMaterialPath;
+    Operation->TryGetStringField(TEXT("material"), PrimaryMaterialPath);
+    FString AccentMaterialPath;
+    Operation->TryGetStringField(TEXT("accent_material"), AccentMaterialPath);
+
+    UMaterialInterface* DefaultMaterial = UMaterial::GetDefaultMaterial(MD_Surface);
+    UMaterialInterface* PrimaryMaterial = ResolveMaterial(PrimaryMaterialPath, DefaultMaterial);
+    if (!IsValid(PrimaryMaterial))
+    {
+        return nullptr;
+    }
+    UMaterialInterface* AccentMaterial = ResolveMaterial(AccentMaterialPath, PrimaryMaterial);
+    if (!IsValid(AccentMaterial))
+    {
+        return nullptr;
+    }
+
+    UPackage* Package = nullptr;
+    UObject* ExistingObject = nullptr;
+    FString PackageName;
+    FString AssetName;
+    if (!PrepareAuthorPackage(AssetPath, bReplaceExisting, UStaticMesh::StaticClass(), Package, ExistingObject, PackageName, AssetName, OutFailureReason))
+    {
+        return nullptr;
+    }
+
+    if (ExistingObject && bReplaceExisting)
+    {
+        if (!MoveExistingObjectAsideForReplacement(ExistingObject, AssetName, OutFailureReason))
+        {
+            return nullptr;
+        }
+        ExistingObject = nullptr;
+    }
+
+    UStaticMesh* StaticMesh = Cast<UStaticMesh>(ExistingObject);
+    const bool bCreated = StaticMesh == nullptr;
+    if (StaticMesh == nullptr)
+    {
+        StaticMesh = NewObject<UStaticMesh>(Package, FName(*AssetName), RF_Public | RF_Standalone | RF_Transactional);
+    }
+    if (!IsValid(StaticMesh))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to create static mesh: %s"), *AssetPath);
+        return nullptr;
+    }
+
+    StaticMesh->Modify();
+
+    FMeshDescription MeshDescription;
+    FStaticMeshAttributes Attributes(MeshDescription);
+    Attributes.Register();
+    TVertexAttributesRef<FVector3f> VertexPositions = Attributes.GetVertexPositions();
+    TVertexInstanceAttributesRef<FVector2f> VertexInstanceUVs = Attributes.GetVertexInstanceUVs();
+    TVertexInstanceAttributesRef<FVector4f> VertexInstanceColors = Attributes.GetVertexInstanceColors();
+    TPolygonGroupAttributesRef<FName> PolygonGroupMaterialSlotNames = Attributes.GetPolygonGroupMaterialSlotNames();
+    VertexInstanceUVs.SetNumChannels(2);
+
+    const FName PrimarySlotName(TEXT("CodexProceduralPrimary"));
+    const FName AccentSlotName(TEXT("CodexProceduralAccent"));
+    const FPolygonGroupID PrimaryGroup = MeshDescription.CreatePolygonGroup();
+    const FPolygonGroupID AccentGroup = MeshDescription.CreatePolygonGroup();
+    PolygonGroupMaterialSlotNames[PrimaryGroup] = PrimarySlotName;
+    PolygonGroupMaterialSlotNames[AccentGroup] = AccentSlotName;
+
+    struct FRingSpec
+    {
+        float Z = 0.0f;
+        float RadiusScale = 1.0f;
+        bool bAccentBand = false;
+    };
+
+    const TArray<FRingSpec> Rings =
+    {
+        { -Height * 0.50f, 0.68f, true },
+        { -Height * 0.44f, 0.92f, true },
+        { -Height * 0.30f, 1.00f, false },
+        {  Height * 0.18f, 1.00f, false },
+        {  Height * 0.32f, 0.82f, true },
+        {  Height * 0.44f, 0.72f, true },
+        {  Height * 0.50f, 0.58f, false }
+    };
+
+    TArray<TArray<FVertexID>> RingVertices;
+    RingVertices.SetNum(Rings.Num());
+    MeshDescription.ReserveNewVertices(Rings.Num() * SideCount + 2);
+    MeshDescription.ReserveNewVertexInstances((Rings.Num() - 1) * SideCount * 6 + SideCount * 6);
+    MeshDescription.ReserveNewTriangles((Rings.Num() - 1) * SideCount * 2 + SideCount * 2);
+
+    for (int32 RingIndex = 0; RingIndex < Rings.Num(); ++RingIndex)
+    {
+        RingVertices[RingIndex].Reserve(SideCount);
+        const float RingRadius = Radius * Rings[RingIndex].RadiusScale;
+        for (int32 SideIndex = 0; SideIndex < SideCount; ++SideIndex)
+        {
+            const float Angle = (static_cast<float>(SideIndex) / static_cast<float>(SideCount)) * UE_TWO_PI;
+            const FVertexID VertexID = MeshDescription.CreateVertex();
+            VertexPositions[VertexID] = FVector3f(FMath::Cos(Angle) * RingRadius, FMath::Sin(Angle) * RingRadius, Rings[RingIndex].Z);
+            RingVertices[RingIndex].Add(VertexID);
+        }
+    }
+
+    const FVertexID BottomCenter = MeshDescription.CreateVertex();
+    VertexPositions[BottomCenter] = FVector3f(0.0f, 0.0f, Rings[0].Z);
+    const FVertexID TopCenter = MeshDescription.CreateVertex();
+    VertexPositions[TopCenter] = FVector3f(0.0f, 0.0f, Rings.Last().Z);
+
+    auto MakeTriangle = [&MeshDescription, &VertexInstanceUVs, &VertexInstanceColors](
+        const FPolygonGroupID Group,
+        const FVertexID A,
+        const FVertexID B,
+        const FVertexID C)
+    {
+        FVertexInstanceID VertexInstanceIDs[3];
+        VertexInstanceIDs[0] = MeshDescription.CreateVertexInstance(A);
+        VertexInstanceIDs[1] = MeshDescription.CreateVertexInstance(B);
+        VertexInstanceIDs[2] = MeshDescription.CreateVertexInstance(C);
+
+        for (const FVertexInstanceID VertexInstanceID : VertexInstanceIDs)
+        {
+            VertexInstanceColors[VertexInstanceID] = FVector4f(FLinearColor::White);
+            VertexInstanceUVs.Set(VertexInstanceID, 0, FVector2f::ZeroVector);
+            VertexInstanceUVs.Set(VertexInstanceID, 1, FVector2f::ZeroVector);
+        }
+
+        MeshDescription.CreateTriangle(Group, MakeConstArrayView(VertexInstanceIDs, 3));
+    };
+
+    for (int32 RingIndex = 0; RingIndex < Rings.Num() - 1; ++RingIndex)
+    {
+        const FPolygonGroupID Group = (Rings[RingIndex].bAccentBand || Rings[RingIndex + 1].bAccentBand) ? AccentGroup : PrimaryGroup;
+        for (int32 SideIndex = 0; SideIndex < SideCount; ++SideIndex)
+        {
+            const int32 NextSideIndex = (SideIndex + 1) % SideCount;
+            const FVertexID Lower = RingVertices[RingIndex][SideIndex];
+            const FVertexID LowerNext = RingVertices[RingIndex][NextSideIndex];
+            const FVertexID Upper = RingVertices[RingIndex + 1][SideIndex];
+            const FVertexID UpperNext = RingVertices[RingIndex + 1][NextSideIndex];
+
+            MakeTriangle(Group, Lower, UpperNext, LowerNext);
+            MakeTriangle(Group, Lower, Upper, UpperNext);
+        }
+    }
+
+    for (int32 SideIndex = 0; SideIndex < SideCount; ++SideIndex)
+    {
+        const int32 NextSideIndex = (SideIndex + 1) % SideCount;
+        MakeTriangle(AccentGroup, BottomCenter, RingVertices[0][SideIndex], RingVertices[0][NextSideIndex]);
+        MakeTriangle(AccentGroup, TopCenter, RingVertices.Last()[NextSideIndex], RingVertices.Last()[SideIndex]);
+    }
+
+    if (!CreateFallbackLightmapUvLayout(MeshDescription, 0) || !CreateFallbackLightmapUvLayout(MeshDescription, 1))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to write generated UV atlas for %s"), *AssetPath);
+        return nullptr;
+    }
+
+    FStaticMeshOperations::ComputeTriangleTangentsAndNormals(MeshDescription, 0.0f, *AssetName);
+    FStaticMeshOperations::ComputeTangentsAndNormals(MeshDescription, EComputeNTBsFlags::Normals | EComputeNTBsFlags::Tangents);
+    FStaticMeshOperations::DetermineEdgeHardnessesFromVertexInstanceNormals(MeshDescription);
+
+    StaticMesh->GetStaticMaterials().Reset();
+    StaticMesh->GetStaticMaterials().Add(FStaticMaterial(PrimaryMaterial, PrimarySlotName, PrimarySlotName));
+    StaticMesh->GetStaticMaterials().Add(FStaticMaterial(AccentMaterial, AccentSlotName, AccentSlotName));
+
+    StaticMesh->SetNumSourceModels(1);
+    FStaticMeshSourceModel& SourceModel = StaticMesh->GetSourceModel(0);
+    SourceModel.BuildSettings.bRecomputeNormals = false;
+    SourceModel.BuildSettings.bRecomputeTangents = false;
+    SourceModel.BuildSettings.bUseMikkTSpace = true;
+    SourceModel.BuildSettings.bUseHighPrecisionTangentBasis = true;
+    SourceModel.BuildSettings.bUseFullPrecisionUVs = true;
+    SourceModel.BuildSettings.bRemoveDegenerates = true;
+    SourceModel.BuildSettings.bGenerateLightmapUVs = false;
+    SourceModel.BuildSettings.SrcLightmapIndex = 0;
+    SourceModel.BuildSettings.DstLightmapIndex = 1;
+    SourceModel.BuildSettings.MinLightmapResolution = 64;
+    SourceModel.ReductionSettings.BaseLODModel = 0;
+    SourceModel.ReductionSettings.PercentTriangles = 1.0f;
+    SourceModel.ReductionSettings.PercentVertices = 1.0f;
+    SourceModel.ScreenSize.Default = 1.0f;
+
+    StaticMesh->SetLightMapCoordinateIndex(1);
+    StaticMesh->SetLightMapResolution(128);
+    StaticMesh->SetAutoComputeLODScreenSize(false);
+    StaticMesh->CreateMeshDescription(0, MoveTemp(MeshDescription));
+    StaticMesh->CommitMeshDescription(0);
+
+    TArray<FText> BuildErrors;
+    StaticMesh->Build(true, &BuildErrors);
+    if (BuildErrors.Num() > 0)
+    {
+        OutFailureReason = BuildErrors[0].ToString();
+        return nullptr;
+    }
+
+    StaticMesh->CreateBodySetup();
+    UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+    if (!IsValid(BodySetup))
+    {
+        OutFailureReason = FString::Printf(TEXT("Static mesh body setup is unavailable after authoring: %s"), *AssetPath);
+        return nullptr;
+    }
+
+    BodySetup->Modify();
+    BodySetup->RemoveSimpleCollision();
+    FKBoxElem BoxElem;
+    BoxElem.Center = FVector::ZeroVector;
+    BoxElem.X = Radius * 2.0f;
+    BoxElem.Y = Radius * 2.0f;
+    BoxElem.Z = Height;
+    BodySetup->AggGeom.BoxElems.Add(BoxElem);
+    BodySetup->CollisionTraceFlag = CTF_UseSimpleAndComplex;
+    BodySetup->InvalidatePhysicsData();
+    BodySetup->CreatePhysicsMeshes();
+    BodySetup->MarkPackageDirty();
+
+    StaticMesh->PostEditChange();
+    StaticMesh->MarkPackageDirty();
+    Package->SetDirtyFlag(true);
+    if (bCreated)
+    {
+        FAssetRegistryModule::AssetCreated(StaticMesh);
+    }
+    return StaticMesh;
+}
+
 UStaticMesh* RepairStaticMeshAsset(const TSharedPtr<FJsonObject>& Operation, IAssetRegistry& AssetRegistry, FString& OutFailureReason)
 {
     FString AssetPath;
@@ -8185,7 +8466,11 @@ TSharedRef<FJsonObject> AuthorAssets(const TSharedPtr<FJsonObject>& Request, con
         FString FailureReason;
         UObject* AuthoredAsset = nullptr;
         const bool bRepairOperation = OperationName.StartsWith(TEXT("repair_"));
-        if (OperationName == TEXT("create_material"))
+        if (OperationName == TEXT("create_static_mesh"))
+        {
+            AuthoredAsset = AuthorStaticMeshAsset(Operation, AssetRegistry, FailureReason);
+        }
+        else if (OperationName == TEXT("create_material"))
         {
             AuthoredAsset = AuthorMaterialAsset(Operation, FailureReason);
         }
