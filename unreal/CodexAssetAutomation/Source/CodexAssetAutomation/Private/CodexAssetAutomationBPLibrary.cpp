@@ -53,6 +53,7 @@
 #include "FileHelpers.h"
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/FileManager.h"
+#include "HAL/PlatformMisc.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/IConsoleManager.h"
 #include "IAssetTools.h"
@@ -156,6 +157,8 @@
 #include "RenderingThread.h"
 #include "Slate/WidgetRenderer.h"
 #include "Input/Reply.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "PlayInEditorDataTypes.h"
 #include "Tracks/MovieSceneFloatTrack.h"
 #include "Tracks/MovieScenePropertyTrack.h"
@@ -187,6 +190,15 @@ TSharedPtr<FJsonValue> NumberValue(const double Value)
 TSharedPtr<FJsonValue> ObjectValue(const TSharedRef<FJsonObject>& Object)
 {
     return MakeShared<FJsonValueObject>(Object);
+}
+
+bool IsTruthySetting(const FString& Value)
+{
+    const FString Normalized = Value.TrimStartAndEnd();
+    return Normalized == TEXT("1")
+        || Normalized.Equals(TEXT("true"), ESearchCase::IgnoreCase)
+        || Normalized.Equals(TEXT("yes"), ESearchCase::IgnoreCase)
+        || Normalized.Equals(TEXT("on"), ESearchCase::IgnoreCase);
 }
 
 TArray<TSharedPtr<FJsonValue>> StringArray(const TArray<FString>& Values)
@@ -4578,6 +4590,55 @@ TSharedRef<FJsonObject> CodexRunWidgetRuntimeNavigationCheck(UObject* Asset, con
     return Report;
 }
 
+bool CodexIsUnsafeWidgetPIEViewportProbeEnabled()
+{
+    if (FParse::Param(FCommandLine::Get(), TEXT("CodexEnableWidgetPIEViewportProbe")))
+    {
+        return true;
+    }
+
+    return IsTruthySetting(FPlatformMisc::GetEnvironmentVariable(TEXT("CODEX_ENABLE_WIDGET_PIE_VIEWPORT_PROBE")));
+}
+
+TSharedRef<FJsonObject> CodexBuildWidgetPIEViewportInputQuarantineReport(UObject* Asset, const FIntPoint DrawSize)
+{
+    TSharedRef<FJsonObject> Report = MakeShared<FJsonObject>();
+    Report->SetStringField(TEXT("status"), TEXT("quarantined"));
+    Report->SetStringField(TEXT("asset_path"), IsValid(Asset) ? Asset->GetPathName() : FString());
+    Report->SetStringField(TEXT("runtime"), TEXT("live_unreal_editor_cpp_bridge"));
+    Report->SetStringField(TEXT("method"), TEXT("pie_game_viewport_gamepad_key_event_navigation"));
+    Report->SetStringField(TEXT("input_event_origin"), TEXT("gamepad_dpad_synthesized_fkeyevent"));
+    Report->SetStringField(TEXT("input_event_processor"), TEXT("FSlateApplication::ProcessKeyDownEvent(FKeyEvent(EKeys::Gamepad_DPad_*))"));
+    Report->SetBoolField(TEXT("physical_device_polled"), false);
+    Report->SetBoolField(TEXT("custom_pie_window_registered"), false);
+    Report->SetBoolField(TEXT("pie_requested"), false);
+    Report->SetBoolField(TEXT("pie_play_world_started"), false);
+    Report->SetBoolField(TEXT("pie_end_requested"), false);
+    Report->SetBoolField(TEXT("queued_play_session_cancelled"), false);
+    Report->SetBoolField(TEXT("widget_added_to_player_screen"), false);
+    Report->SetBoolField(TEXT("game_viewport_client_available"), false);
+    Report->SetNumberField(TEXT("draw_size_x"), DrawSize.X);
+    Report->SetNumberField(TEXT("draw_size_y"), DrawSize.Y);
+    Report->SetStringField(
+        TEXT("reason"),
+        TEXT("Quarantined by default because the live PIE player-screen widget probe produced a real Optional.h:445 assert during RenderWidgetPreviewImagesJson. Enable only for manual experiments with -CodexEnableWidgetPIEViewportProbe or CODEX_ENABLE_WIDGET_PIE_VIEWPORT_PROBE=1."));
+    Report->SetStringField(TEXT("manual_enablement_commandline_flag"), TEXT("-CodexEnableWidgetPIEViewportProbe"));
+    Report->SetStringField(TEXT("manual_enablement_environment_variable"), TEXT("CODEX_ENABLE_WIDGET_PIE_VIEWPORT_PROBE=1"));
+    Report->SetStringField(
+        TEXT("fallback_coverage"),
+        TEXT("Default observation still runs FWidgetRenderer preview renders, live SVirtualWindow controller navigation, raw gamepad D-pad FKeyEvent routing through FSlateApplication, and widget animation-state renders without starting PIE."));
+
+    TSharedRef<FJsonObject> CrashEvidence = MakeShared<FJsonObject>();
+    CrashEvidence->SetStringField(TEXT("crash_root"), TEXT("C:/Users/user/Documents/Unreal Projects/Unreal_5_Test_Here/Saved/Crashes/UECC-Windows-5C75298F4415E036B4D316A8F03188A9_0000"));
+    CrashEvidence->SetStringField(TEXT("crash_utc"), TEXT("2026-05-25T00:39:34.2187095Z"));
+    CrashEvidence->SetStringField(TEXT("error"), TEXT("Assertion failed: IsSet() [File:D:/build/++UE5/Sync/Engine/Source/Runtime/Core/Public/Misc/Optional.h] [Line: 445] It is an error to call GetValue() on an unset TOptional."));
+    CrashEvidence->SetStringField(TEXT("script_stack"), TEXT("/Script/CodexAssetAutomation.CodexAssetAutomationBPLibrary.RenderWidgetPreviewImagesJson"));
+    CrashEvidence->SetStringField(TEXT("last_log_signal"), TEXT("PIE custom window teardown after adding the Widget Blueprint to a PlayerController player screen"));
+    Report->SetObjectField(TEXT("crash_evidence"), CrashEvidence);
+
+    return Report;
+}
+
 TSharedRef<FJsonObject> CodexRunWidgetPIEViewportInputCheck(UObject* Asset, const FIntPoint DrawSize)
 {
     const FString AssetPath = IsValid(Asset) ? Asset->GetPathName() : FString();
@@ -4756,16 +4817,26 @@ TSharedRef<FJsonObject> CodexRunWidgetPIEViewportInputCheck(UObject* Asset, cons
     }
     RootSlateWidget->SlatePrepass(1.0f);
 
+    TArray<UWidget*> Widgets;
+    Instance->WidgetTree->GetAllWidgets(Widgets);
+
     FInputModeUIOnly InputMode;
-    InputMode.SetWidgetToFocus(RootSlateWidget);
+    if (RootSlateWidget->SupportsKeyboardFocus())
+    {
+        InputMode.SetWidgetToFocus(RootSlateWidget);
+        Report->SetBoolField(TEXT("input_mode_focus_widget_set"), true);
+    }
+    else
+    {
+        Report->SetBoolField(TEXT("input_mode_focus_widget_set"), false);
+        Report->SetStringField(TEXT("input_mode_focus_widget_skip_reason"), TEXT("Root Slate widget does not support keyboard focus; per-transition probes set focus to each source button"));
+    }
     InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
     PlayerController->SetInputMode(InputMode);
     PlayerController->bShowMouseCursor = true;
     Report->SetStringField(TEXT("player_controller"), PlayerController->GetPathName());
     Report->SetBoolField(TEXT("input_mode_ui_only_set"), true);
 
-    TArray<UWidget*> Widgets;
-    Instance->WidgetTree->GetAllWidgets(Widgets);
     static const EUINavigation DirectionsToAttempt[] = {
         EUINavigation::Left,
         EUINavigation::Right,
@@ -11179,7 +11250,9 @@ FString UCodexAssetAutomationBPLibrary::RenderWidgetPreviewImagesJson(UObject* A
     Images.Add(ObjectValue(CodexRenderWidgetPreviewImage(Asset, OutputDir, FIntPoint(1280, 720), TEXT("render_1280x720"))));
     Images.Add(ObjectValue(CodexRenderWidgetPreviewImage(Asset, OutputDir, FIntPoint(1920, 1080), TEXT("render_1920x1080"))));
     TSharedRef<FJsonObject> RuntimeNavigation = CodexRunWidgetRuntimeNavigationCheck(Asset, FIntPoint(1280, 720));
-    TSharedRef<FJsonObject> GameplayViewportInput = CodexRunWidgetPIEViewportInputCheck(Asset, FIntPoint(1280, 720));
+    TSharedRef<FJsonObject> GameplayViewportInput = CodexIsUnsafeWidgetPIEViewportProbeEnabled()
+        ? CodexRunWidgetPIEViewportInputCheck(Asset, FIntPoint(1280, 720))
+        : CodexBuildWidgetPIEViewportInputQuarantineReport(Asset, FIntPoint(1280, 720));
     TSharedRef<FJsonObject> AnimationState = CodexRunWidgetAnimationStateCheck(Asset, OutputDir, Images);
 
     int32 RenderedCount = 0;

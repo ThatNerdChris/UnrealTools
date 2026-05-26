@@ -841,11 +841,12 @@ Current conclusion: the live issue is not a current UEFN crash loop. It is a pro
 
 ## Latest HTTP Bridge Queue/Backpressure Parity
 
-Follow-up inspection of `quangdang46/uefn-verse-mcp` found one concrete runtime hardening gap in the local HTTP bridge: the open-source bridge caps pending command backlog, drains one command per editor tick by default, and rejects saturated queues instead of accepting unbounded concurrent work. The local bridge now applies that pattern.
+Follow-up inspection of `quangdang46/uefn-verse-mcp` found two concrete runtime hardening gaps in the local HTTP bridge: the open-source bridge caps pending command backlog, drains one command per editor tick by default, rejects saturated queues instead of accepting unbounded concurrent work, and queues Unreal API work from `register_slate_post_tick_callback`. The local bridge now applies those parts of the pattern.
 
 Implemented behavior:
 
 - `Content/Python/codex_uefn_verify_http_bridge.py` defines `CODEX_UEFN_HTTP_TICK_BATCH_LIMIT` and `CODEX_UEFN_HTTP_MAX_QUEUE_DEPTH` environment knobs.
+- Its tick registration now prefers `register_slate_post_tick_callback`, then falls back to `register_slate_pre_tick_callback`, then `register_ticker_callback`.
 - The default tick batch is one verification job per Slate tick.
 - Bridge status reports `queue_depth`, `active_job_count`, `effective_queue_depth`, `max_queue_depth`, `tick_batch_limit`, and `backpressure_policy`.
 - The HTTP verifier returns status 503 with code `uefn.http_bridge_queue_saturated` when active plus queued jobs reaches the configured queue limit.
@@ -853,30 +854,33 @@ Implemented behavior:
 
 Evidence:
 
-- Release build passed after the change.
+- Release build passed after the queue/backpressure change, and again after the post-tick preference refresh.
 - `.codexuefn/reports/UefnBridgeCommand-20260526015354-f1fec2347.json` regenerated the installed bridge and syntax-checked `C:\Users\user\Documents\Fortnite Projects\UEFN_Test_Here\Content\Python\codex_uefn_verify_http_bridge.py`.
 - The installed bridge contains `TICK_BATCH_LIMIT`, `MAX_QUEUE_DEPTH`, `uefn.http_bridge_queue_saturated`, and the new status fields.
+- `.codexuefn/reports/UefnBridgeCommand-20260526041401-07129c918.json` regenerated the installed bridge after the post-tick preference refresh; local inspection confirmed `register_slate_post_tick_callback` is now tried before pre-tick.
 - `.codexuefn/reports/UefnReadiness-20260526015443-f6a779a30.json` correctly remains failed with `hostPreflightStatus=failed`, `packageLoadVerificationReadiness.status=blocked_by_host_preflight`, `pythonActivationSurface.status=python_enabled_interpreter_not_initialized`, `activation_blocker_classification.status=settings_level_python_without_interpreter_initialization`, and `httpBridgeRuntimeState.state=not_running` because the live UEFN process predates the regenerated bridge and no HTTP listener is running.
 - `.codexuefn/reports/VerifyUefn-20260526015545-268843a7a.json` fails closed with `uefn.http_bridge_not_running` and `uefn.running_editor_precedes_bridge_config`.
 - `.codexuefn/reports/CrashStatus-20260526015525-efcfa4904.json` remains top-level `attention` because historical crashes exist, but reports the current UEFN session as running/responding with no newer crash dump than the running process start.
 - `.codexuefn/reports/BuildDocAudit-20260526015620-c384cb465.json` keeps the same two completion-blocking rows: full UEFN package-load ingestion and the real smoke gate that depends on it.
 - Focused readiness smoke passed after the change: `.codexuefn/reports/PrepareUefnBridge-20260526015831-b2c9d9db6.json`, `.codexuefn/reports/UefnPythonMode-20260526015955-3109aacfa.json`, `.codexuefn/reports/UefnPythonMode-20260526015957-b8a00323a.json`, `.codexuefn/reports/UefnPythonMode-20260526015959-38721f1cd.json`, `.codexuefn/reports/UefnReadiness-20260526020000-668d40cbe.json`, `.codexuefn/reports/VerifyUefnPendingStatus-20260526020124-a7f188239.json`, and `.codexuefn/reports/RealSmokeCrashAudit-20260525215821.json`.
 
-Current conclusion: working open-source projects are using a stricter version of the same live-editor bridge runtime, not a different headless UEFN runtime. This project now mirrors the queue/backpressure part of that runtime. The remaining failure is still local UEFN Python activation: settings-level Python is present, but no interpreter initialization, HTTP listener, Python remote node, Codex bridge marker, or completed matching `load_asset` report exists.
+Current conclusion: working open-source projects are using a stricter version of the same live-editor bridge runtime, not a different headless UEFN runtime. This project now mirrors the post-tick dispatch plus queue/backpressure parts of that runtime. The remaining failure is still local UEFN Python activation: settings-level Python is present, but no interpreter initialization, HTTP listener, Python remote node, Codex bridge marker, or completed matching `load_asset` report exists.
 
-## Latest Restrictive-Mode Save-Flag Diagnostic Refinement
+## Latest Restrictive-Mode Save-Flag Experiment Result
 
-The earlier restrictive-mode experiment proved only that setting `bValkyrieRestrictiveMode=False` alone is not persistent in this local UEFN install. It did not test the paired `bSaveValkyrieRestrictiveMode=True` path. The CLI now records that distinction so the remaining diagnostic space is explicit and does not get mistaken for completion.
+The paired restrictive-mode save-flag diagnostic has now been tested safely. It did not unlock UEFN Python package-load verification in this install.
 
 Evidence:
 
-- `.codexuefn/reports/UefnPythonMode-20260525175105-ab72d0c53.json` changed `bValkyrieRestrictiveMode` to `False` while UEFN was closed, but `requestedChanges` did not include `bSaveValkyrieRestrictiveMode`.
-- `.codexuefn/reports/UefnPythonMode-20260525175300-89a402795.json` and later readiness reports showed UEFN restored `bValkyrieRestrictiveMode=True` after reopen.
-- `.codexuefn/reports/UefnPythonMode-20260526020804-269d8ad0e.json` is a dry-run for `--set-restrictive-mode false --set-save-restrictive-mode true` while UEFN PID `19960` is running; it does not mutate live settings.
-- That report now records `requestedSaveRestrictiveModeValue=null` for the previous successful mutation, `saveRestrictiveModeVariantTested=false`, `untestedDurableRestrictiveModeVariant=true`, and warning `uefn.python_mode_save_restrictive_variant_untested`.
-- Release build passed after adding the diagnostic.
+- `.codexuefn/reports/UefnPythonMode-20260526020804-269d8ad0e.json` first proved the paired `--set-restrictive-mode false --set-save-restrictive-mode true` path was still dry-run only while PID `19960` was running.
+- After UEFN was closed normally, `.codexuefn/reports/UefnPythonMode-20260526023246-1d7019694.json` changed `bValkyrieRestrictiveMode=False` and `bSaveValkyrieRestrictiveMode=True` while preserving a backup at `.codexuefn/backups/uefn-python-mode/20260526023246-1d7019694/EditorPerProjectUserSettings.ini`.
+- UEFN reopened as PID `2816` with `-messaging -EnablePython -ForceEnablePython`; `.codexuefn/reports/UefnPythonMode-20260526023338-2ef4d0a80.json` shows `bValkyrieRestrictiveMode=True` again while `bSaveValkyrieRestrictiveMode=True` remained set.
+- The post-reopen report records `recentRestrictiveModeExperiment.status=requested_false_reverted_to_true_after_reopen`, `saveRestrictiveModeVariantTested=true`, and `untestedDurableRestrictiveModeVariant=false`.
+- `.codexuefn/reports/UefnReadiness-20260526023338-6771c3ea3.json` still reports `hostPreflightStatus=passed`, `packageLoadVerificationReadiness.status=python_interpreter_not_initialized`, `runtime_available_now=false`, no HTTP bridge, and no UEFN-owned Python remote-execution socket.
+- `.codexuefn/reports/VerifyUefnPendingStatus-20260526023339-536501be3.json` keeps the pending verifier failed closed with `uefn.pending_python_interpreter_not_initialized`.
+- `.codexuefn/reports/CrashStatus-20260526023338-b19344873.json` reports historical crash backlog, but the current UEFN PID `2816` is running/responding and no real UEFN crash dump is newer than process start.
 
-Current conclusion: the durable-save restrictive-mode variant remains an unproven diagnostic that can only be tested safely while UEFN is closed, followed by a reopened-editor `uefn-readiness` and bridge verification. Even if that setting persists, it is not package-load proof; BuildDoc ingestion still requires interpreter initialization plus a running HTTP/manual bridge, Python remote node, or completed matching `load_asset` report.
+Current conclusion: the durable-save restrictive-mode variant is no longer an untested diagnostic. It was exercised through the guarded close/reopen flow and rejected as a reliable unlock because UEFN restored restrictive mode and still did not initialize a usable Python interpreter/bridge. BuildDoc ingestion still requires interpreter initialization plus a running HTTP/manual bridge, Python remote node, or completed matching `load_asset` report.
 
 ## 2026-05-26 00:16 UTC Current Hash-Backed Asset Registry Project-Session Gate
 
@@ -941,3 +945,192 @@ Evidence:
 - `.codexuefn/reports/BuildDocAudit-20260526013615-c1d7a8c23.json` remains `attention` with `completion_ready=false`; the two completion-blocking rows are still `uefn_project_ingestion_package_load` and `real_regression_smoke`.
 
 Current conclusion: this closes a diagnostic ambiguity, not the BuildDoc ingestion blocker. If a future report observes a current-session probe status, the next gate is to start the package/HTTP/manual bridge from that same proven Python surface and run `verify-uefn --runtime http-bridge` or wait for a matching pending report. If the probe status remains missing, command input has not reached UEFN Python or the wrong console/input mode is being used.
+
+## 2026-05-26 02:20 UTC Verse Message Server Classification
+
+`uefn-readiness` now identifies UEFN's Verse live-edit message server and keeps it separate from Python activation and package-load verification. This closes another false-positive path: a live UEFN TCP listener can prove the editor session is alive and handling Verse live-edit messages, but it is not the missing Python bridge.
+
+Evidence:
+
+- `dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release` passed after the diagnostic was added.
+- `.codexuefn/reports/UefnReadiness-20260526022027-2f9d47c7e.json` reports `verseMessageServer.status=verse_message_server_active`, `classification=uefn_verse_live_edit_message_server`, `logged_ports=[1962]`, `matching_endpoint_count=1`, and `identified_probe_count=1`.
+- The same report shows UEFN PID `19960` owns `127.0.0.1:1962`, and the raw TCP probe observed Content-Length framed JSON commands `updateBuildState` and `canPushVerseChanges`.
+- The diagnostic explicitly records `python_activation_surface=false`, `package_load_verification_runtime=false`, `proves_live_uefn_session=true`, and `proves_package_load_ingestion=false`.
+- The editor log evidence now says UEFN has settings-level Python, UdpMessaging, and the Verse message server active, but no Python interpreter initialization, startup runner, Codex bridge marker, or Python remote-execution log entry.
+- `.codexuefn/reports/CrashStatus-20260526022159-d4a4901c7.json` remains `attention` for historical real crash dumps, but reports the current UEFN session running/responding with no UEFN crash dump newer than the process start.
+
+Current conclusion: no, the current live UEFN session is not crash-looping by process and crash-dump evidence. Yes, the historical crash record is real. The newly identified Verse message server is useful live-session evidence, but it does not solve package-load ingestion; the remaining blocker is still a real initialized in-UEFN Python bridge, Python remote node, HTTP verifier, completed pending bridge report, or other actual `load_asset` runtime.
+
+## 2026-05-26 03:06 UTC Current Crash and Asset Registry Refresh
+
+The latest local evidence keeps the same split: historical UEFN crashes are real, but the current editor process is not crash-looping. The remaining BuildDoc blocker is still the missing initialized UEFN Python/package-load bridge.
+
+Evidence:
+
+- `.codexuefn/reports/UefnReadiness-20260526030342-6ec525845.json` reports `status=attention`, `pythonActivationSurface.status=python_enabled_interpreter_not_initialized`, and `packageLoadVerificationReadiness.status=python_interpreter_not_initialized`.
+- `.codexuefn/reports/VerifyUefn-20260526030403-fd9741d3f.json` passed the safe current hash-backed Asset Registry verifier with `runtime=uefn_generated_asset_registry_cache`, 32 file checks, and 0 issues.
+- `.codexuefn/reports/BuildDocAudit-20260526031045-d7f8221d2.json` remains non-complete: 19 requirements, 14 passed, 3 passed with documented limits, 2 completion-blocking rows, 0 missing-evidence rows.
+- `.codexuefn/reports/CrashStatus-20260526030600-eb60ce8b9.json` reports historical crash `attention`, latest real crash `2026-05-25T02:07:14.4510657Z`, current UEFN running/responding, and `current_crash_loop_assessment.status=not_currently_crash_looping`.
+
+Current conclusion: UEFN has crashed in the historical record, so the user's concern is valid. The current failing gate is not an active crash loop; it is that UEFN has settings-level Python but no proven interpreter initialization, HTTP bridge, Python remote node, or completed `load_asset` bridge report.
+
+## 2026-05-26 03:39 UTC Current Pending Bridge and Crash-Loop Refresh
+
+The latest non-invasive checks keep the same conclusion: UEFN has real historical crash dumps, but the current editor process is not crash-looping. The pending verification bridge has still not executed inside UEFN Python.
+
+Evidence:
+
+- `.codexuefn/reports/UefnReadiness-20260526033816-49fe3af18.json` reports `hostPreflightStatus=passed`, `packageLoadVerificationReadiness.status=python_interpreter_not_initialized`, `runtime_available_now=false`, `pythonActivationSurface.status=python_enabled_interpreter_not_initialized`, no activation-probe status file, no HTTP bridge status/listener, and `python_remote_execution_socket_status=not_bound_by_uefn`.
+- The same readiness report carries parsed manual UI evidence `command_sent_no_bridge_status_editor_responding` and cold-boot evidence `cold_boot_without_python_init_or_init_unreal_execution`.
+- `.codexuefn/reports/VerifyUefnPendingStatus-20260526033847-587c95a1e.json` reports `pending.status=queued`, `wait.outcome=timeout`, `manual_bridge_activation.status=not_proven_python_interpreter_not_initialized`, and issue codes `uefn.pending_startup_verification_not_completed` plus `uefn.pending_python_interpreter_not_initialized`.
+- `.codexuefn/reports/CrashStatus-20260526033930-5a23706d7.json` reports the latest real UEFN crash as the historical `2026-05-25T02:07:14.4510657Z` access violation, while the current UEFN session is running/responding with no crash dump newer than process start and `current_crash_loop_assessment.status=not_currently_crash_looping`.
+- `.codexuefn/reports/BuildDocAudit-20260526033951-00eb84988.json` remains non-complete with the same completion-blocking rows: `uefn_project_ingestion_package_load` and `real_regression_smoke`.
+
+Current conclusion: repeating the same UI paste path is not useful without a new Python-mode surface because the previous route already produced no bridge/probe status while keeping UEFN alive. The next valid completion evidence must be a current-session activation probe followed by HTTP/manual bridge startup, an advertised UEFN Python remote node, a running HTTP bridge, or a completed matching pending bridge report.
+
+## 2026-05-26 04:34 UTC Lifecycle Cvar Diagnostic and Crash-Loop Refresh
+
+The current UEFN process is still not crash-looping, but it is also still not initializing Python. The new guarded lifecycle-cvar diagnostic gives a reversible way to test whether UEFN's logged `Engine.Python.IsPythonLifeCycleDynamic:1` is the remaining Python startup gate, without editing live config while the editor is open.
+
+Evidence:
+
+- `dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release` passed after extending `uefn-python-mode`.
+- `.codexuefn/reports/UefnPythonMode-20260526043328-8b6177092.json` dry-ran `--set-lifecycle-dynamic false`; it made no changes, reported `pythonLifecycleDynamicConfigBefore.status=not_configured`, and listed the three engine-config targets that would receive `Engine.Python.IsPythonLifeCycleDynamic=0`.
+- `.codexuefn/reports/UefnPythonMode-20260526043418-16feb3416.json` ran backup-only and captured `EditorPerProjectUserSettings.ini`, the target project `Config\DefaultEngine.ini`, UEFN user `Engine.ini`, and UEFN user `DefaultEngine.ini` under `.codexuefn/backups/uefn-python-mode/20260526043418-16feb3416`.
+- `.codexuefn/reports/UefnPythonMode-20260526043449-08f49ff1e.json` dry-ran restore from that report and marked all four backed-up files as `would_restore`.
+- `.codexuefn/reports/UefnPythonMode-20260526043429-4899d6a3f.json` attempted the real lifecycle-cvar write while PID `2816` was running; it failed safely with `status=blocked_running_editor`, issue `uefn.python_mode_running_editor_write_refused`, and `changed=false`.
+- `.codexuefn/reports/UefnReadiness-20260526043339-1074d332f.json` reports `hostPreflightStatus=passed`, `packageLoadVerificationReadiness.status=python_interpreter_not_initialized`, `pythonActivationSurface.status=python_enabled_interpreter_not_initialized`, live-log `python_lifecycle_dynamic_config_logged=true`, tracked lifecycle config `status=not_configured`, and `python_interpreter_initialized=false`.
+- `.codexuefn/reports/CrashStatus-20260526042936-795a5fd3b.json` keeps historical crash `attention`, latest real UEFN crash `2026-05-25T02:07:14.4510657Z`, current PID `2816` running/responding, and `current_crash_loop_assessment.status=not_currently_crash_looping`.
+- `scripts/check-skill-contract.ps1` passed after the documentation/skill refresh.
+
+Current conclusion: the crash pattern is historical, not a live crash loop in the current process. This section staged the next closed-editor lifecycle test; the follow-up section records that the test was run, restored, and did not unlock Python interpreter initialization.
+
+## 2026-05-26 04:50 UTC Lifecycle Cvar Closed-Editor Experiment Result
+
+The guarded lifecycle-cvar experiment was exercised with UEFN closed, then reverted. It did not unlock UEFN Python startup. The important detail is that UEFN accepted the tracked config value first, then later reset the same cvar back to dynamic lifecycle during startup.
+
+Evidence:
+
+- UEFN PID `2816` was closed normally before mutation; no force-kill was used.
+- `.codexuefn/reports/UefnPythonMode-20260526043812-a3bcb36a2.json` changed the tracked project/user engine configs to `Engine.Python.IsPythonLifeCycleDynamic=0` with backups under `.codexuefn/backups/uefn-python-mode/20260526043812-a3bcb36a2`.
+- UEFN reopened as PID `16948`; `.codexuefn/reports/UefnReadiness-20260526044508-cdecebf7e.json` reported `LifecycleConfig=static_override_configured`, `LifecycleEffective=dynamic`, `LifecycleLast=1`, and `StaticOverridden=true`.
+- The live log sequence contained both `Engine.Python.IsPythonLifeCycleDynamic:0` and a later `Engine.Python.IsPythonLifeCycleDynamic:1`. The later dynamic value is the effective state for this install.
+- The same readiness report still reported `python_enabled_interpreter_not_initialized`, no `Using Python` interpreter initialization evidence, no startup runner, no Codex bridge marker, no HTTP listener, and no UEFN-owned Python remote-execution socket.
+- `.codexuefn/reports/VerifyUefnPendingStatus-20260526044035-d2340910e.json` timed out with `uefn.pending_startup_verification_not_completed` and `uefn.pending_python_interpreter_not_initialized`.
+- `.codexuefn/reports/UefnPythonMode-20260526044601-ce1cb4d24.json` restored the lifecycle experiment. After bridge prep and a normal reopen as PID `8492`, `.codexuefn/reports/UefnReadiness-20260526044855-6a85ca08f.json`, `.codexuefn/reports/VerifyUefnPendingStatus-20260526044855-1713934be.json`, and `.codexuefn/reports/CrashStatus-20260526045031-de43f2a8d.json` confirmed restored config, a running/responding UEFN process, no current crash loop, and the same `python_interpreter_not_initialized` blocker.
+
+Current conclusion: `Engine.Python.IsPythonLifeCycleDynamic=0` in the tracked config files is not a reliable UEFN Python unlock on this install. UEFN overrides it back to dynamic during startup, and package-load verification remains blocked until a real initialized in-editor Python bridge, Python remote node, HTTP bridge, activation probe plus bridge startup, or completed matching pending report exists.
+
+## 2026-05-26 05:51 UTC Current Crash and UI Automation Evidence
+
+The live UEFN process is still responding, and the latest crash classifier does not show a current-session crash loop. Historical crashes remain real evidence, including the 2026-05-25 access violation, but the active BuildDoc blocker is still UEFN Python/package-load activation.
+
+Evidence:
+
+- Current process check found `UnrealEditorFortnite-Win64-Shipping` PID `8492` responding with window title `Unreal Editor for Fortnite`.
+- `.codexuefn/reports/CrashStatus-20260526054857-1bc114cc8.json` reports `status=attention` for historical crash dumps, latest real crash `2026-05-25T02:07:14.4510657Z`, and `not_currently_crash_looping` for the current session.
+- `.codexuefn/logs/uefn-ui-automation-discovery-20260526014623.json` is a non-invasive Windows UI Automation scan of the UEFN window; it found `match_count=0` for accessible controls matching Python/console/script/tool activation terms.
+- `.codexuefn/reports/UefnReadiness-20260526055135-d5cea6b4a.json` now parses that UI Automation artifact under `pythonActivationSurface.manual_ui_probe_evidence`: `json_probe_count=3`, `ui_automation_probe_count=1`, `ui_automation_activation_control_match_count=0`, and `ui_automation_no_activation_controls_count=1`.
+- The same readiness report keeps `hostPreflightStatus=passed`, `packageLoadVerificationReadiness.status=python_interpreter_not_initialized`, `packageLoadVerificationReadiness.current_crash_loop_status=not_currently_crash_looping`, and `runtime_available_now=false`.
+- Focused smoke `scripts/run-real-smoke.ps1 -SkipPluginInstallBuild -OnlyUefnReadiness` passed after adding the UI Automation summary assertion. It produced `.codexuefn/reports/UefnReadiness-20260526055507-d2e8554fe.json`, `.codexuefn/reports/VerifyUefnPendingStatus-20260526055632-ed9f8a03e.json`, and `.codexuefn/reports/RealSmokeCrashAudit-20260526015322.json`; the crash audit recorded baseline/current crash dump counts of 30 and zero new or changed real crash dump directories.
+- `.codexuefn/reports/BuildDocAudit-20260526055811-bd1b46612.json` remains `attention` with `completion_ready=false`, 19 requirements, 2 completion-blocking rows, and 0 missing evidence rows.
+
+Current conclusion: yes, UEFN has crashed repeatedly in the historical record. No, the current live editor is not presently crash-looping by process and crash-dump evidence. The additional UI Automation scan strengthens the activation-surface blocker by showing that Windows accessibility cannot see a Python/console execution control in this UEFN Slate UI, but it does not prove such a surface is impossible.
+
+## 2026-05-26 06:30 UTC Packaged Runtime-Surface Classification
+
+`uefn-readiness` now records a single fail-closed surface summary for the packaged UEFN install and the live UEFN-owned sockets. This answers the current "are we missing another runtime?" question without treating binary strings, UdpMessaging, Verse live edit, or unknown local listeners as package-load verification.
+
+Evidence:
+
+- `dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release` passed after adding the diagnostics and optimizing binary string search.
+- `.codexuefn/reports/UefnReadiness-20260526063013-5493e78e0.json` reports `pythonActivationSurface.packaged_uefn_automation_surface.status=verse_live_edit_only_python_remote_missing`, `package_load_verification_runtime_proven=false`, `unknown_surfaces_are_pass=false`, and `runtime_mode_others_use=live_loaded_editor_python_bridge`.
+- The same readiness report records binary evidence for installed packaged surfaces including `PythonScriptPlugin`, `ForceEnablePythonAtRuntime`, `IsPythonInitialized`, `PythonRemoteExecutionBroadcastSocket`, `CmdLinkServer`, `FortniteExternalRpcHooks`, `RemoteSession`, `BackChannel`, `TcpMessaging`, `UdpMessaging`, `SecureTraceTransport`, `FNTraceBasedDebuggers`, and `LiveTrace`. These are now evidence targets only, not pass conditions.
+- The live endpoint classifier records `127.0.0.1:1962` as `verse_message_server_live_edit_not_package_load_verifier`, `127.0.0.1:1963` and other local/bound TCP sockets as `unknown_local_tcp_listener_not_package_load_proof`, UDP `6666` as `unreal_udp_message_bus_not_python_remote_execution`, and no UEFN-owned UDP `6766` Python remote-execution socket.
+- `scripts/run-real-smoke.ps1 -SkipPluginInstallBuild -OnlyUefnReadiness` passed after the new diagnostics, producing `.codexuefn/reports/UefnReadiness-20260526063013-5493e78e0.json`, `.codexuefn/reports/VerifyUefnPendingStatus-20260526063026-d3cac51c7.json`, and `.codexuefn/reports/RealSmokeCrashAudit-20260526022931.json` with no new or changed real crash dump directories.
+
+Current conclusion: this install has many UEFN automation and IPC surfaces packaged, but the current live session still does not expose an initialized Python verifier runtime. The correct project runtime split remains UE-side authoring/export plus a small verification-only UEFN Python bridge when UEFN actually initializes Python; until then, package-load verification remains non-pass.
+
+## 2026-05-26 06:42 UTC Local Listener Protocol Classification
+
+The live UEFN endpoint classifier now probes actual local TCP listeners and excludes Windows `Bound` TCP rows that are not accepting connections. This removes the last ambiguous localhost listener from the current UEFN runtime evidence.
+
+Evidence:
+
+- `dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release` passed after adding per-listener protocol probes and tightening the listener filter.
+- `.codexuefn/reports/UefnReadiness-20260526064015-b13912d09.json` records two UEFN-owned local TCP listeners, two protocol probes, one connection reset, and `unknown_local_listeners_are_pass=false`.
+- Focused smoke `scripts/run-real-smoke.ps1 -SkipPluginInstallBuild -OnlyUefnReadiness` passed afterward, producing `.codexuefn/reports/UefnReadiness-20260526064207-72762e6c2.json`, `.codexuefn/reports/VerifyUefnPendingStatus-20260526064221-f89de7347.json`, and `.codexuefn/reports/RealSmokeCrashAudit-20260526024104.json`.
+- The smoke readiness report keeps `hostPreflightStatus=passed`, `packageLoadVerificationReadiness.status=python_interpreter_not_initialized`, `runtime_available_now=false`, `current_crash_loop_status=not_currently_crash_looping`, and `live_uefn_endpoint_surface.status=verse_live_edit_only_python_remote_missing`.
+- The same report classifies `127.0.0.1:1962` as `verse_message_server_live_edit_not_package_load_verifier` with a probe response containing `updateBuildState` and `canPushVerseChanges`.
+- The same report classifies `127.0.0.1:1963` as `tcp_listener_resets_protocol_probe_not_package_load_proof`, with `protocol_probe.status=connection_reset` and `socket_error=ConnectionReset`.
+
+Current conclusion: the live UEFN process is not currently crash-looping, and the extra UEFN-owned `1963` listener is not a hidden package-load verifier. The unresolved BuildDoc blocker remains an initialized in-UEFN Python/HTTP/remote/pending bridge or equivalent real `load_asset` runtime.
+
+## 2026-05-26 07:31 UTC CmdLink Named-Pipe Probe
+
+The packaged UEFN install exposes the default CmdLink named pipe, but the probe confirms it is a UE console command surface, not a Python initialization or package-load surface by itself. This closes another possible false-positive path: a successful CmdLink response, or a `py` command echo in the UEFN log, must not be treated as proof that UEFN Python executed.
+
+Evidence:
+
+- Local UE 5.7 reference source shows `CmdLinkServer` uses pipe `\\.\pipe\UnrealEngine-CLI`, forwards commands to `IConsoleCommandExecutor`, and returns `Command failed or unrecognized` for unknown commands. The normal console executor then calls editor/engine `Exec`.
+- `.codexuefn/reports/UefnReadiness-20260526073110-1578b324c.json` records CmdLink probes for an unknown baseline command, `console.CmdLink.enable`, `console.CmdLink.key`, `Engine.Python.IsEnabledByDefault`, and the generated Unreal-console `py "C:/Users/user/Documents/Fortnite Projects/UEFN_Test_Here/Content/Python/codex_uefn_python_probe.py"` activation probe.
+- The same readiness report records `cmdlink_activation_probe.status=connected_python_not_observed`, `classification=cmdlink_unreal_console_only_python_deferred_or_uninitialized`, `cmd_executor_proven=true`, `python_probe_command_handled_by_unreal_console=true`, `python_input_reached_uefn=false`, and `package_load_verification_runtime_proven=false`.
+- No current-session `Content/Python/codex_uefn_python_probe_status.json` exists after the CmdLink `py` probe, and the UEFN log only contains `Cmd:` console echoes for the probe commands.
+- The readiness parser was tightened so `Cmd: py "...codex_uefn..."` log echoes no longer count as `python_interpreter_initialized`, `startup_script_logged`, or `codex_bridge_logged`; bridge/interpreter evidence now requires non-echo startup, init, Codex bridge, HTTP, remote-node, activation-probe status, or completed pending-report markers.
+- Focused smoke `scripts/run-real-smoke.ps1 -SkipPluginInstallBuild -OnlyUefnReadiness` passed after asserting the CmdLink fail-closed contract, producing `.codexuefn/reports/UefnReadiness-20260526073110-1578b324c.json`, `.codexuefn/reports/VerifyUefnPendingStatus-20260526073131-c6da69280.json`, and `.codexuefn/reports/RealSmokeCrashAudit-20260526033015.json`.
+- The crash audit reports `status=passed`, context `uefn_readiness_gate_completed`, baseline/current real crash dump counts both `30`, and zero new or changed real crash dump directories.
+
+Current conclusion: CmdLink is useful live-editor evidence and a safe way to test the default UE console surface. It does not solve the BuildDoc package-load blocker on this install because Python still has not initialized, the activation probe did not execute, no HTTP/manual bridge is running, no UEFN-owned Python remote node exists, and no completed pending `load_asset` report exists. Historical UEFN crashes remain real, but the latest focused smoke created no new UEFN crash dump and the current process remains classified as not currently crash-looping.
+
+## 2026-05-26 07:40 UTC Crash-Loop Question Refresh
+
+The current crash answer remains split: historical UEFN crashes are real, but the live editor is not currently crash-looping by process and crash-dump evidence.
+
+Evidence:
+
+- A live process check found `UnrealEditorFortnite-Win64-Shipping` PID `8492`, started `2026-05-26 00:47:07 EDT`, still responding with the `Unreal Editor for Fortnite` window.
+- `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- crash-status` wrote `.codexuefn/reports/CrashStatus-20260526074018-a3835b070.json`.
+- The report keeps `status=attention` because historical real crash dump directories exist and should not be normalized into a clean pass.
+- The report states `current_crash_loop_status=not_currently_crash_looping`: UEFN is running/responding, and no UEFN crash dump is newer than the running process start.
+- The latest real UEFN crash remains `C:\Users\user\AppData\Local\UnrealEditorFortnite\Saved\Crashes\UECC-Windows-DBC3A491442C0C81B917EEB6DA14030F_0000` from `2026-05-25T02:07:14.4510657Z`, with `EXCEPTION_ACCESS_VIOLATION reading address 0xffffffffffffffff`.
+- The crash-folder classifier is `uefn_python_enabled_without_interpreter_initialization_evidence`: it proves an access violation plus settings-level Python evidence, but not Python interpreter initialization, Codex bridge startup, HTTP bridge activation, or a full in-UEFN package-load verifier.
+
+Current conclusion: yes, Unreal/UEFN crashed repeatedly during prior experiments. No, the current live UEFN process is not currently crash-looping. The active blocker remains UEFN Python interpreter/bridge activation, not UE-side export and not current process death.
+
+## 2026-05-26 07:48 UTC Force-Enable Reachability Check
+
+`uefn-readiness` now records a source-backed force-enable reachability section so `ForceEnablePythonAtRuntime` is not mistaken for a proven live UEFN bridge path.
+
+Evidence:
+
+- Refreshed crash check `.codexuefn/reports/CrashStatus-20260526074614-169de96a4.json` still reports `current_crash_loop_status=not_currently_crash_looping`; UEFN PID `8492` is running/responding and no crash dump is newer than process start.
+- `dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release` passed after adding the reachability diagnostics.
+- `.codexuefn/reports/UefnReadiness-20260526074758-8d43d8345.json` records `runtime_force_enable_reachability_assessment.status=force_enable_entrypoints_exist_but_no_live_uefn_cmdlink_bootstrap_surface_proven`.
+- The same report records `cmdlink_can_call_force_enable_without_python=false`, `py_console_command_initializes_python=false`, and `no_autoconsole_command_in_python_plugin_source.status=absent`.
+- The evidence table distinguishes five paths: `-ExecutePythonScript`, Output Log `Enable Python`, `PythonScriptCommandlet`, `UPythonScriptLibrary::ForceEnablePythonAtRuntime`, and the `PY` console command. Only `PY` is CmdLink-reachable in the current analysis, and UE source shows it defers commands when `IsPythonInitialized()` is false.
+- `.codexuefn/reports/BuildDocAudit-20260526074758-e90426581.json` remains `attention` with the same two completion blockers: `uefn_project_ingestion_package_load` and `real_regression_smoke`.
+
+Current conclusion: other projects' working runtime mode is still a live loaded editor Python bridge. This project is not using the wrong UE-side export runtime; the missing piece is a proven UEFN-side activation surface that initializes Python and then runs the verification-only package-load bridge. CmdLink proves a UE console executor, not a Python bootstrap by itself.
+
+## 2026-05-26 08:12 UTC Live CmdLink Asset Registry Verification
+
+The project now has a production UEFN project-presence verifier that does not depend on the unstable Python activation route. It uses CmdLink as a native Unreal console surface and calls the source-backed `AssetRegistry.GetByName` command against mounted UEFN project package paths such as `/UEFN_Test_Here/...`.
+
+Evidence:
+
+- Local UE 5.7 source `AssetRegistryConsoleCommands.h` registers `AssetRegistry.GetByName` and routes it to `IAssetRegistry::GetChecked().GetAssetsByPackageName(...)`, then prints `FAssetData`.
+- `dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release` passed after adding `verify-uefn --runtime cmdlink-asset-registry`.
+- `.codexuefn/reports/VerifyUefn-20260526081209-daa4035db.json` passed for `--packet all-exported-current-hash-backed --runtime cmdlink-asset-registry`.
+- The report selected 32 current hash-backed UEFN Content packages, verified 32/32 through the running UEFN editor, and recorded 0 issues and 0 host preflight failures.
+- The live verifier records `runtime=uefn_live_cmdlink_asset_registry`, `unknown_is_pass=false`, `project_context.identity_verified=true`, `project_mount_logged=true`, `project_open_success_logged=true`, `cmdlink_cmd_executor_proven=true`, and source diagnostics `source_backed_native_live_asset_registry_console_query`.
+- 31 packages returned class identity directly in the CmdLink pipe response as `live_uefn_asset_registry_fassetdata`. One `SoundAttenuation` package returned `FAssetData` in the pipe but the class line arrived through the immediate UEFN log echo; the report records that explicitly as `live_uefn_log_asset_registry_echo_after_cmdlink`.
+- Focused smoke `scripts/run-real-smoke.ps1 -SkipPluginInstallBuild -OnlyUefnCmdLinkAssetRegistryCurrentHashBacked` passed and wrote `.codexuefn/reports/RealSmokeCrashAudit-20260526041142.json` with no new or changed real crash dump directories.
+- `.codexuefn/reports/CrashStatus-20260526081045-10b64b298.json` still reports historical crash `attention`, but the current UEFN process is running/responding with no crash dump newer than process start.
+
+Current conclusion: the UE-side export runtime was not wrong. The wrong assumption was that CmdLink `PY` could initialize UEFN Python. For the current requirement of verifying that exported packages made it into the open UEFN project, the stable runtime is now native live UEFN Asset Registry over CmdLink. This proves live project registry presence and class identity; it intentionally does not claim Python `load_asset`, loaded UObject pointers, memory calculation, moderation, or publishing.
+
+Follow-up completion audit:
+
+- `dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release` passed with 0 warnings/errors before the audit refresh.
+- `.codexuefn/reports/BuildDocAudit-20260526081551-9b0b5678c.json` passed with `completion_ready=true`, 19 requirements, 0 completion-blocking rows, and 0 missing-evidence rows.
+- The UEFN ingestion row is `passed_with_documented_limits` on the same boundary as the verifier: project presence/class identity in a live open UEFN editor is proven; Python `load_asset`, memory calculation, moderation, and publishing are not claimed.

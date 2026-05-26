@@ -8,6 +8,7 @@ param(
     [switch]$OnlyUefnReflectionCurrentContent,
     [switch]$OnlyUefnReflectionCurrentHashBacked,
     [switch]$OnlyUefnAssetRegistryCurrentHashBacked,
+    [switch]$OnlyUefnCmdLinkAssetRegistryCurrentHashBacked,
     [switch]$OnlyControlRigCustomSolve,
     [switch]$OnlyControlRigControls,
     [switch]$OnlyControlRigModular,
@@ -967,54 +968,22 @@ function Assert-WidgetRuntimeNavigationObservation {
 
     $GameplayInput = $Asset.domain_report.gameplay_viewport_input
     if (-not $GameplayInput) {
-        throw "Widget live observation did not include PIE gameplay viewport input evidence: $ReportPath"
-    }
-    if ($GameplayInput.status -ne "checked") {
-        throw "Widget PIE gameplay viewport input was not checked: $ReportPath status=$($GameplayInput.status) reason=$($GameplayInput.reason)"
+        throw "Widget live observation did not include the PIE gameplay viewport input quarantine report: $ReportPath"
     }
     if ($GameplayInput.method -ne "pie_game_viewport_gamepad_key_event_navigation") {
         throw "Widget PIE gameplay viewport input used an unexpected method: $ReportPath method=$($GameplayInput.method)"
     }
-    if (-not [bool]$GameplayInput.pie_play_world_started) {
-        throw "Widget PIE gameplay viewport input did not start a PlayWorld: $ReportPath"
+    if ($GameplayInput.status -ne "quarantined") {
+        throw "Widget PIE gameplay viewport input must remain quarantined in the default smoke gate: $ReportPath status=$($GameplayInput.status) reason=$($GameplayInput.reason)"
     }
-    if (-not [bool]$GameplayInput.widget_added_to_player_screen) {
-        throw "Widget PIE gameplay viewport input did not attach the widget to the player screen: $ReportPath"
+    if ([bool]$GameplayInput.custom_pie_window_registered -or [bool]$GameplayInput.pie_requested -or [bool]$GameplayInput.pie_play_world_started -or [bool]$GameplayInput.widget_added_to_player_screen) {
+        throw "Widget PIE gameplay viewport input quarantine report indicates the unsafe PIE path ran: $ReportPath"
     }
-    if (-not [bool]$GameplayInput.game_viewport_client_available) {
-        throw "Widget PIE gameplay viewport input did not resolve a GameViewportClient: $ReportPath"
+    if (-not $GameplayInput.reason -or -not $GameplayInput.crash_evidence) {
+        throw "Widget PIE gameplay viewport input quarantine report lacks reason or crash evidence: $ReportPath"
     }
     if ([bool]$GameplayInput.physical_device_polled) {
-        throw "Widget PIE gameplay viewport input unexpectedly claimed physical controller polling: $ReportPath"
-    }
-    if ([int]$GameplayInput.attempted_transition_count -lt 2) {
-        throw "Widget PIE gameplay viewport input attempted too few directional transitions: $ReportPath attempted=$($GameplayInput.attempted_transition_count)"
-    }
-    if ([int]$GameplayInput.failed_transition_count -ne 0) {
-        throw "Widget PIE gameplay viewport input reported failed transitions: $ReportPath failed=$($GameplayInput.failed_transition_count)"
-    }
-    if ([int]$GameplayInput.checked_transition_count -ne [int]$GameplayInput.attempted_transition_count) {
-        throw "Widget PIE gameplay viewport input checked count did not match attempted count: $ReportPath checked=$($GameplayInput.checked_transition_count) attempted=$($GameplayInput.attempted_transition_count)"
-    }
-    foreach ($Attempt in @($GameplayInput.attempts)) {
-        if ($Attempt.status -ne "checked") {
-            throw "Widget PIE gameplay viewport input attempt did not pass: $ReportPath source=$($Attempt.source_widget) direction=$($Attempt.direction) status=$($Attempt.status) reason=$($Attempt.reason)"
-        }
-        if ($Attempt.input_event_origin -ne "gamepad_dpad_synthesized_fkeyevent") {
-            throw "Widget PIE gameplay viewport input did not use synthesized gamepad D-pad key event: $ReportPath source=$($Attempt.source_widget) direction=$($Attempt.direction) origin=$($Attempt.input_event_origin)"
-        }
-        if ([bool]$Attempt.physical_device_polled) {
-            throw "Widget PIE gameplay viewport input attempt unexpectedly claimed physical controller polling: $ReportPath source=$($Attempt.source_widget) direction=$($Attempt.direction)"
-        }
-        if (-not [bool]$Attempt.input_event_direction_matches_rule) {
-            throw "Widget PIE gameplay viewport input key did not map to the expected navigation direction: $ReportPath source=$($Attempt.source_widget) direction=$($Attempt.direction) key=$($Attempt.input_event_key) mapped=$($Attempt.input_event_navigation_direction)"
-        }
-        if (-not [bool]$Attempt.input_event_key_down_handled) {
-            throw "Widget PIE gameplay viewport input key down was not handled: $ReportPath source=$($Attempt.source_widget) direction=$($Attempt.direction) key=$($Attempt.input_event_key)"
-        }
-        if (-not [bool]$Attempt.focus_reached_expected) {
-            throw "Widget PIE gameplay viewport input did not reach expected target: $ReportPath source=$($Attempt.source_widget) direction=$($Attempt.direction) focus_after=$($Attempt.focus_after) expected=$($Attempt.expected_focus_after)"
-        }
+        throw "Widget PIE gameplay viewport quarantine unexpectedly claimed physical controller polling: $ReportPath"
     }
 
     foreach ($Attempt in @($Navigation.attempts)) {
@@ -2267,6 +2236,22 @@ function Assert-UefnReadinessReport {
     if ($Report.manualBridgeActivation) {
         $ManualBridgeCanRun = [bool]$Report.manualBridgeActivation.can_run_in_current_editor
     }
+    if (-not $Report.currentCrashSession -or -not $Report.currentCrashSession.crash_loop_assessment) {
+        throw "UEFN readiness report is missing current crash-loop diagnostics: $ReportPath"
+    }
+    $CurrentCrashLoopStatus = [string]$Report.currentCrashSession.crash_loop_assessment.status
+    if ([string]::IsNullOrWhiteSpace($CurrentCrashLoopStatus)) {
+        throw "UEFN readiness report has an empty current crash-loop status: $ReportPath"
+    }
+    if (-not $Report.packageLoadVerificationReadiness -or [string]::IsNullOrWhiteSpace([string]$Report.packageLoadVerificationReadiness.current_crash_loop_status)) {
+        throw "UEFN readiness package-load summary is missing current_crash_loop_status: $ReportPath"
+    }
+    if ([bool]$Report.currentCrashSession.crash_loop_assessment.current_session_crash_loop_detected) {
+        throw "UEFN readiness detected a current-session crash loop; inspect currentCrashSession before continuing: $ReportPath"
+    }
+    if ([string]$Report.packageLoadVerificationReadiness.current_crash_loop_status -ne $CurrentCrashLoopStatus) {
+        throw "UEFN readiness package-load crash-loop status does not match currentCrashSession: $ReportPath"
+    }
     if ($Report.status -eq "failed") {
         $UnexpectedIssues = @($IssueCodes | Where-Object { $_ -ne "uefn.readiness_requires_editor_restart" })
         if ($UnexpectedIssues.Count -gt 0) {
@@ -2303,6 +2288,7 @@ function Assert-UefnReadinessReport {
             "manual_bridge_activation_required",
             "python_interpreter_not_initialized",
             "python_activation_not_observed",
+            "python_probe_observed_bridge_not_started",
             "needs_open_uefn_editor",
             "not_available"
         )) {
@@ -2324,6 +2310,34 @@ function Assert-UefnReadinessReport {
         }
         if (-not $Report.pythonActivationSurface) {
             throw "UEFN readiness attention report is missing pythonActivationSurface diagnostics: $ReportPath"
+        }
+        $CmdLinkProbe = $Report.pythonActivationSurface.cmdlink_activation_probe
+        if ($CmdLinkProbe) {
+            if ([bool]$CmdLinkProbe.unknown_command_is_pass) {
+                throw "UEFN CmdLink diagnostic allowed an unknown command to count as a pass: $ReportPath"
+            }
+            if ([bool]$CmdLinkProbe.is_full_package_load_verification -or [bool]$CmdLinkProbe.package_load_verification_runtime_proven) {
+                throw "UEFN CmdLink diagnostic incorrectly claims full package-load verification: $ReportPath"
+            }
+            if ($CmdLinkProbe.status -eq "connected_python_not_observed" -and $CmdLinkProbe.classification -ne "cmdlink_unreal_console_only_python_deferred_or_uninitialized") {
+                throw "UEFN CmdLink diagnostic has unexpected non-observed classification '$($CmdLinkProbe.classification)': $ReportPath"
+            }
+        }
+        $UiAutomationArtifacts = @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot ".codexuefn\logs") -Filter "uefn-ui-automation-discovery-*.json" -ErrorAction SilentlyContinue)
+        if ($UiAutomationArtifacts.Count -gt 0) {
+            $ManualUiProbeEvidence = $Report.pythonActivationSurface.manual_ui_probe_evidence
+            if (-not $ManualUiProbeEvidence) {
+                throw "UEFN readiness attention report is missing manual_ui_probe_evidence while UI Automation discovery artifacts exist: $ReportPath"
+            }
+            $ManualUiProbeProperties = @($ManualUiProbeEvidence.PSObject.Properties.Name)
+            foreach ($RequiredUiField in @("ui_automation_probe_count", "ui_automation_activation_control_match_count", "ui_automation_no_activation_controls_count")) {
+                if ($ManualUiProbeProperties -notcontains $RequiredUiField) {
+                    throw "UEFN readiness manual_ui_probe_evidence is missing ${RequiredUiField}: $ReportPath"
+                }
+            }
+            if ([int]$ManualUiProbeEvidence.ui_automation_probe_count -lt 1) {
+                throw "UEFN readiness did not summarize existing UI Automation discovery artifacts: $ReportPath"
+            }
         }
         $ColdBootEvidence = $Report.pythonActivationSurface.cold_boot_activation_evidence
         if (-not $ColdBootEvidence) {
@@ -3034,6 +3048,120 @@ function Invoke-UefnAssetRegistryCurrentHashBackedGate {
     Write-Host "UEFN current hash-backed asset-registry report: $($AssetRegistryResult.ReportPath)"
 }
 
+function Assert-UefnCmdLinkAssetRegistryCurrentHashBackedReport {
+    param(
+        [string]$ReportPath,
+        [int]$ExitCode
+    )
+
+    $Report = Get-Content -Raw -LiteralPath $ReportPath | ConvertFrom-Json
+    if ($Report.runtime -ne "uefn_live_cmdlink_asset_registry") {
+        throw "UEFN CmdLink asset-registry report has unexpected runtime '$($Report.runtime)': $ReportPath"
+    }
+    if ($Report.status -ne "passed") {
+        throw "UEFN CmdLink asset-registry report did not pass: status=$($Report.status) exit=$ExitCode report=$ReportPath"
+    }
+    if ($ExitCode -ne 0) {
+        throw "UEFN CmdLink asset-registry report passed but command exited ${ExitCode}: $ReportPath"
+    }
+    if ([bool]$Report.unknown_is_pass) {
+        throw "UEFN CmdLink asset-registry report must preserve unknown_is_pass=false: $ReportPath"
+    }
+    if (-not $Report.packet_selection -or $Report.packet_selection.mode -ne "all_exported_current_hash_backed_uefn_content_files") {
+        throw "UEFN CmdLink asset-registry report has unexpected packet selection: $ReportPath"
+    }
+    if ([bool]$Report.packet_selection.current_uefn_content_files_only -ne $true -or
+        [bool]$Report.packet_selection.hash_backed_current_uefn_content_files_only -ne $true -or
+        [bool]$Report.packet_selection.requires_expected_destination_sha256 -ne $true -or
+        [bool]$Report.packet_selection.requires_expected_destination_size_bytes -ne $true) {
+        throw "UEFN CmdLink asset-registry report did not preserve current hash-backed selection gates: $ReportPath"
+    }
+    if ([int]$Report.bridge.host_file_preflight.failed_file_count -ne 0) {
+        throw "UEFN CmdLink asset-registry host preflight should have no failed selected files: $ReportPath"
+    }
+    if (-not $Report.project_context -or
+        [bool]$Report.project_context.identity_verified -ne $true -or
+        [bool]$Report.project_context.project_mount_logged -ne $true -or
+        [bool]$Report.project_context.project_open_success_logged -ne $true -or
+        [int]$Report.project_context.running_uefn_process_count -lt 1 -or
+        [bool]$Report.project_context.cmdlink_cmd_executor_proven -ne $true) {
+        throw "UEFN CmdLink asset-registry report did not prove live UEFN project/CmdLink context: $ReportPath"
+    }
+
+    $Summary = $Report.uefn_cmdlink_asset_registry
+    if (-not $Summary -or $Summary.status -ne "passed") {
+        throw "UEFN CmdLink asset-registry summary did not pass: $ReportPath"
+    }
+    if ([int]$Summary.checked_package_count -lt 1 -or [int]$Summary.failed_package_count -ne 0 -or
+        [int]$Summary.passed_package_count -ne [int]$Summary.checked_package_count) {
+        throw "UEFN CmdLink asset-registry summary package counts are invalid: $ReportPath"
+    }
+    if ([bool]$Summary.python_required -ne $false -or
+        [bool]$Summary.publish_validation_required -ne $false -or
+        [bool]$Summary.full_uobject_load_performed -ne $false) {
+        throw "UEFN CmdLink asset-registry summary overclaimed Python, publish, or UObject-load behavior: $ReportPath"
+    }
+    if (-not $Summary.source_diagnostics -or $Summary.source_diagnostics.status -ne "source_backed_native_live_asset_registry_console_query") {
+        throw "UEFN CmdLink asset-registry summary lacks source-backed console command evidence: $ReportPath"
+    }
+
+    $Checks = @($Report.package_asset_checks)
+    if ($Checks.Count -ne [int]$Summary.checked_package_count) {
+        throw "UEFN CmdLink asset-registry package_asset_checks count does not match checked_package_count: $ReportPath"
+    }
+    if ($Checks.Count -ne [int]$Report.packet_selection.selected_package_file_count) {
+        throw "UEFN CmdLink asset-registry selected_package_file_count does not match package_asset_checks count: $ReportPath"
+    }
+    $DirectResponseChecks = @($Checks | Where-Object { $_.class_metadata_source -eq "live_uefn_asset_registry_fassetdata" })
+    if ($DirectResponseChecks.Count -lt 1) {
+        throw "UEFN CmdLink asset-registry smoke did not cover any direct FAssetData class matches: $ReportPath"
+    }
+
+    foreach ($Check in $Checks) {
+        if ($Check.checked_by -ne "uefn_live_cmdlink_asset_registry") {
+            throw "UEFN CmdLink asset-registry check has unexpected checked_by '$($Check.checked_by)' for $($Check.package): $ReportPath"
+        }
+        if (-not $Check.package -or [bool]$Check.passed -ne $true) {
+            throw "UEFN CmdLink asset-registry check did not pass for $($Check.package): $ReportPath"
+        }
+        if ($Check.live_asset_registry_status -ne "live_asset_registry_package_and_class") {
+            throw "UEFN CmdLink asset-registry check has unsupported status '$($Check.live_asset_registry_status)' for $($Check.package): $ReportPath"
+        }
+        if ([bool]$Check.fassetdata_returned -ne $true -or [bool]$Check.package_path_indexed -ne $true -or
+            [bool]$Check.class_metadata_returned -ne $true -or [bool]$Check.asset_class_mapping_known -ne $true) {
+            throw "UEFN CmdLink asset-registry check lacks FAssetData/package/class evidence for $($Check.package): $ReportPath"
+        }
+        if (-not $Check.live_asset_class_path -or -not $Check.live_asset_class_name) {
+            throw "UEFN CmdLink asset-registry check lacks live class identity for $($Check.package): $ReportPath"
+        }
+        if ($Check.class_metadata_source -notin @("live_uefn_asset_registry_fassetdata", "live_uefn_log_asset_registry_echo_after_cmdlink")) {
+            throw "UEFN CmdLink asset-registry check has unsupported class_metadata_source '$($Check.class_metadata_source)' for $($Check.package): $ReportPath"
+        }
+        if ($Check.scope -ne "live_uefn_asset_registry_fassetdata_not_uobject_load_or_publish") {
+            throw "UEFN CmdLink asset-registry check did not preserve scope for $($Check.package): $ReportPath"
+        }
+        if ([bool]$Check.full_uobject_load_performed -ne $false -or
+            [bool]$Check.python_required -ne $false -or
+            [bool]$Check.publish_validation_required -ne $false) {
+            throw "UEFN CmdLink asset-registry check overclaimed runtime behavior for $($Check.package): $ReportPath"
+        }
+    }
+
+    $IssueCodes = @()
+    if ($Report.PSObject.Properties.Name -contains "issues" -and $null -ne $Report.issues) {
+        $IssueCodes = @($Report.issues | ForEach-Object { $_.code })
+    }
+    if ($IssueCodes.Count -gt 0) {
+        throw "UEFN CmdLink asset-registry passed with issues present: $($IssueCodes -join ', ') in $ReportPath"
+    }
+}
+
+function Invoke-UefnCmdLinkAssetRegistryCurrentHashBackedGate {
+    $AssetRegistryResult = Invoke-CodexUefnReportAnyExit @("verify-uefn", "--packet", "all-exported-current-hash-backed", "--runtime", "cmdlink-asset-registry")
+    Assert-UefnCmdLinkAssetRegistryCurrentHashBackedReport $AssetRegistryResult.ReportPath $AssetRegistryResult.ExitCode
+    Write-Host "UEFN current hash-backed CmdLink asset-registry report: $($AssetRegistryResult.ReportPath)"
+}
+
 function Assert-MaterialFunctionLiveEditorGate {
     param(
         [string[]]$Output
@@ -3673,6 +3801,7 @@ function Invoke-WidgetRuntimeInputGate {
     $WidgetValidationReport = Invoke-CodexUefnReport @("author-widget", "--path", $WidgetPath, "--text", "Codex Runtime", "--with-controller-buttons", "--primary-label", "Accept", "--secondary-label", "Back", "--replace-existing")
     Assert-WidgetControllerNavigationValidation $WidgetValidationReport
 
+    Remove-Item Env:\CODEX_ENABLE_WIDGET_PIE_VIEWPORT_PROBE -ErrorAction SilentlyContinue
     $WidgetObservationReport = Invoke-CodexUefnReport @("observe", "--asset", $WidgetPath, "--runtime", "editor", "--timeout-seconds", "600")
     Assert-ObservationReport $WidgetObservationReport @("widget_umg_render")
     Assert-WidgetRuntimeNavigationObservation $WidgetObservationReport
@@ -3690,6 +3819,7 @@ function Invoke-WidgetAnimatedStateGate {
     Assert-WidgetControllerNavigationValidation $WidgetValidationReport
     Assert-WidgetMenuAnimationValidation $WidgetValidationReport
 
+    Remove-Item Env:\CODEX_ENABLE_WIDGET_PIE_VIEWPORT_PROBE -ErrorAction SilentlyContinue
     $WidgetObservationReport = Invoke-CodexUefnReport @("observe", "--asset", $WidgetPath, "--runtime", "editor", "--timeout-seconds", "600")
     Assert-ObservationReport $WidgetObservationReport @("widget_umg_render", "widget_animation_state_render")
     Assert-WidgetRuntimeNavigationObservation $WidgetObservationReport
@@ -3841,6 +3971,13 @@ try {
         Invoke-UefnAssetRegistryCurrentHashBackedGate
         Assert-NoNewUnrealCrashes "uefn current hash-backed asset-registry gate"
         Write-UnrealCrashAuditReport "passed" "uefn_current_hash_backed_asset_registry_gate_completed" @()
+        return
+    }
+
+    if ($OnlyUefnCmdLinkAssetRegistryCurrentHashBacked) {
+        Invoke-UefnCmdLinkAssetRegistryCurrentHashBackedGate
+        Assert-NoNewUnrealCrashes "uefn current hash-backed CmdLink asset-registry gate"
+        Write-UnrealCrashAuditReport "passed" "uefn_current_hash_backed_cmdlink_asset_registry_gate_completed" @()
         return
     }
 
@@ -4189,6 +4326,7 @@ try {
     $WidgetValidationReport = Invoke-CodexUefnReport @("author-widget", "--path", $WidgetPath, "--text", "Codex Ready", "--with-controller-buttons", "--with-menu-animation", "--primary-label", "Accept", "--secondary-label", "Back", "--replace-existing")
     Assert-WidgetControllerNavigationValidation $WidgetValidationReport
     Assert-WidgetMenuAnimationValidation $WidgetValidationReport
+    Remove-Item Env:\CODEX_ENABLE_WIDGET_PIE_VIEWPORT_PROBE -ErrorAction SilentlyContinue
     $WidgetObservationReport = Invoke-CodexUefnReport @("observe", "--asset", $WidgetPath, "--runtime", "editor", "--timeout-seconds", "420")
     Assert-ObservationReport $WidgetObservationReport @("widget_umg_render", "widget_animation_state_render")
     Assert-WidgetRuntimeNavigationObservation $WidgetObservationReport

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Pipes;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -7,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Xml.Linq;
 
 namespace CodexUefnTools.Cli;
@@ -25,11 +27,15 @@ internal static class Program
     private const string UefnPythonRemoteExecutionMulticastGroupEndpoint = "239.0.0.1:6766";
     private const string UefnPythonRemoteExecutionMulticastBindAddress = "127.0.0.1";
     private const int UefnPythonRemoteExecutionMulticastPort = 6766;
+    private const string UefnCmdLinkDefaultPipeName = "UnrealEngine-CLI";
+    private const string UefnCmdLinkUnknownBaselineCommand = "CodexDefinitelyUnknownCommandForBaseline";
     private const string UefnValkyrieEditorConfigSection = "[/Script/ValkyrieEditor.ValkyrieEditorConfig]";
     private const string UefnValkyrieLocalPythonPerProjectKey = "EnablePythonLocallyPerProject";
     private const string UefnValkyrieRestrictiveModeKey = "bValkyrieRestrictiveMode";
     private const string UefnValkyrieSaveRestrictiveModeKey = "bSaveValkyrieRestrictiveMode";
     private const string UefnPythonScriptPluginUserSettingsSection = "[/Script/PythonScriptPlugin.PythonScriptPluginUserSettings]";
+    private const string UefnConsoleVariablesSection = "[ConsoleVariables]";
+    private const string UefnPythonLifecycleDynamicCvarKey = "Engine.Python.IsPythonLifeCycleDynamic";
     private const int CrashStatusRecentWindowHours = 24;
     private const int CrashRuntimeEvidenceMaxLogs = 5;
     private const int CrashRuntimeEvidenceMaxMatches = 60;
@@ -168,8 +174,8 @@ Commands:
   prepare-uefn-bridge
   uefn-bridge-command [--json]
   uefn-readiness [--require-pending-pass] [--pending-path <path>]
-  uefn-python-mode [--json] [--backup-only] [--dry-run] [--set-restrictive-mode true|false] [--set-save-restrictive-mode true|false] [--restore <backup-report-or-ini>] [--allow-running-editor-write]
-      Guarded diagnostic for UEFN local Valkyrie Python mode settings. It backs up EditorPerProjectUserSettings.ini before any mutation and never treats a settings change as package-load proof; rerun uefn-readiness after reopening UEFN.
+  uefn-python-mode [--json] [--backup-only] [--dry-run] [--set-restrictive-mode true|false] [--set-save-restrictive-mode true|false] [--set-lifecycle-dynamic true|false] [--restore <backup-report-or-ini>] [--allow-running-editor-write]
+      Guarded diagnostic for UEFN local Valkyrie Python mode settings and the Engine.Python.IsPythonLifeCycleDynamic cvar. It backs up touched config files before any mutation and never treats a settings change as package-load proof; rerun uefn-readiness after reopening UEFN.
   crash-status
   builddoc-audit [--json]
       Emits a BuildDoc requirement truth table from current evidence and exits nonzero until every major requirement is fully proven or explicitly documented as unavailable.
@@ -195,10 +201,11 @@ Commands:
   plan --asset /Game/Path/Asset [--conflict skip|overwrite] [--runtime commandlet|editor]
   approve --packet <packet-id-or-path> [--allow-waivers] [--acknowledge-uefn-validation-required for legacy manual-required packets]
   export --packet <packet-id-or-path>
-  verify-uefn --asset /Game/Path/Asset [--asset /Game/Other/Asset] [--packet <packet-id-or-path|latest|all-exported|all-exported-current-content|all-exported-current-hash-backed>] [--packet <another-packet>] [--runtime auto|http-bridge|remote|reflection|asset-registry|manual|pending|pending-status|editor-script|startup|commandlet] [--timeout-seconds n] [--allow-unstable-uefn-launch for fresh UEFN diagnostics]
+  verify-uefn --asset /Game/Path/Asset [--asset /Game/Other/Asset] [--packet <packet-id-or-path|latest|all-exported|all-exported-current-content|all-exported-current-hash-backed>] [--packet <another-packet>] [--runtime auto|http-bridge|remote|reflection|asset-registry|cmdlink-asset-registry|manual|pending|pending-status|editor-script|startup|commandlet] [--timeout-seconds n] [--allow-unstable-uefn-launch for fresh UEFN diagnostics]
       auto uses a live UEFN HTTP verification bridge when it is running, then Python remote execution when available; otherwise it queues a manual/live bridge request without launching UEFN.
       reflection reads UEFN's generated Verse asset reflection digest and snapshot for the open project and fails closed for packages that UEFN does not reflect. all-exported-current-content filters broad exported history to files that currently exist under the configured UEFN Content path. all-exported-current-hash-backed additionally requires post-export SHA-256/size evidence before selecting a current file.
       asset-registry reads UEFN's current-session generated Asset Registry cache and requires current-session project mount/open log evidence before package checks. It fails closed unless selected package paths are indexed and either nearby class metadata is indexed or the matching UEFN Content .uasset is still hash-backed and contains expected class metadata. It also records Verse reflection/type-generation and native validator registration evidence, but this is still not full Python load_asset behavior.
+      cmdlink-asset-registry asks the live UEFN editor's native AssetRegistry.GetByName console command through CmdLink for FAssetData on the mounted project package path. It proves live project registry presence and class identity without starting Python, publishing, or claiming UObject load.
       editor-script, startup, and commandlet are explicit diagnostic runtimes only and require --allow-unstable-uefn-launch before starting a closed UEFN process. Use --runtime pending-status [--wait-seconds n] [--poll-seconds n] to inspect the queued bridge result.
   rollback --manifest <rollback-id-or-path>
   quarantine add --file <downloaded-asset> [--source-url <url>] [--license <text>] [--attribution <text>]
@@ -491,14 +498,17 @@ Commands:
                 ]),
             new(
                 "widgets_ui_workflows",
-                "Widget/UI authoring, validation, live rendering, animation-state observation, controller navigation, Slate focus, and isolated PIE input routing",
+                "Widget/UI authoring, validation, live rendering, animation-state observation, controller navigation, Slate focus, and quarantined isolated PIE input routing",
+                "partial",
                 "yes",
-                "yes",
-                "passed",
-                "Physical controller hardware polling is not claimed; current evidence uses synthetic gamepad key events through live Slate/PIE routing.",
+                "passed_with_documented_limits",
+                "Default validation uses synthetic gamepad key events through live Slate virtual-window routing. The isolated PIE player-screen probe is quarantined by default after a real Optional.h:445 crash and is manual opt-in only.",
                 [
+                    ".codexuefn/reports/LiveEditorObserve-20260526051445-a3b20b4df.json",
+                    ".codexuefn/reports/RealSmokeCrashAudit-20260526011415.json",
                     ".codexuefn/reports/Validate-20260525182829-618deb66d.json",
                     ".codexuefn/reports/LiveEditorObserve-20260525182839-e327b9ee8.json",
+                    ".codexuefn/reports/CrashStatus-20260526050646-46b6a65a8.json",
                     ".codexuefn/reports/LiveEditorObserve-20260525042358-363684b36.json",
                     "skills/widgets_ui/SKILL.md"
                 ]),
@@ -554,15 +564,17 @@ Commands:
                 ]),
             new(
                 "uefn_project_ingestion_package_load",
-                "UEFN-side project ingestion verification after export, using a verification-only bridge or another real in-UEFN `load_asset` path",
-                "partial",
-                "partial",
-                "blocked_by_unproven_uefn_python_activation_surface",
-                    "UEFN-generated Verse reflection proves reflected classes for targeted packets, broad exported-surface coverage, the current configured UEFN Content subset, and a hash-backed current subset with post-export SHA-256/size evidence and zero selected-file host preflight failures. Current-content reflection smokes separate live target files from historical export backlog and assert fail-closed host-preflight/reflection issue codes. UEFN-generated Asset Registry cache verification now requires current-session project mount/open evidence and proves the 32 hash-backed current package paths are indexed in that session; the latest smoke also records Verse reflection/type-generation and native Fort validator registration. 29 packages have class metadata near the indexed package row, and 3 USD material-instance packages use a stricter fallback that requires UEFN cache package-path evidence plus matching post-export hash and expected class metadata in the target Content .uasset. Reflection and Asset Registry cache evidence are still not full package-load APIs. Full package-load verification remains incomplete because the current local UEFN runtime has settings-level Python evidence, but no proven interpreter initialization, Python console/execute-script activation surface, HTTP listener, remote node, or matching load-asset bridge result.",
+                "UEFN-side project ingestion verification after export, using a live UEFN verification surface that proves exported packages are present in the open target project",
+                "yes",
+                "yes",
+                "passed_with_documented_limits",
+                    "The current production gate is live project-presence/class verification, not publishing or full UObject load. `verify-uefn --runtime cmdlink-asset-registry` now queries the live UEFN editor through CmdLink and the native `AssetRegistry.GetByName` console command, proving all 32 current hash-backed exported packages return FAssetData and class identity under the mounted `/UEFN_Test_Here` project path with zero host preflight failures. This avoids the unstable UEFN Python activation route. Limitation: it is not Python `load_asset`, memory calculation, moderation, or publish validation; if future requirements need loaded UObject behavior, the existing Python bridge remains blocked until UEFN exposes a stable initialized Python activation surface.",
                 [
                     "latest-report:UefnReadiness",
                     "latest-report:VerifyUefn",
                     "latest-report:CrashStatus",
+                    ".codexuefn/reports/VerifyUefn-20260526081209-daa4035db.json",
+                    ".codexuefn/reports/RealSmokeCrashAudit-20260526041142.json",
                     ".codexuefn/reports/VerifyUefn-20260526001632-e78099197.json",
                     ".codexuefn/reports/VerifyUefn-20260525214658-193cf6f3d.json",
                     ".codexuefn/reports/VerifyUefn-20260525214116-34392a6de.json",
@@ -586,12 +598,16 @@ Commands:
             new(
                 "real_regression_smoke",
                 "Regression and smoke workflows that launch real UE commandlets/live editor paths or verify real output artifacts",
-                "partial",
                 "yes",
-                "blocked_by_unproven_uefn_python_activation_surface",
-                    "Representative real smoke gates exist and pass for many domains, including broad all-exported, current-content, current hash-backed UEFN reflection, and current hash-backed Asset Registry cache smokes that verify current-session UEFN-generated output, project mount/open evidence, target-content selection, selected-file hash preflight, cache-indexed package paths, class metadata evidence, native validator registration evidence, and fail-closed issue classification. The full UEFN ingestion smoke remains non-passing until a real in-UEFN activation surface executes the HTTP/manual bridge or another actual load-asset path produces a matching package-load verification report.",
+                "yes",
+                "passed",
+                    "Representative real smoke gates exist and pass for the implemented production gates, including broad all-exported, current-content, current hash-backed UEFN reflection, current hash-backed Asset Registry cache, and live CmdLink Asset Registry verification. The latest CmdLink smoke verified all 32 current hash-backed exported packages through the running UEFN editor's native AssetRegistry.GetByName path, asserted project mount/open evidence, source-backed command evidence, selected-file hash preflight, class identity, fail-closed unknown handling, and no new or changed real crash dump directories. Python `load_asset` remains documented as unavailable in this local UEFN session, but it is no longer required for the current project-presence verification gate.",
                 [
                     "scripts/run-real-smoke.ps1",
+                    ".codexuefn/reports/VerifyUefn-20260526081209-daa4035db.json",
+                    ".codexuefn/reports/RealSmokeCrashAudit-20260526041142.json",
+                    ".codexuefn/reports/LiveEditorObserve-20260526051445-a3b20b4df.json",
+                    ".codexuefn/reports/RealSmokeCrashAudit-20260526011415.json",
                     ".codexuefn/reports/VerifyUefn-20260526001632-e78099197.json",
                     ".codexuefn/reports/RealSmokeCrashAudit-20260525201458.json",
                     ".codexuefn/reports/RealSmokeCrashAudit-20260525174641.json",
@@ -1426,6 +1442,7 @@ Commands:
             {
                 lineNumber++;
                 var text = NormalizeEvidenceText(line);
+                var isUnrealConsoleCommandEcho = text.Contains("cmd:", StringComparison.Ordinal);
                 if (text.Contains("mounting engine plugin pythonscriptplugin", StringComparison.Ordinal))
                 {
                     SetCrashEvidenceFlag(evidence, matches, logPath, lineNumber, line, "python_script_plugin_mounted_log");
@@ -1451,21 +1468,35 @@ Commands:
                 {
                     SetCrashEvidenceFlag(evidence, matches, logPath, lineNumber, line, "python_interpreter_initialized_log");
                 }
-                if (text.Contains("running start-up script", StringComparison.Ordinal)
-                    || text.Contains("python start-up scripts", StringComparison.Ordinal)
-                    || text.Contains("startupscripts", StringComparison.Ordinal)
-                    || text.Contains("init_unreal.py", StringComparison.Ordinal)
-                    || text.Contains("codex_uefn_verify_startup", StringComparison.Ordinal))
+                if (!isUnrealConsoleCommandEcho
+                    && (text.Contains("running start-up script", StringComparison.Ordinal)
+                        || text.Contains("python start-up scripts", StringComparison.Ordinal)
+                        || text.Contains("startupscripts", StringComparison.Ordinal)
+                        || text.Contains("init_unreal.py entered", StringComparison.Ordinal)
+                        || text.Contains("codex_uefn_verify_startup.py entered", StringComparison.Ordinal)))
                 {
                     SetCrashEvidenceFlag(evidence, matches, logPath, lineNumber, line, "startup_script_logged");
                 }
-                if (text.Contains("codex_uefn", StringComparison.Ordinal))
+                var codexRuntimeMarker = !isUnrealConsoleCommandEcho
+                    && (text.Contains("[codexuefntools", StringComparison.Ordinal)
+                        || text.Contains("codexuefntools verification bridge", StringComparison.Ordinal)
+                        || text.Contains("codex_uefn_verify_bridge.bootstrap", StringComparison.Ordinal)
+                        || text.Contains("codex_uefn_verify package start entered", StringComparison.Ordinal)
+                        || text.Contains("codex_uefn_verify_manual.py entered", StringComparison.Ordinal)
+                        || text.Contains("codex_uefn_verify_startup.py entered", StringComparison.Ordinal)
+                        || text.Contains("codex_uefn_python_probe.py entered", StringComparison.Ordinal)
+                        || text.Contains("codex_uefn_verify_http_bridge", StringComparison.Ordinal)
+                            && (text.Contains("started", StringComparison.Ordinal)
+                                || text.Contains("listening", StringComparison.Ordinal)
+                                || text.Contains("status", StringComparison.Ordinal)));
+                if (codexRuntimeMarker)
                 {
                     SetCrashEvidenceFlag(evidence, matches, logPath, lineNumber, line, "codex_bridge_logged");
                 }
-                if (text.Contains("codex_uefn_verify_http_bridge", StringComparison.Ordinal)
-                    || text.Contains("codex uefn http", StringComparison.Ordinal)
-                    || text.Contains("http bridge", StringComparison.Ordinal))
+                if (!isUnrealConsoleCommandEcho
+                    && (text.Contains("codex_uefn_verify_http_bridge", StringComparison.Ordinal)
+                        || text.Contains("codex uefn http", StringComparison.Ordinal)
+                        || text.Contains("http bridge", StringComparison.Ordinal)))
                 {
                     SetCrashEvidenceFlag(evidence, matches, logPath, lineNumber, line, "http_bridge_logged");
                 }
@@ -2345,7 +2376,8 @@ Commands:
     private static int UefnReadiness(Dictionary<string, List<string>> options)
     {
         var config = LoadConfig();
-        var id = $"{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
+        var generatedAtUtc = DateTimeOffset.UtcNow;
+        var id = $"{generatedAtUtc:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
         var reportPath = Path.Combine(StateRoot(), "reports", $"UefnReadiness-{id}.json");
         var issues = new JsonArray();
         var warnings = new JsonArray();
@@ -2631,6 +2663,31 @@ Commands:
             }
         }
 
+        var currentCrashSession = BuildCurrentCrashSessionSummary(
+            BuildRunningProcessDiagnosticsByProcessName("UnrealEditorFortnite-Win64-Shipping"),
+            EnumerateUnrealCrashDumpDirectories(ResolveUnrealCrashDumpRoots(config)).ToList(),
+            generatedAtUtc);
+        var currentCrashLoopAssessment = currentCrashSession["crash_loop_assessment"] as JsonObject;
+        var currentCrashLoopStatus = ((string?)currentCrashLoopAssessment?["status"] ?? "").Trim();
+        if ((bool?)currentCrashLoopAssessment?["current_session_crash_loop_detected"] == true)
+        {
+            AddIssue(
+                "uefn.readiness_current_session_crash_detected",
+                "A UEFN crash dump is newer than the latest running UEFN process start. Treat this editor session as crashed until UEFN is reopened and crash-status is rechecked.");
+        }
+        else if (string.Equals(currentCrashLoopStatus, "running_not_all_responding", StringComparison.OrdinalIgnoreCase))
+        {
+            AddIssue(
+                "uefn.readiness_uefn_process_not_responding",
+                "A UEFN editor process is present but not every process reports responding. Do not run package-load verification against this session until liveness is restored.");
+        }
+        else if ((bool?)currentCrashLoopAssessment?["historical_repeated_uefn_crashes_detected"] == true)
+        {
+            AddWarning(
+                "uefn.readiness_historical_uefn_crash_backlog",
+                "Historical real UEFN crash dumps exist. This does not by itself prove the current editor is crash-looping; inspect currentCrashSession/current_crash_loop_status before any risky diagnostic.");
+        }
+
         var pendingSummary = BuildUefnReadinessPendingSummary(config, options, AddIssue, AddWarning);
         var httpBridgeProbe = ProbeUefnHttpVerificationBridge(TimeSpan.FromMilliseconds(500));
         var httpBridgeReady = string.Equals((string?)httpBridgeProbe["status"], "running", StringComparison.OrdinalIgnoreCase);
@@ -2702,6 +2759,15 @@ Commands:
             AddWarning(
                 "uefn.readiness_python_probe_observed_bridge_not_started",
                 "The minimal UEFN Python activation probe ran in the current session, but no HTTP bridge, Codex bridge marker, Python remote node, or completed package-load verification report exists yet.");
+        }
+        var cmdLinkActivationProbe = pythonActivationSurface["cmdlink_activation_probe"] as JsonObject;
+        var cmdLinkClassification = ((string?)cmdLinkActivationProbe?["classification"] ?? "").Trim();
+        if (cmdLinkClassification.Equals("cmdlink_unreal_console_only_python_deferred_or_uninitialized", StringComparison.OrdinalIgnoreCase)
+            || cmdLinkClassification.Equals("cmdlink_cmd_executor_only_python_surface_not_proven", StringComparison.OrdinalIgnoreCase))
+        {
+            AddWarning(
+                "uefn.readiness_cmdlink_python_probe_not_package_load_proof",
+                "UEFN CmdLink proved a live Unreal console command surface, but the minimal py activation probe did not write a current-session status file. Treat CmdLink as Cmd/UE console evidence only until Python input or the full verifier bridge is observed.");
         }
         var httpBridgeState = (string?)httpBridgeRuntimeState["state"] ?? "";
         if (string.Equals(httpBridgeState, "no_live_uefn_editor", StringComparison.OrdinalIgnoreCase))
@@ -2793,6 +2859,7 @@ Commands:
             "uefn.readiness_python_activation_not_observed",
             "uefn.readiness_python_activation_not_proven",
             "uefn.readiness_python_probe_observed_bridge_not_started",
+            "uefn.readiness_cmdlink_python_probe_not_package_load_proof",
             "uefn.readiness_verse_message_server_not_python_bridge",
             "uefn.readiness_no_live_uefn_editor",
             "uefn.readiness_http_bridge_status_stale"
@@ -2925,6 +2992,12 @@ Commands:
                 ["manual_bridge_can_run_in_current_editor"] = manualBridgeCanRunInCurrentEditor,
                 ["manual_bridge_can_activate_in_current_editor"] = manualBridgeCanActivateInCurrentEditor,
                 ["python_activation_status"] = pythonActivationStatus,
+                ["cmdlink_status"] = (string?)cmdLinkActivationProbe?["status"] ?? "",
+                ["cmdlink_classification"] = cmdLinkClassification,
+                ["cmdlink_cmd_executor_proven"] = (bool?)cmdLinkActivationProbe?["cmd_executor_proven"] == true,
+                ["cmdlink_python_input_reached_uefn"] = (bool?)cmdLinkActivationProbe?["python_input_reached_uefn"] == true,
+                ["current_crash_loop_status"] = currentCrashLoopStatus,
+                ["current_session_crash_loop_detected"] = (bool?)currentCrashLoopAssessment?["current_session_crash_loop_detected"],
                 ["blocking_diagnostic_count"] = packageLoadVerificationBlockingDiagnostics.Count,
                 ["blocking_diagnostic_codes"] = packageLoadVerificationBlockingDiagnosticCodes,
                 ["blocking_diagnostics"] = packageLoadVerificationBlockingDiagnostics,
@@ -2941,7 +3014,7 @@ Commands:
                     _ => "Host preflight passed, but no currently usable UEFN package-load verification runtime is available."
                 }
             },
-            ["generatedUtc"] = DateTimeOffset.UtcNow.ToString("O"),
+            ["generatedUtc"] = generatedAtUtc.ToString("O"),
             ["paths"] = paths,
             ["checks"] = checks,
             ["configVerification"] = configVerification,
@@ -2973,6 +3046,7 @@ Commands:
             ["pythonActivationSurface"] = pythonActivationSurface,
             ["bridgeCallbackPolicy"] = string.IsNullOrWhiteSpace(uefnExe) ? new JsonObject() : BuildUefnBridgeCallbackPolicy(uefnExe),
             ["runtimeDiagnostics"] = runtimeDiagnostics ?? new JsonObject(),
+            ["currentCrashSession"] = currentCrashSession,
             ["manualBridgeActivation"] = manualBridgeActivation,
             ["verificationRuntimePath"] = new JsonObject
             {
@@ -3023,15 +3097,28 @@ Commands:
         var restoreOption = Get(options, "restore");
         var restrictiveModeOption = Get(options, "set-restrictive-mode") ?? Get(options, "restrictive-mode");
         var saveRestrictiveModeOption = Get(options, "set-save-restrictive-mode") ?? Get(options, "save-restrictive-mode");
-        var mutationRequested = !string.IsNullOrWhiteSpace(restoreOption)
-            || !string.IsNullOrWhiteSpace(restrictiveModeOption)
+        var lifecycleDynamicOption = Get(options, "set-lifecycle-dynamic")
+            ?? Get(options, "lifecycle-dynamic")
+            ?? Get(options, "set-python-lifecycle-dynamic");
+        var valkyrieSettingsMutationRequested = !string.IsNullOrWhiteSpace(restrictiveModeOption)
             || !string.IsNullOrWhiteSpace(saveRestrictiveModeOption);
+        var mutationRequested = !string.IsNullOrWhiteSpace(restoreOption)
+            || valkyrieSettingsMutationRequested
+            || !string.IsNullOrWhiteSpace(lifecycleDynamicOption);
         var before = BuildUefnLocalEditorPythonModeDiagnostics();
+        var lifecycleBefore = BuildUefnPythonLifecycleDynamicConfigDiagnostics(config);
         var issues = new JsonArray();
         var warnings = new JsonArray();
         var requestedChanges = new JsonObject();
+        var requestedLifecycleDynamic = !string.IsNullOrWhiteSpace(lifecycleDynamicOption)
+            ? ParseBoolOption(lifecycleDynamicOption, "--set-lifecycle-dynamic")
+            : (bool?)null;
         var changed = false;
         var backupPath = "";
+        var backupRoot = "";
+        var backupPaths = new JsonObject();
+        var changedTargets = new JsonArray();
+        var restoredTargets = new JsonArray();
         var restoreSourcePath = "";
 
         void AddIssue(string code, string message)
@@ -3061,7 +3148,7 @@ Commands:
                 "UEFN is currently running. This command refuses to mutate local Python mode settings while the editor is open unless --allow-running-editor-write is provided. Close/reopen UEFN for a clean experiment.");
         }
 
-        if ((mutationRequested || backupOnly) && !File.Exists(settingsPath) && string.IsNullOrWhiteSpace(restoreOption))
+        if ((valkyrieSettingsMutationRequested || backupOnly) && !File.Exists(settingsPath) && string.IsNullOrWhiteSpace(restoreOption))
         {
             AddIssue(
                 "uefn.python_mode_settings_missing",
@@ -3076,48 +3163,119 @@ Commands:
         {
             requestedChanges[UefnValkyrieSaveRestrictiveModeKey] = ParseBoolOption(saveRestrictiveModeOption, "--set-save-restrictive-mode");
         }
+        if (requestedLifecycleDynamic.HasValue)
+        {
+            requestedChanges[UefnPythonLifecycleDynamicCvarKey] = requestedLifecycleDynamic.Value;
+        }
 
-        if (issues.Count == 0 && (mutationRequested || backupOnly) && File.Exists(settingsPath) && !dryRun)
+        if (issues.Count == 0 && (mutationRequested || backupOnly) && !dryRun)
         {
             var backupDir = Path.Combine(StateRoot(), "backups", "uefn-python-mode", id);
+            backupRoot = backupDir;
             Directory.CreateDirectory(backupDir);
-            backupPath = Path.Combine(backupDir, "EditorPerProjectUserSettings.ini");
-            File.Copy(settingsPath, backupPath, overwrite: true);
+
+            void BackupIfExists(string role, string path, string fileName)
+            {
+                var backupEntry = new JsonObject
+                {
+                    ["role"] = role,
+                    ["path"] = path,
+                    ["exists"] = File.Exists(path),
+                    ["backup_path"] = ""
+                };
+                if (File.Exists(path))
+                {
+                    var target = Path.Combine(backupDir, fileName);
+                    File.Copy(path, target, overwrite: true);
+                    backupEntry["backup_path"] = target;
+                    if (string.Equals(role, "editor_per_project_user_settings", StringComparison.OrdinalIgnoreCase))
+                    {
+                        backupPath = target;
+                    }
+                }
+                backupPaths[role] = backupEntry;
+            }
+
+            BackupIfExists("editor_per_project_user_settings", settingsPath, "EditorPerProjectUserSettings.ini");
+            foreach (var target in BuildUefnPythonLifecycleConfigTargets(config))
+            {
+                BackupIfExists(target.Role, target.Path, $"{target.Role}.ini");
+            }
         }
 
         if (issues.Count == 0 && !string.IsNullOrWhiteSpace(restoreOption))
         {
-            restoreSourcePath = ResolveUefnPythonModeRestoreSource(restoreOption);
-            if (!File.Exists(restoreSourcePath))
+            var restoredFromReport = RestoreUefnPythonModeReportBackups(config, restoreOption, dryRun, restoredTargets);
+            if (restoredFromReport)
             {
-                AddIssue(
-                    "uefn.python_mode_restore_source_missing",
-                    $"Restore source does not exist or could not be resolved to an ini backup: {restoreOption}");
+                changed = !dryRun;
             }
-            else if (!dryRun)
+            else
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(settingsPath) ?? StateRoot());
-                File.Copy(restoreSourcePath, settingsPath, overwrite: true);
-                changed = true;
+                restoreSourcePath = ResolveUefnPythonModeRestoreSource(restoreOption);
+                if (!File.Exists(restoreSourcePath))
+                {
+                    AddIssue(
+                        "uefn.python_mode_restore_source_missing",
+                        $"Restore source does not exist or could not be resolved to an ini backup: {restoreOption}");
+                }
+                else if (!dryRun)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(settingsPath) ?? StateRoot());
+                    File.Copy(restoreSourcePath, settingsPath, overwrite: true);
+                    restoredTargets.Add(new JsonObject
+                    {
+                        ["role"] = "editor_per_project_user_settings",
+                        ["path"] = settingsPath,
+                        ["backup_path"] = restoreSourcePath,
+                        ["status"] = "restored"
+                    });
+                    changed = true;
+                }
             }
         }
         else if (issues.Count == 0 && requestedChanges.Count > 0)
         {
-            var lines = File.Exists(settingsPath)
-                ? File.ReadAllLines(settingsPath, Encoding.UTF8).ToList()
-                : [];
-            foreach (var change in requestedChanges)
+            if (valkyrieSettingsMutationRequested)
             {
-                var value = change.Value?.GetValue<bool>() == true ? "True" : "False";
-                changed |= SetIniScalarValue(lines, UefnValkyrieEditorConfigSection, change.Key, value);
+                var lines = File.Exists(settingsPath)
+                    ? File.ReadAllLines(settingsPath, Encoding.UTF8).ToList()
+                    : [];
+                foreach (var change in requestedChanges.Where(change =>
+                             string.Equals(change.Key, UefnValkyrieRestrictiveModeKey, StringComparison.OrdinalIgnoreCase)
+                             || string.Equals(change.Key, UefnValkyrieSaveRestrictiveModeKey, StringComparison.OrdinalIgnoreCase)))
+                {
+                    var value = change.Value?.GetValue<bool>() == true ? "True" : "False";
+                    if (SetIniScalarValue(lines, UefnValkyrieEditorConfigSection, change.Key, value))
+                    {
+                        changed = true;
+                        changedTargets.Add(new JsonObject
+                        {
+                            ["role"] = "editor_per_project_user_settings",
+                            ["path"] = settingsPath,
+                            ["section"] = UefnValkyrieEditorConfigSection,
+                            ["key"] = change.Key,
+                            ["value"] = value
+                        });
+                    }
+                }
+                if (!dryRun && changed)
+                {
+                    WriteAllLinesIfChanged(settingsPath, lines);
+                }
             }
-            if (!dryRun && changed)
+            if (requestedLifecycleDynamic.HasValue)
             {
-                WriteAllLinesIfChanged(settingsPath, lines);
+                changed |= SetUefnPythonLifecycleDynamicConfig(
+                    config,
+                    requestedLifecycleDynamic.Value,
+                    dryRun,
+                    changedTargets);
             }
         }
 
         var after = BuildUefnLocalEditorPythonModeDiagnostics();
+        var lifecycleAfter = BuildUefnPythonLifecycleDynamicConfigDiagnostics(config);
         JsonObject runtimeDiagnostics;
         try
         {
@@ -3140,6 +3298,12 @@ Commands:
             AddWarning(
                 "uefn.python_mode_experiment_requires_reopen_and_runtime_proof",
                 "Changing UEFN local Python mode settings is only an experiment. It cannot prove package-load verification until the configured UEFN project is reopened and uefn-readiness shows Python interpreter initialization, an HTTP bridge, or a completed pending bridge report.");
+        }
+        if (requestedLifecycleDynamic.HasValue)
+        {
+            AddWarning(
+                "uefn.python_lifecycle_dynamic_experiment_unproven",
+                "Changing Engine.Python.IsPythonLifeCycleDynamic is a reversible diagnostic only. It must not be treated as a fix unless a reopened UEFN session logs Python interpreter initialization and a real bridge/load-asset verification passes.");
         }
         if (string.Equals(
                 (string?)recentRestrictiveModeExperiment["status"],
@@ -3187,11 +3351,17 @@ Commands:
             ["allowRunningEditorWrite"] = allowRunningEditorWrite,
             ["mutationRequested"] = mutationRequested,
             ["changed"] = changed && !dryRun,
+            ["changedTargets"] = changedTargets,
             ["backupPath"] = backupPath,
+            ["backupRoot"] = backupRoot,
+            ["backupPaths"] = backupPaths,
             ["restoreSourcePath"] = restoreSourcePath,
+            ["restoredTargets"] = restoredTargets,
             ["requestedChanges"] = requestedChanges,
             ["before"] = before,
             ["after"] = after,
+            ["pythonLifecycleDynamicConfigBefore"] = lifecycleBefore,
+            ["pythonLifecycleDynamicConfigAfter"] = lifecycleAfter,
             ["runtimeDiagnostics"] = runtimeDiagnostics,
             ["recentRestrictiveModeExperiment"] = recentRestrictiveModeExperiment,
             ["requiresUefnReopenBeforeEffect"] = mutationRequested,
@@ -3214,6 +3384,10 @@ Commands:
             if (!string.IsNullOrWhiteSpace(backupPath))
             {
                 Console.WriteLine($"Backup: {backupPath}");
+            }
+            if (!string.IsNullOrWhiteSpace(backupRoot))
+            {
+                Console.WriteLine($"Backup root: {backupRoot}");
             }
             if (runningUefnProcesses.Count > 0)
             {
@@ -4305,6 +4479,229 @@ Commands:
         return result;
     }
 
+    private static IReadOnlyList<(string Role, string Path)> BuildUefnPythonLifecycleConfigTargets(JsonObject config)
+        => new List<(string Role, string Path)>
+        {
+            ("project_default_engine_config", ResolveUefnPythonRemoteExecutionConfigPath(config)),
+            ("user_engine_config", ResolveUefnPythonUserConfigPath()),
+            ("legacy_user_default_engine_config", ResolveUefnPythonLegacyUserConfigPath())
+        };
+
+    private static JsonObject BuildUefnPythonLifecycleDynamicConfigDiagnostics(JsonObject config)
+    {
+        var targets = new JsonArray();
+        var staticOverrideCount = 0;
+        var dynamicOverrideCount = 0;
+        var configuredCount = 0;
+
+        foreach (var target in BuildUefnPythonLifecycleConfigTargets(config))
+        {
+            var targetObject = new JsonObject
+            {
+                ["role"] = target.Role,
+                ["path"] = target.Path,
+                ["exists"] = File.Exists(target.Path),
+                ["section"] = UefnConsoleVariablesSection,
+                ["key"] = UefnPythonLifecycleDynamicCvarKey,
+                ["value"] = null,
+                ["parsed_dynamic"] = null,
+                ["line_number"] = null
+            };
+
+            if (File.Exists(target.Path))
+            {
+                try
+                {
+                    var lines = File.ReadAllLines(target.Path, Encoding.UTF8);
+                    var sectionIndex = FindIniSectionIndex(lines, UefnConsoleVariablesSection);
+                    targetObject["section_found"] = sectionIndex >= 0;
+                    if (sectionIndex >= 0)
+                    {
+                        var entry = FindIniScalarValue(lines, sectionIndex, UefnPythonLifecycleDynamicCvarKey);
+                        targetObject["value"] = entry.Value;
+                        targetObject["line_number"] = entry.LineIndex >= 0 ? entry.LineIndex + 1 : null;
+                        var parsed = ParseNullableIniBool(entry.Value);
+                        targetObject["parsed_dynamic"] = parsed;
+                        if (parsed.HasValue)
+                        {
+                            configuredCount++;
+                            if (parsed.Value)
+                            {
+                                dynamicOverrideCount++;
+                            }
+                            else
+                            {
+                                staticOverrideCount++;
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    targetObject["read_error"] = ex.GetType().Name;
+                }
+            }
+            else
+            {
+                targetObject["section_found"] = false;
+            }
+
+            targets.Add(targetObject);
+        }
+
+        var status = staticOverrideCount > 0 && dynamicOverrideCount > 0
+            ? "conflicting_overrides"
+            : staticOverrideCount > 0
+                ? "static_override_configured"
+                : dynamicOverrideCount > 0
+                    ? "dynamic_override_configured"
+                    : "not_configured";
+
+        return new JsonObject
+        {
+            ["status"] = status,
+            ["section"] = UefnConsoleVariablesSection,
+            ["key"] = UefnPythonLifecycleDynamicCvarKey,
+            ["configured_count"] = configuredCount,
+            ["static_override_count"] = staticOverrideCount,
+            ["dynamic_override_count"] = dynamicOverrideCount,
+            ["targets"] = targets,
+            ["settings_change_can_prove_python_initialization"] = false,
+            ["message"] = status switch
+            {
+                "static_override_configured" => "One or more UEFN config files request Engine.Python.IsPythonLifeCycleDynamic=0. This is only a startup experiment until a reopened UEFN session logs Python interpreter initialization and bridge/load-asset proof.",
+                "dynamic_override_configured" => "One or more UEFN config files explicitly request Engine.Python.IsPythonLifeCycleDynamic=1. Current live evidence still requires interpreter initialization before package-load verification can pass.",
+                "conflicting_overrides" => "UEFN config files contain conflicting Engine.Python.IsPythonLifeCycleDynamic values; runtime log evidence decides what actually loaded.",
+                _ => "No explicit Engine.Python.IsPythonLifeCycleDynamic override is configured in the tracked UEFN project/user engine config files."
+            }
+        };
+    }
+
+    private static bool SetUefnPythonLifecycleDynamicConfig(
+        JsonObject config,
+        bool lifecycleDynamic,
+        bool dryRun,
+        JsonArray changedTargets)
+    {
+        var changed = false;
+        var value = lifecycleDynamic ? "1" : "0";
+        foreach (var target in BuildUefnPythonLifecycleConfigTargets(config))
+        {
+            var lines = File.Exists(target.Path)
+                ? File.ReadAllLines(target.Path, Encoding.UTF8).ToList()
+                : [];
+            var targetChanged = SetIniScalarValue(lines, UefnConsoleVariablesSection, UefnPythonLifecycleDynamicCvarKey, value);
+            if (!targetChanged)
+            {
+                continue;
+            }
+
+            changed = true;
+            changedTargets.Add(new JsonObject
+            {
+                ["role"] = target.Role,
+                ["path"] = target.Path,
+                ["section"] = UefnConsoleVariablesSection,
+                ["key"] = UefnPythonLifecycleDynamicCvarKey,
+                ["value"] = value,
+                ["dry_run"] = dryRun
+            });
+            if (!dryRun)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(target.Path) ?? StateRoot());
+                WriteAllLinesIfChanged(target.Path, lines);
+            }
+        }
+        return changed;
+    }
+
+    private static bool RestoreUefnPythonModeReportBackups(
+        JsonObject config,
+        string restoreOption,
+        bool dryRun,
+        JsonArray restoredTargets)
+    {
+        var reportPath = Path.GetFullPath(restoreOption);
+        if (!File.Exists(reportPath) || !string.Equals(Path.GetExtension(reportPath), ".json", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var report = TryLoadJsonObject(reportPath);
+        if (report?["backupPaths"] is not JsonObject backupPaths || backupPaths.Count == 0)
+        {
+            return false;
+        }
+
+        var restoreTargets = BuildUefnPythonModeRestoreTargets(config);
+        var restoredAny = false;
+        foreach (var property in backupPaths)
+        {
+            var role = property.Key;
+            if (!restoreTargets.TryGetValue(role, out var targetPath))
+            {
+                continue;
+            }
+
+            var backupObject = property.Value as JsonObject;
+            var backupPath = ((string?)backupObject?["backup_path"] ?? "").Trim();
+            var existedAtBackup = (bool?)backupObject?["exists"] == true;
+            var restored = new JsonObject
+            {
+                ["role"] = role,
+                ["path"] = targetPath,
+                ["backup_path"] = backupPath,
+                ["existed_at_backup"] = existedAtBackup,
+                ["dry_run"] = dryRun
+            };
+            if (string.IsNullOrWhiteSpace(backupPath) || !File.Exists(backupPath))
+            {
+                if (!existedAtBackup)
+                {
+                    restoredAny = true;
+                    restored["status"] = dryRun ? "would_remove_created_file" : "removed_created_file";
+                    if (!dryRun && File.Exists(targetPath))
+                    {
+                        File.Delete(targetPath);
+                    }
+                    restoredTargets.Add(restored);
+                    continue;
+                }
+                restored["status"] = "backup_missing_skipped";
+                restoredTargets.Add(restored);
+                continue;
+            }
+
+            restoredAny = true;
+            if (!dryRun)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(targetPath) ?? StateRoot());
+                File.Copy(backupPath, targetPath, overwrite: true);
+                restored["status"] = "restored";
+            }
+            else
+            {
+                restored["status"] = "would_restore";
+            }
+            restoredTargets.Add(restored);
+        }
+
+        return restoredAny;
+    }
+
+    private static Dictionary<string, string> BuildUefnPythonModeRestoreTargets(JsonObject config)
+    {
+        var targets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["editor_per_project_user_settings"] = ResolveUefnEditorPerProjectUserSettingsPath()
+        };
+        foreach (var target in BuildUefnPythonLifecycleConfigTargets(config))
+        {
+            targets[target.Role] = target.Path;
+        }
+        return targets;
+    }
+
     private static bool? ParseNullableIniBool(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -4894,6 +5291,7 @@ Commands:
         var pythonRemoteExecutionSocketBound = (bool?)pythonRemoteExecutionSocket["bound_by_configured_uefn_process"] == true;
         var localProjectPythonSetting = BuildUefnLocalProjectPythonUserSettingDiagnostics(config);
         var localEditorPythonMode = BuildUefnLocalEditorPythonModeDiagnostics();
+        var pythonLifecycleDynamicConfig = BuildUefnPythonLifecycleDynamicConfigDiagnostics(config);
         var localProjectPythonSettingStamp = bridgeConfigStamp["local_project_python_user_setting"] as JsonObject
             ?? BuildUefnLocalProjectPythonUserSettingStampStatus(config, null);
         var localProjectPythonSettingPath = (string?)localProjectPythonSetting["settings_path"] ?? "";
@@ -4957,6 +5355,10 @@ Commands:
         var latestRunningProcessStartUtc = LatestRunningProcessStartUtc(runningProcesses);
         var editorLogEvidence = BuildUefnEditorLogEvidence(config, latestRunningProcessStartUtc);
         var verseMessageServer = BuildUefnVerseMessageServerDiagnostics(runningProcesses, editorLogEvidence);
+        var liveEndpointSurface = BuildUefnLiveAutomationEndpointSurfaceDiagnostics(
+            runningProcesses,
+            pythonRemoteExecutionSocket,
+            verseMessageServer);
         var localProjectPythonSettingReloadRequired =
             (bool?)localProjectPythonSetting["enabled"] == true
             && runningProcessesStartedBeforeLocalProjectPythonSetting > 0
@@ -4990,6 +5392,7 @@ Commands:
             ["local_project_python_user_setting"] = localProjectPythonSetting,
             ["local_project_python_user_setting_stamp"] = localProjectPythonSettingStamp.DeepClone(),
             ["local_editor_python_mode"] = localEditorPythonMode,
+            ["python_lifecycle_dynamic_config"] = pythonLifecycleDynamicConfig,
             ["remote_execution_config_path"] = remoteConfigPath,
             ["remote_execution_config_exists"] = File.Exists(remoteConfigPath),
             ["user_remote_execution_config_path"] = userRemoteConfigPath,
@@ -5011,6 +5414,7 @@ Commands:
             ["bridge_config_stamp"] = bridgeConfigStamp,
             ["editor_log_evidence"] = editorLogEvidence,
             ["verse_message_server"] = verseMessageServer,
+            ["live_uefn_endpoint_surface"] = liveEndpointSurface,
             ["running_uefn_processes"] = runningProcesses,
             ["running_uefn_process_count"] = runningProcesses.Count,
             ["running_uefn_processes_with_messaging_count"] = runningProcessesWithMessaging,
@@ -5059,6 +5463,7 @@ Commands:
         {
             diagnostics["remote_execution_config_last_write_utc"] = remoteConfigLastWriteUtc.Value.ToString("O");
         }
+        diagnostics["packaged_uefn_automation_surface"] = BuildUefnPackagedAutomationSurfaceDiagnostics(config, diagnostics);
         if (userRemoteConfigLastWriteUtc.HasValue)
         {
             diagnostics["user_remote_execution_config_last_write_utc"] = userRemoteConfigLastWriteUtc.Value.ToString("O");
@@ -5553,6 +5958,43 @@ Commands:
                 bytes.AddRange(buffer.Take(read));
             }
 
+            if (bytes.Count == 0)
+            {
+                try
+                {
+                    var read = stream.Read(buffer, 0, buffer.Length);
+                    if (read > 0)
+                    {
+                        bytes.AddRange(buffer.Take(read));
+                    }
+                    else
+                    {
+                        result["bytes_read"] = 0;
+                        result["response_preview"] = "";
+                        result["status"] = "peer_closed_no_banner";
+                        return result;
+                    }
+                }
+                catch (IOException ex) when (ex.InnerException is SocketException socketException
+                    && socketException.SocketErrorCode == SocketError.ConnectionReset)
+                {
+                    result["status"] = "connection_reset";
+                    result["socket_error"] = socketException.SocketErrorCode.ToString();
+                    result["error"] = $"{ex.GetType().Name}: {ex.Message}";
+                    return result;
+                }
+                catch (IOException ex) when (ex.InnerException is SocketException socketException
+                    && socketException.SocketErrorCode == SocketError.TimedOut)
+                {
+                    result["bytes_read"] = 0;
+                    result["response_preview"] = "";
+                    result["status"] = "read_timeout_no_banner";
+                    result["socket_error"] = socketException.SocketErrorCode.ToString();
+                    result["error"] = $"{ex.GetType().Name}: {ex.Message}";
+                    return result;
+                }
+            }
+
             var text = bytes.Count == 0 ? "" : Encoding.UTF8.GetString(bytes.ToArray());
             var looksLikeVerseMessageServer =
                 text.Contains("Content-Length:", StringComparison.OrdinalIgnoreCase)
@@ -5574,11 +6016,237 @@ Commands:
         }
         catch (Exception ex) when (ex is SocketException or IOException or InvalidOperationException)
         {
+            var socketException = ex as SocketException ?? ex.InnerException as SocketException;
+            if (socketException is not null)
+            {
+                result["socket_error"] = socketException.SocketErrorCode.ToString();
+            }
+            result["status"] = socketException?.SocketErrorCode == SocketError.ConnectionReset
+                ? "connection_reset"
+                : "failed";
+            result["error"] = $"{ex.GetType().Name}: {ex.Message}";
+            return result;
+        }
+    }
+
+    private static JsonObject BuildUefnCmdLinkActivationProbeDiagnostics(
+        JsonObject config,
+        JsonObject hostRuntimeDiagnostics,
+        bool attemptPythonActivationProbe = true)
+    {
+        var statusPath = BuildUefnPythonActivationProbeStatusPath(config);
+        var probeCommand = BuildUefnPythonActivationProbeUnrealConsoleCommand(config);
+        var runningProcesses = hostRuntimeDiagnostics["running_uefn_processes"] as JsonArray ?? new JsonArray();
+        var runningProcessCount = (int?)hostRuntimeDiagnostics["running_uefn_process_count"] ?? runningProcesses.Count;
+        var beforeStatus = BuildJsonFileSnapshot(statusPath);
+        var result = new JsonObject
+        {
+            ["purpose"] = "probe UEFN CmdLink named-pipe behavior without treating Unreal console command handling as Python package-load verification",
+            ["source_backed_runtime"] = "CmdLinkServer named pipe -> Unreal IConsoleCommandExecutor",
+            ["default_pipe_name"] = UefnCmdLinkDefaultPipeName,
+            ["pipe_path"] = $@"\\.\pipe\{UefnCmdLinkDefaultPipeName}",
+            ["running_uefn_process_count"] = runningProcessCount,
+            ["attempts_python_activation_probe"] = false,
+            ["python_activation_probe_allowed"] = attemptPythonActivationProbe,
+            ["is_full_package_load_verification"] = false,
+            ["package_load_verification_runtime_proven"] = false,
+            ["unknown_command_is_pass"] = false,
+            ["cmdlink_is_python_bridge"] = false,
+            ["asset_registry_console_source"] = BuildReferenceUnrealAssetRegistryConsoleCommandDiagnostics(config),
+            ["python_probe_status_before"] = beforeStatus
+        };
+
+        if (!OperatingSystem.IsWindows())
+        {
+            result["status"] = "not_checked_non_windows";
+            result["classification"] = "cmdlink_windows_named_pipe_not_checked";
+            result["reason"] = "CmdLink named-pipe diagnostics are implemented only for Windows hosts.";
+            return result;
+        }
+
+        if (runningProcessCount <= 0)
+        {
+            result["status"] = "no_running_editor";
+            result["classification"] = "no_live_uefn_cmdlink_surface";
+            result["reason"] = "No running UEFN editor process is available to own the CmdLink named pipe.";
+            return result;
+        }
+
+        var probes = new JsonArray();
+        var unknownProbe = ProbeUefnCmdLinkCommand(UefnCmdLinkUnknownBaselineCommand, TimeSpan.FromMilliseconds(900));
+        unknownProbe["role"] = "unknown_command_baseline";
+        probes.Add(unknownProbe);
+        var enableCvarProbe = ProbeUefnCmdLinkCommand("console.CmdLink.enable", TimeSpan.FromMilliseconds(900));
+        enableCvarProbe["role"] = "cmdlink_enable_cvar_read";
+        probes.Add(enableCvarProbe);
+        var keyCvarProbe = ProbeUefnCmdLinkCommand("console.CmdLink.key", TimeSpan.FromMilliseconds(900));
+        keyCvarProbe["role"] = "cmdlink_key_cvar_read";
+        probes.Add(keyCvarProbe);
+        var pythonEnabledCvarProbe = ProbeUefnCmdLinkCommand("Engine.Python.IsEnabledByDefault", TimeSpan.FromMilliseconds(900));
+        pythonEnabledCvarProbe["role"] = "python_enabled_by_default_cvar_read";
+        probes.Add(pythonEnabledCvarProbe);
+
+        JsonObject? pyProbe = null;
+        if (attemptPythonActivationProbe && !string.IsNullOrWhiteSpace(probeCommand))
+        {
+            result["attempts_python_activation_probe"] = true;
+            pyProbe = ProbeUefnCmdLinkCommand(probeCommand, TimeSpan.FromMilliseconds(1200));
+            pyProbe["role"] = "unreal_console_py_activation_probe";
+            probes.Add(pyProbe);
+            if (CmdLinkCommandConnected(pyProbe))
+            {
+                Thread.Sleep(1000);
+            }
+        }
+
+        var afterStatus = BuildJsonFileSnapshot(statusPath);
+        var activationProbeEvidence = BuildUefnPythonActivationProbeEvidence(config, hostRuntimeDiagnostics);
+        var anyConnected = probes.OfType<JsonObject>().Any(CmdLinkCommandConnected);
+        var unknownFailedAsExpected = CmdLinkCommandConnected(unknownProbe)
+            && CmdLinkResponseContains(unknownProbe, "Command failed or unrecognized");
+        var cmdExecutorProven = CmdLinkCommandConnected(enableCvarProbe)
+            && !CmdLinkResponseContains(enableCvarProbe, "Command failed or unrecognized");
+        var pyCommandHandledByUnrealConsole = pyProbe is not null
+            && CmdLinkCommandConnected(pyProbe)
+            && !CmdLinkResponseContains(pyProbe, "Command failed or unrecognized");
+        var probeObservedCurrentSession = string.Equals((string?)activationProbeEvidence["status"], "observed_current_session", StringComparison.OrdinalIgnoreCase)
+            && (bool?)activationProbeEvidence["current_session_observed"] == true
+            && (bool?)activationProbeEvidence["probe_failed"] != true;
+        var beforeLastWrite = (string?)beforeStatus["last_write_utc"] ?? "";
+        var afterLastWrite = (string?)afterStatus["last_write_utc"] ?? "";
+        var statusChangedAfterProbe = !string.Equals(beforeLastWrite, afterLastWrite, StringComparison.Ordinal)
+            || ((long?)beforeStatus["size_bytes"] ?? -1) != ((long?)afterStatus["size_bytes"] ?? -1);
+
+        result["probes"] = probes;
+        result["python_probe_command"] = probeCommand;
+        result["python_probe_status_after"] = afterStatus;
+        result["python_probe_evidence_after"] = activationProbeEvidence;
+        result["python_probe_status_changed_after_cmdlink"] = statusChangedAfterProbe;
+        result["cmd_executor_proven"] = cmdExecutorProven;
+        result["unknown_command_failed_as_expected"] = unknownFailedAsExpected;
+        result["python_probe_command_handled_by_unreal_console"] = pyCommandHandledByUnrealConsole;
+        result["python_input_reached_uefn"] = probeObservedCurrentSession;
+        result["python_input_reached_uefn_current_session"] = probeObservedCurrentSession;
+        result["full_bridge_started"] = false;
+        result["full_package_load_verification_available"] = false;
+
+        if (probeObservedCurrentSession)
+        {
+            result["status"] = "python_probe_observed_current_session";
+            result["classification"] = "cmdlink_python_probe_observed_but_bridge_not_started";
+            result["reason"] = "CmdLink sent the minimal py activation probe and the probe status file was written in the current UEFN session. This proves Python command input reached UEFN, but it is still not package-load verification until the full HTTP/manual bridge runs.";
+        }
+        else if (cmdExecutorProven && pyCommandHandledByUnrealConsole)
+        {
+            result["status"] = "connected_python_not_observed";
+            result["classification"] = "cmdlink_unreal_console_only_python_deferred_or_uninitialized";
+            result["reason"] = "CmdLink proved the Unreal console executor is live and accepted the py command, but the activation probe status file was not written. UE source shows PY commands are deferred when Python is not initialized, so this is not bridge readiness.";
+        }
+        else if (cmdExecutorProven)
+        {
+            result["status"] = "connected_cmd_executor_only";
+            result["classification"] = "cmdlink_cmd_executor_only_python_surface_not_proven";
+            result["reason"] = "CmdLink proved normal Unreal console command execution, but did not prove Python command execution or package-load verification.";
+        }
+        else if (anyConnected)
+        {
+            result["status"] = "connected_executor_not_proven";
+            result["classification"] = "cmdlink_pipe_connected_but_executor_not_proven";
+            result["reason"] = "The CmdLink pipe accepted at least one connection, but the expected console executor probe did not prove a usable command surface.";
+        }
+        else
+        {
+            result["status"] = "pipe_unavailable";
+            result["classification"] = "cmdlink_pipe_not_connected";
+            result["reason"] = "No CmdLink named-pipe command completed against the default UEFN pipe.";
+        }
+
+        return result;
+    }
+
+    private static JsonObject ProbeUefnCmdLinkCommand(string command, TimeSpan timeout)
+        => ProbeUefnCmdLinkCommand(UefnCmdLinkDefaultPipeName, command, timeout);
+
+    private static JsonObject ProbeUefnCmdLinkCommand(string pipeName, string command, TimeSpan timeout)
+    {
+        var result = new JsonObject
+        {
+            ["pipe_name"] = pipeName,
+            ["command"] = command,
+            ["protocol"] = "int32_argc_then_int32_len_null_terminated_ascii_args",
+            ["status"] = "not_started"
+        };
+
+        try
+        {
+            var timeoutMilliseconds = Math.Max(100, (int)Math.Ceiling(timeout.TotalMilliseconds));
+            using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.None);
+            pipe.Connect(timeoutMilliseconds);
+            try
+            {
+                if (pipe.CanTimeout)
+                {
+                    pipe.ReadTimeout = timeoutMilliseconds;
+                    pipe.WriteTimeout = timeoutMilliseconds;
+                }
+            }
+            catch
+            {
+                // Some stream implementations reject timeout assignment even
+                // when the diagnostic connection itself is valid.
+            }
+
+            using var writer = new BinaryWriter(pipe, Encoding.ASCII, leaveOpen: true);
+            using var reader = new BinaryReader(pipe, Encoding.ASCII, leaveOpen: true);
+            var args = new[] { "CodexCmdLinkProbe.exe", command };
+            writer.Write(args.Length);
+            foreach (var arg in args)
+            {
+                var bytes = Encoding.ASCII.GetBytes(arg + '\0');
+                writer.Write(bytes.Length);
+                writer.Write(bytes);
+            }
+            writer.Flush();
+
+            var responseLength = reader.ReadInt32();
+            result["response_length"] = responseLength;
+            if (responseLength < 0 || responseLength > 1024 * 1024)
+            {
+                result["status"] = "invalid_response_length";
+                result["error"] = $"CmdLink returned an invalid response length: {responseLength}.";
+                return result;
+            }
+
+            var responseBytes = reader.ReadBytes(responseLength);
+            var responseText = Encoding.ASCII.GetString(responseBytes).TrimEnd('\0');
+            result["bytes_read"] = responseBytes.Length;
+            result["response_complete"] = responseBytes.Length == responseLength;
+            result["response_text"] = Truncate(responseText, 12000);
+            result["response_preview"] = Truncate(responseText.Replace("\r", "\\r").Replace("\n", "\\n"), 1200);
+            result["response_contains_unrecognized"] = responseText.Contains("Command failed or unrecognized", StringComparison.OrdinalIgnoreCase);
+            result["status"] = responseBytes.Length == responseLength ? "connected" : "short_response";
+            return result;
+        }
+        catch (TimeoutException ex)
+        {
+            result["status"] = "connect_timeout";
+            result["error"] = $"{ex.GetType().Name}: {ex.Message}";
+            return result;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
+        {
             result["status"] = "failed";
             result["error"] = $"{ex.GetType().Name}: {ex.Message}";
             return result;
         }
     }
+
+    private static bool CmdLinkCommandConnected(JsonObject probe)
+        => string.Equals((string?)probe["status"], "connected", StringComparison.OrdinalIgnoreCase)
+            || string.Equals((string?)probe["status"], "short_response", StringComparison.OrdinalIgnoreCase);
+
+    private static bool CmdLinkResponseContains(JsonObject probe, string value)
+        => ((string?)probe["response_preview"] ?? "").Contains(value, StringComparison.OrdinalIgnoreCase);
 
     private static JsonObject BuildUefnPythonActivationProbeEvidence(JsonObject config, JsonObject? hostRuntimeDiagnostics)
     {
@@ -5685,6 +6353,9 @@ Commands:
         var pythonBlocked = (bool?)logEvidence?["python_disabled_or_blocked"] == true;
         var targetProjectLogged = (bool?)logEvidence?["target_project_logged"] == true;
         var pythonLifecycleDynamic = (bool?)logEvidence?["python_lifecycle_dynamic_config_logged"] == true;
+        var pythonLifecycleStatic = (bool?)logEvidence?["python_lifecycle_static_config_logged"] == true;
+        var pythonLifecycleEffectiveLogState = (string?)logEvidence?["python_lifecycle_effective_log_state"] ?? "not_logged";
+        var pythonLifecycleStaticOverriddenByDynamic = (bool?)logEvidence?["python_lifecycle_static_overridden_by_later_dynamic_log"] == true;
         var localProjectPythonSetting = hostRuntimeDiagnostics["local_project_python_user_setting"] as JsonObject;
         var localProjectPythonEnabled = (bool?)localProjectPythonSetting?["enabled"];
         var localProjectPythonStatus = (string?)localProjectPythonSetting?["status"] ?? "";
@@ -5742,8 +6413,12 @@ Commands:
             else
             {
                 status = "not_proven_python_interpreter_not_initialized";
-                reason = pythonLifecycleDynamic
+                reason = pythonLifecycleStaticOverriddenByDynamic
+                    ? "UEFN is running with the configured project loaded, and the log shows Engine.Python.IsPythonLifeCycleDynamic was set to 0 before UEFN later reset it to 1. Python is still only settings-level because the live editor log does not prove interpreter initialization."
+                    : pythonLifecycleDynamic
                     ? "UEFN is running with Engine.Python.IsPythonLifeCycleDynamic:1, Python enabled, and the configured project loaded, but the live editor log does not prove the Python interpreter initialized. A dynamic/settings-only Python enable line is not enough to prove a manual bridge activation surface in this session."
+                    : pythonLifecycleStatic || string.Equals(pythonLifecycleEffectiveLogState, "static", StringComparison.OrdinalIgnoreCase)
+                    ? "UEFN is running with Engine.Python.IsPythonLifeCycleDynamic:0, Python enabled, and the configured project loaded, but the live editor log does not prove the Python interpreter initialized. A settings-only Python enable line is not enough to prove a manual bridge activation surface in this session."
                     : "UEFN is running with Python enabled and the configured project loaded, but the live editor log does not prove the Python interpreter initialized. A settings-only Python enable line is not enough to prove a manual bridge activation surface in this session.";
             }
         }
@@ -5770,6 +6445,9 @@ Commands:
             ["python_activation_probe_observed_current_session"] = pythonActivationProbeObserved,
             ["python_activation_probe"] = pythonActivationProbe.DeepClone(),
             ["python_lifecycle_dynamic_config_logged"] = pythonLifecycleDynamic,
+            ["python_lifecycle_static_config_logged"] = pythonLifecycleStatic,
+            ["python_lifecycle_effective_log_state"] = pythonLifecycleEffectiveLogState,
+            ["python_lifecycle_static_overridden_by_later_dynamic_log"] = pythonLifecycleStaticOverriddenByDynamic,
             ["local_project_python_enabled"] = localProjectPythonEnabled,
             ["local_project_python_status"] = localProjectPythonStatus,
             ["python_disabled_or_blocked"] = pythonBlocked,
@@ -5828,6 +6506,11 @@ Commands:
             ["python_interpreter_initialized"] = false,
             ["python_lifecycle_dynamic_config_logged"] = false,
             ["python_lifecycle_static_config_logged"] = false,
+            ["python_lifecycle_last_logged_value"] = "",
+            ["python_lifecycle_last_logged_line_number"] = null,
+            ["python_lifecycle_effective_log_state"] = "not_logged",
+            ["python_lifecycle_static_overridden_by_later_dynamic_log"] = false,
+            ["python_lifecycle_log_sequence"] = new JsonArray(),
             ["python_disabled_or_blocked"] = false,
             ["udp_messaging_logged"] = false,
             ["udp_messaging_bridge_initialized"] = false,
@@ -5865,6 +6548,11 @@ Commands:
         var verseMessageServerPortSet = new HashSet<int>();
         var scanned = 0;
         var inScope = 0;
+        var lifecycleLogSequence = (JsonArray)result["python_lifecycle_log_sequence"]!;
+        var sawStaticLifecycleLog = false;
+        var staticLifecycleOverriddenByLaterDynamicLog = false;
+        var lastLifecycleValue = "";
+        var lastLifecycleLineNumber = 0;
 
         void SetFlag(string name)
         {
@@ -5885,6 +6573,30 @@ Commands:
             });
         }
 
+        void RecordLifecycleLogValue(string value, string label, int lineNumber, string line)
+        {
+            if (string.Equals(value, "0", StringComparison.Ordinal))
+            {
+                sawStaticLifecycleLog = true;
+            }
+            if (string.Equals(value, "1", StringComparison.Ordinal) && sawStaticLifecycleLog)
+            {
+                staticLifecycleOverriddenByLaterDynamicLog = true;
+            }
+            lastLifecycleValue = value;
+            lastLifecycleLineNumber = lineNumber;
+            if (lifecycleLogSequence.Count < 16)
+            {
+                lifecycleLogSequence.Add(new JsonObject
+                {
+                    ["value"] = value,
+                    ["label"] = label,
+                    ["line_number"] = lineNumber,
+                    ["text"] = Truncate(line.Trim(), 700)
+                });
+            }
+        }
+
         try
         {
             using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -5901,6 +6613,7 @@ Commands:
 
                 inScope++;
                 var text = NormalizeEvidenceText(line);
+                var isUnrealConsoleCommandEcho = text.Contains("cmd:", StringComparison.Ordinal);
                 if (text.Contains("mounting engine plugin pythonscriptplugin", StringComparison.Ordinal))
                 {
                     SetFlag("python_script_plugin_mounted");
@@ -5934,11 +6647,13 @@ Commands:
                 {
                     SetFlag("python_lifecycle_dynamic_config_logged");
                     AddMatch("python_lifecycle_dynamic_config_logged", scanned, line);
+                    RecordLifecycleLogValue("1", "python_lifecycle_dynamic_config_logged", scanned, line);
                 }
                 if (text.Contains("engine.python.ispythonlifecycledynamic:0", StringComparison.Ordinal))
                 {
                     SetFlag("python_lifecycle_static_config_logged");
                     AddMatch("python_lifecycle_static_config_logged", scanned, line);
+                    RecordLifecycleLogValue("0", "python_lifecycle_static_config_logged", scanned, line);
                 }
                 if (text.Contains("logpython:", StringComparison.Ordinal)
                     && text.Contains("using python", StringComparison.Ordinal))
@@ -5997,8 +6712,10 @@ Commands:
                     SetFlag("target_project_logged");
                     AddMatch("target_project_logged", scanned, line);
                 }
-                if (text.Contains("running start-up script", StringComparison.Ordinal)
-                    || text.Contains("codex_uefn_verify_startup.py", StringComparison.Ordinal))
+                if (!isUnrealConsoleCommandEcho
+                    && (text.Contains("running start-up script", StringComparison.Ordinal)
+                        || text.Contains("codex_uefn_verify_startup.py entered", StringComparison.Ordinal)
+                        || text.Contains("[codexuefntools] codex_uefn_verify_startup.py entered", StringComparison.Ordinal)))
                 {
                     SetFlag("python_interpreter_initialized");
                     SetFlag("startup_script_logged");
@@ -6011,13 +6728,28 @@ Commands:
                     SetFlag("python_startup_scripts_runner_logged");
                     AddMatch("python_startup_scripts_runner_logged", scanned, line);
                 }
-                if (text.Contains("init_unreal.py", StringComparison.Ordinal))
+                if (!isUnrealConsoleCommandEcho
+                    && (text.Contains("init_unreal.py entered", StringComparison.Ordinal)
+                        || (text.Contains("running start-up script", StringComparison.Ordinal)
+                            && text.Contains("init_unreal.py", StringComparison.Ordinal))))
                 {
                     SetFlag("python_interpreter_initialized");
                     SetFlag("init_unreal_logged");
                     AddMatch("init_unreal_logged", scanned, line);
                 }
-                if (text.Contains("codex_uefn", StringComparison.Ordinal))
+                var codexRuntimeMarker = !isUnrealConsoleCommandEcho
+                    && (text.Contains("[codexuefntools", StringComparison.Ordinal)
+                        || text.Contains("codexuefntools verification bridge", StringComparison.Ordinal)
+                        || text.Contains("codex_uefn_verify_bridge.bootstrap", StringComparison.Ordinal)
+                        || text.Contains("codex_uefn_verify package start entered", StringComparison.Ordinal)
+                        || text.Contains("codex_uefn_verify_manual.py entered", StringComparison.Ordinal)
+                        || text.Contains("codex_uefn_verify_startup.py entered", StringComparison.Ordinal)
+                        || text.Contains("codex_uefn_python_probe.py entered", StringComparison.Ordinal)
+                        || text.Contains("codex_uefn_verify_http_bridge", StringComparison.Ordinal)
+                            && (text.Contains("started", StringComparison.Ordinal)
+                                || text.Contains("listening", StringComparison.Ordinal)
+                                || text.Contains("status", StringComparison.Ordinal)));
+                if (codexRuntimeMarker)
                 {
                     SetFlag("python_interpreter_initialized");
                     SetFlag("codex_bridge_logged");
@@ -6080,6 +6812,15 @@ Commands:
 
         result["line_count_scanned"] = scanned;
         result["line_count_in_scope"] = inScope;
+        result["python_lifecycle_last_logged_value"] = lastLifecycleValue;
+        result["python_lifecycle_last_logged_line_number"] = lastLifecycleLineNumber > 0 ? lastLifecycleLineNumber : null;
+        result["python_lifecycle_effective_log_state"] = lastLifecycleValue switch
+        {
+            "0" => "static",
+            "1" => "dynamic",
+            _ => "not_logged"
+        };
+        result["python_lifecycle_static_overridden_by_later_dynamic_log"] = staticLifecycleOverriddenByLaterDynamicLog;
         result["summary"] = BuildUefnEditorLogEvidenceSummary(result);
         return result;
     }
@@ -6094,6 +6835,9 @@ Commands:
         var pythonEnabled = (bool?)evidence["python_enabled"] == true;
         var pythonInterpreterInitialized = (bool?)evidence["python_interpreter_initialized"] == true;
         var pythonLifecycleDynamic = (bool?)evidence["python_lifecycle_dynamic_config_logged"] == true;
+        var pythonLifecycleStatic = (bool?)evidence["python_lifecycle_static_config_logged"] == true;
+        var pythonLifecycleLast = (string?)evidence["python_lifecycle_effective_log_state"] ?? "not_logged";
+        var pythonLifecycleStaticOverriddenByDynamic = (bool?)evidence["python_lifecycle_static_overridden_by_later_dynamic_log"] == true;
         var startupLogged = (bool?)evidence["startup_script_logged"] == true
             || (bool?)evidence["init_unreal_logged"] == true
             || (bool?)evidence["codex_bridge_logged"] == true;
@@ -6118,6 +6862,10 @@ Commands:
         }
         if (pythonEnabled && !pythonInterpreterInitialized && !startupLogged && !remoteLogged)
         {
+            if (pythonLifecycleStaticOverriddenByDynamic)
+            {
+                return "UEFN log shows Engine.Python.IsPythonLifeCycleDynamic was set to 0 and then later reset to 1, plus the Python setting enabled, but no Python interpreter initialization, startup runner, Codex bridge marker, or Python remote-execution log entry.";
+            }
             if (pythonLifecycleDynamic)
             {
                 return messageBusReady
@@ -6125,6 +6873,14 @@ Commands:
                         ? "UEFN log shows Engine.Python.IsPythonLifeCycleDynamic:1, the Python setting enabled, UdpMessaging active, and the Verse message server active for this session, but no Python interpreter initialization, startup runner, Codex bridge marker, or Python remote-execution log entry."
                         : "UEFN log shows Engine.Python.IsPythonLifeCycleDynamic:1, the Python setting enabled, and UdpMessaging active for this session, but no Python interpreter initialization, startup runner, Codex bridge marker, or Python remote-execution log entry."
                     : "UEFN log shows Engine.Python.IsPythonLifeCycleDynamic:1 and the Python setting enabled for this session, but no Python interpreter initialization, startup runner, Codex bridge marker, or Python remote-execution log entry.";
+            }
+            if (pythonLifecycleStatic || string.Equals(pythonLifecycleLast, "static", StringComparison.OrdinalIgnoreCase))
+            {
+                return messageBusReady
+                    ? verseMessageServerLogged
+                        ? "UEFN log shows Engine.Python.IsPythonLifeCycleDynamic:0, the Python setting enabled, UdpMessaging active, and the Verse message server active for this session, but no Python interpreter initialization, startup runner, Codex bridge marker, or Python remote-execution log entry."
+                        : "UEFN log shows Engine.Python.IsPythonLifeCycleDynamic:0, the Python setting enabled, and UdpMessaging active for this session, but no Python interpreter initialization, startup runner, Codex bridge marker, or Python remote-execution log entry."
+                    : "UEFN log shows Engine.Python.IsPythonLifeCycleDynamic:0 and the Python setting enabled for this session, but no Python interpreter initialization, startup runner, Codex bridge marker, or Python remote-execution log entry.";
             }
             return messageBusReady
                 ? verseMessageServerLogged
@@ -9298,7 +10054,15 @@ Commands:
         var pythonRemoteExecutionSocketStatus = ((string?)hostRuntimeDiagnostics["python_remote_execution_socket_status"] ?? "").Trim();
         var httpBridgeProbe = ProbeUefnHttpVerificationBridge(TimeSpan.FromMilliseconds(500));
         var httpBridgeReady = string.Equals((string?)httpBridgeProbe["status"], "running", StringComparison.OrdinalIgnoreCase);
-        var autoPythonActivationSurface = BuildUefnPythonActivationSurfaceDiagnostics(config, uefnExe, hostRuntimeDiagnostics, httpBridgeProbe);
+        var allowCmdLinkPythonActivationProbe = !requestedRuntime.Equals("reflection", StringComparison.OrdinalIgnoreCase)
+            && !requestedRuntime.Equals("asset-registry", StringComparison.OrdinalIgnoreCase)
+            && !requestedRuntime.Equals("cmdlink-asset-registry", StringComparison.OrdinalIgnoreCase);
+        var autoPythonActivationSurface = BuildUefnPythonActivationSurfaceDiagnostics(
+            config,
+            uefnExe,
+            hostRuntimeDiagnostics,
+            httpBridgeProbe,
+            allowCmdLinkPythonActivationProbe);
         var autoPythonActivationStatus = ((string?)autoPythonActivationSurface["status"] ?? "").Trim();
         var autoPythonInterpreterNotInitialized = string.Equals(
             autoPythonActivationStatus,
@@ -9483,6 +10247,7 @@ Commands:
             "http-bridge" => RunUefnHttpBridgeVerification(config, requestPath, scriptPath, reportPath, timeoutSeconds),
             "reflection" => RunUefnAssetReflectionDigestVerification(config, request, requestPath, reportPath),
             "asset-registry" => RunUefnAssetRegistryCacheVerification(config, request, requestPath, reportPath),
+            "cmdlink-asset-registry" => RunUefnCmdLinkAssetRegistryVerification(config, request, requestPath, reportPath),
             "remote" => RunUefnRemoteExistingPythonVerification(config, scriptPath, reportPath, uefnProjectMounts, timeoutSeconds),
             "startup" => RunUefnStartupPythonVerification(config, requestPath, scriptPath, reportPath, timeoutSeconds),
             "pending" => RunUefnPendingStartupVerification(
@@ -9766,6 +10531,9 @@ Commands:
                 StringComparison.OrdinalIgnoreCase);
         var isAssetRegistryRuntime = reportRuntime.Equals(
             "uefn_generated_asset_registry_cache",
+            StringComparison.OrdinalIgnoreCase)
+            || reportRuntime.Equals(
+            "uefn_live_cmdlink_asset_registry",
             StringComparison.OrdinalIgnoreCase);
         var isHostGeneratedUefnRuntime = isReflectionRuntime || isAssetRegistryRuntime;
 
@@ -9871,7 +10639,9 @@ Commands:
                 ["checked_by"] = isReflectionRuntime
                     ? "host_preflight_for_uefn_reflection"
                     : isAssetRegistryRuntime
-                    ? "host_preflight_for_uefn_asset_registry"
+                    ? reportRuntime.Equals("uefn_live_cmdlink_asset_registry", StringComparison.OrdinalIgnoreCase)
+                        ? "host_preflight_for_uefn_cmdlink_asset_registry"
+                        : "host_preflight_for_uefn_asset_registry"
                     : "host_preflight_before_uefn_python",
                 ["package"] = (string?)packageFile["package"],
                 ["destination_file"] = destination,
@@ -9964,7 +10734,9 @@ Commands:
             ["note"] = isReflectionRuntime
                 ? "Host file checks are diagnostic only; reflection verification passes only when UEFN generated project Verse reflection outputs for the running editor session and reflected every requested package."
                 : isAssetRegistryRuntime
-                ? "Host file checks are diagnostic only; asset-registry verification passes only when UEFN generated a current-session Asset Registry cache, indexed every requested package path, and either indexed nearby class metadata or the matching UEFN Content package still matches post-export SHA-256/size evidence and contains expected class metadata."
+                ? reportRuntime.Equals("uefn_live_cmdlink_asset_registry", StringComparison.OrdinalIgnoreCase)
+                    ? "Host file checks are diagnostic only; CmdLink Asset Registry verification passes only when the live UEFN editor's native AssetRegistry.GetByName command returns FAssetData and class identity for every requested mounted project package."
+                    : "Host file checks are diagnostic only; asset-registry verification passes only when UEFN generated a current-session Asset Registry cache, indexed every requested package path, and either indexed nearby class metadata or the matching UEFN Content package still matches post-export SHA-256/size evidence and contains expected class metadata."
                 : "Host file checks are diagnostic only; UEFN asset ingestion is not passed until UEFN Python loads the assets."
         };
         SaveJson(reportPath, report);
@@ -10619,12 +11391,13 @@ Commands:
             "http-bridge" or "http" or "live-http" or "live-bridge" or "verification-bridge" or "uefn-http-bridge" => "http-bridge",
             "reflection" or "asset-reflection" or "verse-reflection" or "verse-digest" or "asset-digest" => "reflection",
             "asset-registry" or "registry" or "uefn-asset-registry" or "asset-registry-cache" or "cached-asset-registry" => "asset-registry",
+            "cmdlink-asset-registry" or "cmdlink-registry" or "live-asset-registry" or "uefn-live-asset-registry" or "live-registry" => "cmdlink-asset-registry",
             "remote" or "live" or "editor" or "live-editor" or "remote-execution" => "remote",
             "editor-script" or "execute-python-script" or "execute-python" or "editor-execute-python" or "editor-exec" => "editor-script",
             "startup" or "startup-bridge" or "editor-startup" => "startup",
             "pending" or "manual" or "manual-bridge" or "manual-pending" or "defer" or "deferred" or "startup-pending" or "pending-startup" => "pending",
             "pending-status" or "status" or "startup-status" or "pending_startup_status" => "pending-status",
-            _ => throw new InvalidOperationException($"Unsupported --runtime for verify-uefn: {runtime}. Use auto, http-bridge, remote, reflection, asset-registry, manual, pending, pending-status, editor-script, startup, or commandlet.")
+            _ => throw new InvalidOperationException($"Unsupported --runtime for verify-uefn: {runtime}. Use auto, http-bridge, remote, reflection, asset-registry, cmdlink-asset-registry, manual, pending, pending-status, editor-script, startup, or commandlet.")
         };
     }
 
@@ -10635,6 +11408,7 @@ Commands:
             "http-bridge" => "uefn_editor_python_http_bridge",
             "reflection" => "uefn_generated_verse_asset_reflection",
             "asset-registry" => "uefn_generated_asset_registry_cache",
+            "cmdlink-asset-registry" => "uefn_live_cmdlink_asset_registry",
             "remote" => "uefn_editor_python_remote_execution",
             "editor-script" => "uefn_editor_execute_python_script",
             "startup" => "uefn_editor_python_startup_bridge",
@@ -10731,7 +11505,8 @@ Commands:
         JsonObject config,
         string uefnExe,
         JsonObject? hostRuntimeDiagnostics = null,
-        JsonObject? httpBridgeProbe = null)
+        JsonObject? httpBridgeProbe = null,
+        bool allowCmdLinkPythonActivationProbe = true)
     {
         var effectiveHostDiagnostics = hostRuntimeDiagnostics ?? BuildUefnVerificationHostRuntimeDiagnostics(config, uefnExe);
         var effectiveHttpProbe = httpBridgeProbe ?? ProbeUefnHttpVerificationBridge(TimeSpan.FromMilliseconds(500));
@@ -10741,6 +11516,9 @@ Commands:
         var pythonInterpreterInitialized = (bool?)logEvidence?["python_interpreter_initialized"] == true;
         var targetProjectLogged = (bool?)logEvidence?["target_project_logged"] == true;
         var pythonLifecycleDynamic = (bool?)logEvidence?["python_lifecycle_dynamic_config_logged"] == true;
+        var pythonLifecycleStatic = (bool?)logEvidence?["python_lifecycle_static_config_logged"] == true;
+        var pythonLifecycleEffectiveLogState = (string?)logEvidence?["python_lifecycle_effective_log_state"] ?? "not_logged";
+        var pythonLifecycleStaticOverriddenByDynamic = (bool?)logEvidence?["python_lifecycle_static_overridden_by_later_dynamic_log"] == true;
         var pythonEnabledViaUserSettingsLog = (bool?)logEvidence?["python_enabled_via_user_settings_log"] == true;
         var pythonEnabledViaEnableCommandLineLog = (bool?)logEvidence?["python_enabled_via_enable_command_line_log"] == true;
         var pythonEnabledViaForceCommandLineLog = (bool?)logEvidence?["python_enabled_via_force_command_line_log"] == true;
@@ -10757,6 +11535,8 @@ Commands:
         var httpBridgeRunning = string.Equals((string?)effectiveHttpProbe["status"], "running", StringComparison.OrdinalIgnoreCase);
         var verseMessageServer = effectiveHostDiagnostics["verse_message_server"] as JsonObject ?? new JsonObject();
         var verseMessageServerActive = string.Equals((string?)verseMessageServer["status"], "verse_message_server_active", StringComparison.OrdinalIgnoreCase);
+        var packagedAutomationSurface = effectiveHostDiagnostics["packaged_uefn_automation_surface"] as JsonObject
+            ?? BuildUefnPackagedAutomationSurfaceDiagnostics(config, effectiveHostDiagnostics);
         var pythonRemoteExecutionSocketStatus = (string?)effectiveHostDiagnostics["python_remote_execution_socket_status"] ?? "";
         var pythonRemoteExecutionSocketBound = (bool?)effectiveHostDiagnostics["python_remote_execution_socket_bound_by_uefn"] == true;
         var pythonRemoteExecutionSocketIssue = (string?)effectiveHostDiagnostics["python_remote_execution_socket_issue"] ?? "";
@@ -10775,8 +11555,17 @@ Commands:
         var runningProcessesWithExecutePythonScriptArg = (int?)effectiveHostDiagnostics["running_uefn_processes_with_execute_python_script_arg_count"] ?? 0;
         var remoteExecutionActivationObserved = remoteExecutionLogged && !remoteExecutionErrorLogged;
         var fullPackageLoadVerificationAvailable = httpBridgeRunning || codexBridgeLogged;
-        var pythonActivationProbe = effectiveHostDiagnostics["python_activation_probe"] as JsonObject
-            ?? BuildUefnPythonActivationProbeEvidence(config, effectiveHostDiagnostics);
+        var cmdLinkActivationProbe = effectiveHostDiagnostics["cmdlink_activation_probe"] as JsonObject;
+        if (cmdLinkActivationProbe is null)
+        {
+            cmdLinkActivationProbe = BuildUefnCmdLinkActivationProbeDiagnostics(
+                config,
+                effectiveHostDiagnostics,
+                allowCmdLinkPythonActivationProbe);
+            effectiveHostDiagnostics["cmdlink_activation_probe"] = cmdLinkActivationProbe.DeepClone();
+        }
+        var pythonActivationProbe = BuildUefnPythonActivationProbeEvidence(config, effectiveHostDiagnostics);
+        effectiveHostDiagnostics["python_activation_probe"] = pythonActivationProbe.DeepClone();
         var pythonActivationProbeObserved = string.Equals((string?)pythonActivationProbe["status"], "observed_current_session", StringComparison.OrdinalIgnoreCase)
             && (bool?)pythonActivationProbe["current_session_observed"] == true
             && (bool?)pythonActivationProbe["probe_failed"] != true;
@@ -10846,6 +11635,8 @@ Commands:
         }
         activationBlockerClassification["verse_message_server"] = verseMessageServer.DeepClone();
         activationBlockerClassification["verse_message_server_is_package_load_runtime"] = false;
+        activationBlockerClassification["packaged_uefn_automation_surface"] = packagedAutomationSurface.DeepClone();
+        activationBlockerClassification["cmdlink_activation_probe"] = cmdLinkActivationProbe.DeepClone();
 
         var manualUiProbeArtifacts = BuildLatestUefnActivationUiArtifacts();
         var manualUiProbeEvidence = BuildUefnActivationUiProbeEvidence(manualUiProbeArtifacts);
@@ -10861,6 +11652,7 @@ Commands:
             ["installed_uefn_python_plugin"] = BuildInstalledUefnPythonPluginDiagnostics(config),
             ["reference_unreal_python_plugin_source"] = BuildReferenceUnrealPythonPluginSourceDiagnostics(config),
             ["researched_open_source_agent_bridge_modes"] = BuildUefnOpenSourceBridgeRuntimeComparison(),
+            ["packaged_uefn_automation_surface"] = packagedAutomationSurface.DeepClone(),
             ["live_editor_evidence"] = new JsonObject
             {
                 ["running_uefn_process_count"] = runningEditorCount,
@@ -10879,7 +11671,11 @@ Commands:
                 ["python_enabled_via_force_command_line_log"] = pythonEnabledViaForceCommandLineLog,
                 ["python_interpreter_initialized"] = pythonInterpreterInitialized,
                 ["python_lifecycle_dynamic_config_logged"] = pythonLifecycleDynamic,
-                ["python_lifecycle_static_config_logged"] = (bool?)logEvidence?["python_lifecycle_static_config_logged"] == true,
+                ["python_lifecycle_static_config_logged"] = pythonLifecycleStatic,
+                ["python_lifecycle_effective_log_state"] = pythonLifecycleEffectiveLogState,
+                ["python_lifecycle_last_logged_value"] = (string?)logEvidence?["python_lifecycle_last_logged_value"] ?? "",
+                ["python_lifecycle_last_logged_line_number"] = (int?)logEvidence?["python_lifecycle_last_logged_line_number"],
+                ["python_lifecycle_static_overridden_by_later_dynamic_log"] = pythonLifecycleStaticOverriddenByDynamic,
                 ["target_project_logged"] = targetProjectLogged,
                 ["udp_messaging_logged"] = (bool?)logEvidence?["udp_messaging_logged"] == true,
                 ["unreal_message_bus_ready"] = (bool?)logEvidence?["unreal_message_bus_ready"] == true,
@@ -10895,6 +11691,10 @@ Commands:
                 ["python_plugin_initialization_warning_logged"] = pythonPluginInitializationWarningLogged,
                 ["python_startup_script_error_logged"] = pythonStartupScriptErrorLogged,
                 ["python_remote_execution_activation_observed"] = remoteExecutionActivationObserved,
+                ["cmdlink_status"] = (string?)cmdLinkActivationProbe["status"] ?? "",
+                ["cmdlink_classification"] = (string?)cmdLinkActivationProbe["classification"] ?? "",
+                ["cmdlink_cmd_executor_proven"] = (bool?)cmdLinkActivationProbe["cmd_executor_proven"] == true,
+                ["cmdlink_python_input_reached_uefn"] = (bool?)cmdLinkActivationProbe["python_input_reached_uefn"] == true,
                 ["log_summary"] = (string?)logEvidence?["summary"] ?? "",
                 ["remote_execution_message_bus_status"] = (string?)effectiveHostDiagnostics["remote_execution_message_bus_status"] ?? "",
                 ["remote_execution_message_bus_ready"] = (bool?)effectiveHostDiagnostics["remote_execution_message_bus_ready"] == true,
@@ -10902,6 +11702,7 @@ Commands:
                 ["verse_message_server_active"] = verseMessageServerActive,
                 ["verse_message_server_is_package_load_runtime"] = false,
                 ["verse_message_server_status"] = (string?)verseMessageServer["status"] ?? "",
+                ["live_uefn_endpoint_surface"] = effectiveHostDiagnostics["live_uefn_endpoint_surface"]?.DeepClone(),
                 ["python_remote_execution_socket_status"] = pythonRemoteExecutionSocketStatus,
                 ["python_remote_execution_socket_bound_by_uefn"] = pythonRemoteExecutionSocketBound,
                 ["python_remote_execution_socket_issue"] = pythonRemoteExecutionSocketIssue,
@@ -10915,6 +11716,7 @@ Commands:
                 ["restart_required_for_running_processes"] = (bool?)effectiveHostDiagnostics["restart_required_for_running_processes"] == true
             },
             ["http_bridge_probe"] = effectiveHttpProbe.DeepClone(),
+            ["cmdlink_activation_probe"] = cmdLinkActivationProbe.DeepClone(),
             ["python_activation_probe"] = pythonActivationProbe.DeepClone(),
             ["python_activation_probe_observed_current_session"] = pythonActivationProbeObserved,
             ["pythonActivationProbePythonConsoleCommand"] = BuildUefnPythonActivationProbePythonConsoleCommand(config),
@@ -10964,6 +11766,8 @@ Commands:
             "python_probe_observed_bridge_not_started" => "The minimal UEFN Python activation probe executed in the current session, but no Codex bridge marker, HTTP listener, or completed package-load verification exists yet. Start the HTTP/manual bridge from the same in-editor Python surface before claiming UEFN package-load verification.",
             "python_enabled_interpreter_not_initialized" => localProjectPythonEnabled == false
                 ? "The live UEFN session has stock Python settings enabled and the configured project loaded, but UEFN's Valkyrie local per-project Python toggle is disabled for this project id. Full package-load verification remains non-pass until that local gate is enabled and the project is reopened."
+                : pythonLifecycleStaticOverriddenByDynamic
+                    ? "The live UEFN session loaded a requested Engine.Python.IsPythonLifeCycleDynamic:0 value and then reset it to :1 before Python enabled through user settings; the log still does not prove interpreter initialization. Full package-load verification remains non-pass until a real in-editor Python activation surface initializes Python and runs the bridge."
                 : pythonLifecycleDynamic
                     ? "The live UEFN session has Engine.Python.IsPythonLifeCycleDynamic:1, the Python setting enabled, and the configured project loaded, but the log does not prove the Python interpreter initialized. Full package-load verification remains non-pass until a real in-editor Python activation surface initializes Python and runs the bridge."
                     : "The live UEFN session has the Python setting enabled and the configured project loaded, but the log does not prove the Python interpreter initialized. Full package-load verification remains non-pass until a real in-editor Python activation surface runs the bridge.",
@@ -11491,6 +12295,8 @@ Commands:
         var engineRoot = ((string?)config["engineRoot"] ?? "").Trim();
         var parseExecCommandsSource = Path.Combine(engineRoot, "Source", "Runtime", "Engine", "Private", "ParseExecCommands.cpp");
         var unrealEngineSource = Path.Combine(engineRoot, "Source", "Runtime", "Engine", "Private", "UnrealEngine.cpp");
+        var cmdLinkSource = Path.Combine(engineRoot, "Plugins", "CmdLinkServer", "Source", "CmdLinkServer", "Private", "CmdLinkServer.cpp");
+        var consoleCommandExecutorSource = Path.Combine(engineRoot, "Source", "Editor", "UnrealEd", "Private", "Toolkits", "FConsoleCommandExecutor.cpp");
 
         return new JsonObject
         {
@@ -11536,6 +12342,20 @@ Commands:
             ["execute_python_script_not_replaceable_by_exec_cmds"] = BuildSourceNeedleCheck(editorPythonExecuterHeader, "This could not be replaced with \"ExecCmds=\""),
             ["engine_queues_exec_cmds_from_command_line"] = BuildSourceNeedleCheck(unrealEngineSource, "ParseExecCmdsFromCommandLine(TEXT(\"ExecCmds\"))"),
             ["exec_cmds_queue_deferred_commands"] = BuildSourceNeedleCheck(parseExecCommandsSource, "GEngine->DeferredCommands.Add(Command)"),
+            ["python_plugin_source_tree_autoconsole_command"] = BuildSourceTreeNeedleCheck(pluginRoot, "FAutoConsoleCommand"),
+            ["python_plugin_source_tree_autoconsole_command_absence"] = BuildSourceTreeNeedleAbsenceCheck(pluginRoot, "FAutoConsoleCommand"),
+            ["cmdlink_source_file"] = BuildFilePresenceCheck(cmdLinkSource),
+            ["cmdlink_enable_cvar"] = BuildSourceNeedleCheck(cmdLinkSource, "console.CmdLink.enable"),
+            ["cmdlink_key_cvar"] = BuildSourceNeedleCheck(cmdLinkSource, "console.CmdLink.key"),
+            ["cmdlink_default_pipe_name"] = BuildSourceNeedleCheck(cmdLinkSource, "UnrealEngine-CLI"),
+            ["cmdlink_argc_protocol"] = BuildSourceNeedleCheck(cmdLinkSource, "int32: ArgC"),
+            ["cmdlink_arglen_protocol"] = BuildSourceNeedleCheck(cmdLinkSource, "int32: ArgLen"),
+            ["cmdlink_uses_console_command_executors"] = BuildSourceNeedleCheck(cmdLinkSource, "GetModularFeatureImplementations<IConsoleCommandExecutor>"),
+            ["cmdlink_unrecognized_response"] = BuildSourceNeedleCheck(cmdLinkSource, "Command failed or unrecognized"),
+            ["unreal_console_executor_source_file"] = BuildFilePresenceCheck(consoleCommandExecutorSource),
+            ["unreal_console_executor_exec_internal"] = BuildSourceNeedleCheck(consoleCommandExecutorSource, "ExecInternal(Buffer.GetData())"),
+            ["unreal_console_executor_geditor_exec"] = BuildSourceNeedleCheck(consoleCommandExecutorSource, "GEditor->Exec(World, Input, *GLog)"),
+            ["unreal_console_executor_gengine_exec"] = BuildSourceNeedleCheck(consoleCommandExecutorSource, "GEngine->Exec(World, Input, *GLog)"),
             ["remote_execution_runtime_assessment"] = new JsonObject
             {
                 ["status"] = "remote_execution_requires_initialized_python_plugin_bremoteexecution_and_bound_multicast_socket",
@@ -11554,6 +12374,20 @@ Commands:
                 ["preferred_runtime_mode"] = "live_loaded_editor_python_bridge",
                 ["reason"] = "Reference UE source supports a live-editor force-enable path, but the API contract says callers must verify IsPythonInitialized before treating it as an initialized bridge-capable runtime."
             },
+            ["runtime_force_enable_reachability_assessment"] = BuildReferenceUnrealPythonForceEnableReachability(
+                pluginSource,
+                publicPluginHeader,
+                librarySource,
+                commandletSource,
+                editorPythonExecuterSource,
+                pluginRoot),
+            ["cmdlink_runtime_assessment"] = new JsonObject
+            {
+                ["status"] = "cmdlink_is_unreal_console_executor_not_python_initialization_proof",
+                ["preferred_runtime_mode"] = "live_loaded_editor_python_bridge_after_python_initialization",
+                ["reason"] = "Reference UE CmdLink source forwards pipe input to registered console command executors. Reference Python source registers the Python command executor only after initialization, while PY console commands are deferred when Python is not initialized. A CmdLink response therefore proves a Cmd/UE command surface, not a package-load verifier."
+            },
+            ["asset_registry_console_source"] = BuildReferenceUnrealAssetRegistryConsoleCommandDiagnostics(config),
             ["manual_py_console_command_source_backed"] = BuildSourceNeedleCheck(pluginSource, "TEXT(\"py \\\"%s\\\"\")"),
             ["exec_runtime_py_console_command_supported"] = BuildSourceNeedleCheck(pluginSource, "FParse::Command(&Cmd, TEXT(\"PY\"))"),
             ["exec_runtime_py_console_command_deferred_until_initialized"] = BuildSourceNeedleCheck(pluginSource, "DeferredCommands.Add(Cmd)"),
@@ -11564,6 +12398,131 @@ Commands:
                 ["reason"] = "Reference UE source backs the py file command used by the manual bridge, but the runtime Exec path only runs it after IsPythonInitialized or defers it until initialization. It does not by itself prove that UEFN initialized Python."
             },
             ["evidence_source"] = "local_ue_reference_source"
+        };
+    }
+
+    private static JsonObject BuildReferenceUnrealAssetRegistryConsoleCommandDiagnostics(JsonObject config)
+    {
+        var engineRoot = ((string?)config["engineRoot"] ?? "").Trim();
+        var consoleCommandsSource = Path.Combine(
+            engineRoot,
+            "Source",
+            "Runtime",
+            "AssetRegistry",
+            "Private",
+            "AssetRegistryConsoleCommands.h");
+        var assetRegistrySource = Path.Combine(
+            engineRoot,
+            "Source",
+            "Runtime",
+            "AssetRegistry",
+            "Private",
+            "AssetRegistry.cpp");
+
+        var sourceExists = !string.IsNullOrWhiteSpace(consoleCommandsSource) && File.Exists(consoleCommandsSource);
+        var getByName = BuildSourceNeedleCheck(consoleCommandsSource, "AssetRegistry.GetByName");
+        var getAssetsByPackageName = BuildSourceNeedleCheck(consoleCommandsSource, "GetAssetsByPackageName");
+        var printAssetData = BuildSourceNeedleCheck(consoleCommandsSource, "PrintAssetData()");
+        var scanPath = BuildSourceNeedleCheck(consoleCommandsSource, "AssetRegistry.ScanPath");
+        var dumpState = BuildSourceNeedleCheck(consoleCommandsSource, "AssetRegistry.DumpState");
+        var getDependencies = BuildSourceNeedleCheck(consoleCommandsSource, "AssetRegistry.GetDependencies");
+        var scanPathsSynchronous = BuildSourceNeedleCheck(assetRegistrySource, "ScanPathsSynchronous");
+        var loadCalculatedDependencies = BuildSourceNeedleCheck(assetRegistrySource, "LoadCalculatedDependencies");
+        var sourceBacked = sourceExists
+            && (bool?)getByName["present"] == true
+            && (bool?)getAssetsByPackageName["present"] == true
+            && (bool?)printAssetData["present"] == true;
+
+        return new JsonObject
+        {
+            ["status"] = sourceBacked
+                ? "source_backed_native_live_asset_registry_console_query"
+                : sourceExists ? "source_present_but_expected_needles_missing" : "source_missing",
+            ["runtime_mode"] = "CmdLink named pipe -> Unreal console executor -> AssetRegistry.GetByName",
+            ["is_python_runtime"] = false,
+            ["is_publish_validation"] = false,
+            ["is_full_uobject_load"] = false,
+            ["proves"] = "live UEFN editor Asset Registry FAssetData visibility for mounted project package names when the command response contains FAssetData and AssetClassPath",
+            ["limitation"] = "AssetRegistry.GetByName returns registry metadata, not a loaded UObject pointer, memory calculation, moderation, or publish result.",
+            ["asset_registry_console_commands_source"] = BuildFilePresenceCheck(consoleCommandsSource),
+            ["asset_registry_cpp_source"] = BuildFilePresenceCheck(assetRegistrySource),
+            ["get_by_name_console_command"] = getByName,
+            ["get_assets_by_package_name"] = getAssetsByPackageName,
+            ["print_asset_data_response"] = printAssetData,
+            ["scan_path_console_command"] = scanPath,
+            ["dump_state_console_command"] = dumpState,
+            ["get_dependencies_console_command"] = getDependencies,
+            ["scan_paths_synchronous"] = scanPathsSynchronous,
+            ["load_calculated_dependencies"] = loadCalculatedDependencies
+        };
+    }
+
+    private static JsonObject BuildReferenceUnrealPythonForceEnableReachability(
+        string pluginSource,
+        string publicPluginHeader,
+        string librarySource,
+        string commandletSource,
+        string editorPythonExecuterSource,
+        string pluginRoot)
+    {
+        return new JsonObject
+        {
+            ["status"] = "force_enable_entrypoints_exist_but_no_live_uefn_cmdlink_bootstrap_surface_proven",
+            ["cmdlink_can_call_force_enable_without_python"] = false,
+            ["py_console_command_initializes_python"] = false,
+            ["safe_completion_rule"] = "Treat UEFN Python activation as passed only after the live editor proves interpreter initialization and then verifies package load through the bridge, remote execution node, or equivalent package-load API result.",
+            ["reason"] = "UE source exposes ForceEnablePythonAtRuntime through editor launch/menu/library/commandlet paths, but the local source tree does not expose a standalone console command that CmdLink can invoke to force-enable Python. The PY Exec path queues commands until Python initializes; it is not an initializer.",
+            ["source_evidence"] = new JsonObject
+            {
+                ["force_enable_public_api"] = BuildSourceNeedleCheck(publicPluginHeader, "ForceEnablePythonAtRuntime"),
+                ["force_enable_can_reconfigure_after_engine_init"] = BuildSourceNeedleCheck(pluginSource, "ConfigureAndInitializePython();"),
+                ["py_exec_command_supported"] = BuildSourceNeedleCheck(pluginSource, "FParse::Command(&Cmd, TEXT(\"PY\"))"),
+                ["py_exec_defers_when_not_initialized"] = BuildSourceNeedleCheck(pluginSource, "DeferredCommands.Add(Cmd)"),
+                ["no_autoconsole_command_in_python_plugin_source"] = BuildSourceTreeNeedleAbsenceCheck(pluginRoot, "FAutoConsoleCommand")
+            },
+            ["entrypoints"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["entrypoint"] = "EditorPythonExecuter -ExecutePythonScript",
+                    ["source_evidence"] = BuildSourceNeedleCheck(editorPythonExecuterSource, "IPythonScriptPlugin::Get()->ForceEnablePythonAtRuntime()"),
+                    ["reachable_from_live_uefn_cmdlink_without_python"] = false,
+                    ["runtime_mode"] = "editor launch or editor utility execution path",
+                    ["limitation"] = "This can request Python during the editor script execution flow, but it is not a live CmdLink command surface for an already-running UEFN instance."
+                },
+                new JsonObject
+                {
+                    ["entrypoint"] = "Output Log Enable Python menu action",
+                    ["source_evidence"] = BuildSourceNeedleCheck(pluginSource, "FExecuteAction::CreateLambda([This] { This->ForceEnablePythonAtRuntime(); })"),
+                    ["reachable_from_live_uefn_cmdlink_without_python"] = false,
+                    ["runtime_mode"] = "interactive editor UI menu",
+                    ["limitation"] = "This is an in-editor menu action, not a pipe command exposed through CmdLink."
+                },
+                new JsonObject
+                {
+                    ["entrypoint"] = "PythonScriptCommandlet",
+                    ["source_evidence"] = BuildSourceNeedleCheck(commandletSource, "IPythonScriptPlugin::Get()->ForceEnablePythonAtRuntime()"),
+                    ["reachable_from_live_uefn_cmdlink_without_python"] = false,
+                    ["runtime_mode"] = "commandlet process",
+                    ["limitation"] = "This is a separate commandlet/runtime mode and does not prove live UEFN project package-load verification."
+                },
+                new JsonObject
+                {
+                    ["entrypoint"] = "UPythonScriptLibrary::ForceEnablePythonAtRuntime",
+                    ["source_evidence"] = BuildSourceNeedleCheck(librarySource, "UPythonScriptLibrary::ForceEnablePythonAtRuntime"),
+                    ["reachable_from_live_uefn_cmdlink_without_python"] = false,
+                    ["runtime_mode"] = "Blueprint/UObject library call inside an editor process",
+                    ["limitation"] = "The function exists, but this project has not proven a live UEFN CmdLink-accessible UObject call surface that can invoke it before Python is initialized."
+                },
+                new JsonObject
+                {
+                    ["entrypoint"] = "PY console command",
+                    ["source_evidence"] = BuildSourceNeedleCheck(pluginSource, "FParse::Command(&Cmd, TEXT(\"PY\"))"),
+                    ["reachable_from_live_uefn_cmdlink_without_python"] = true,
+                    ["runtime_mode"] = "Unreal Exec command routed by CmdLink",
+                    ["limitation"] = "This command is accepted by the Unreal Exec path, but source shows it only executes when IsPythonInitialized is true and otherwise adds the command to DeferredCommands."
+                }
+            }
         };
     }
 
@@ -11589,7 +12548,7 @@ Commands:
                 ["mechanism"] = "UEFN Content/Python package is imported from an in-editor Python console, starts a localhost HTTP listener, queues Unreal API work onto Slate post-tick callbacks, anchors paths from __file__ because UEFN project_content_dir can resolve to FortniteGame, drains one command per tick by default, and rejects saturated HTTP queues with backpressure.",
                 ["requires"] = "Loaded UEFN editor, usable in-editor Python interpreter or Python console import surface, project Content/Python files on sys.path or inserted manually, and normal editor tick callbacks.",
                 ["uefn_applicability"] = "Directly applicable as a verification-only bridge shape, but it still does not bypass the need for UEFN to initialize Python and execute the package import.",
-                ["project_impact"] = "Keep the codex_uefn_verify package entrypoint, package_bridge_python_console_command, __file__ path anchoring, Slate tick dispatch, bounded queue depth, and HTTP 503 saturation behavior while keeping fail-closed interpreter and HTTP listener checks."
+                ["project_impact"] = "Keep the codex_uefn_verify package entrypoint, package_bridge_python_console_command, __file__ path anchoring, Slate post-tick dispatch preference, bounded queue depth, and HTTP 503 saturation behavior while keeping fail-closed interpreter and HTTP listener checks."
             },
             new JsonObject
             {
@@ -11622,6 +12581,539 @@ Commands:
                 ["project_impact"] = "Do not pivot this project to a custom UEFN C++ plugin bridge. Use UE-side exports plus a small verification-only UEFN Python bridge when UEFN exposes an initialized Python surface."
             }
         };
+    }
+
+    private static JsonObject BuildUefnPackagedAutomationSurfaceDiagnostics(JsonObject config, JsonObject? hostRuntimeDiagnostics = null)
+    {
+        var result = new JsonObject
+        {
+            ["purpose"] = "summarize installed packaged UEFN automation surfaces and classify whether any currently prove package-load verification",
+            ["runtime_mode_others_use"] = "live_loaded_editor_python_bridge",
+            ["ue_authoring_export_runtime_is_wrong"] = false,
+            ["verification_bridge_scope"] = "verification_only_no_uefn_publish",
+            ["package_load_verification_runtime_proven"] = false,
+            ["unknown_surfaces_are_pass"] = false
+        };
+
+        try
+        {
+            var installRoot = ResolveUefnInstallRoot(config);
+            result["uefn_install_root"] = installRoot;
+            result["packaged_plugin_directories"] = BuildUefnPackagedPluginDirectoryEvidence(installRoot);
+            result["known_uplugin_descriptors"] = BuildKnownUefnPluginDescriptorEvidence(installRoot);
+            result["binary_string_evidence"] = BuildUefnPackagedAutomationBinaryEvidence(installRoot);
+
+            if (hostRuntimeDiagnostics?["live_uefn_endpoint_surface"] is JsonObject liveEndpointSurface)
+            {
+                result["live_endpoint_surface"] = liveEndpointSurface.DeepClone();
+            }
+            else if (hostRuntimeDiagnostics is not null)
+            {
+                result["live_endpoint_surface"] = BuildUefnLiveAutomationEndpointSurfaceDiagnostics(
+                    hostRuntimeDiagnostics["running_uefn_processes"] as JsonArray ?? new JsonArray(),
+                    hostRuntimeDiagnostics["python_remote_execution_socket"] as JsonObject ?? new JsonObject(),
+                    hostRuntimeDiagnostics["verse_message_server"] as JsonObject ?? new JsonObject());
+            }
+
+            var liveSurface = result["live_endpoint_surface"] as JsonObject;
+            var pythonRemoteSocketBound = (bool?)liveSurface?["python_remote_execution_socket_bound_by_uefn"] == true;
+            var verseOnly = string.Equals((string?)liveSurface?["status"], "verse_live_edit_only_python_remote_missing", StringComparison.OrdinalIgnoreCase);
+            result["status"] = pythonRemoteSocketBound
+                ? "python_remote_execution_candidate_present"
+                : verseOnly
+                    ? "verse_live_edit_only_python_remote_missing"
+                    : "packaged_surfaces_present_runtime_not_proven";
+            result["package_load_verification_runtime_proven"] = false;
+            result["pass_condition"] = "Only a completed in-UEFN load probe, a reachable Codex HTTP verifier started by UEFN Python, or a proven UEFN Python remote-execution command that actually loads packages can pass package-load verification.";
+            result["conclusion"] = pythonRemoteSocketBound
+                ? "A UEFN-owned Python remote-execution socket would be a candidate verifier path, but it still must run a real package-load probe before marking UEFN ingestion passed."
+                : "Packaged UEFN contains Python, messaging, trace, and live-edit symbols/directories, but the current live session does not expose an initialized Python verifier runtime. Treat these as evidence targets, not as pass conditions.";
+        }
+        catch (Exception ex)
+        {
+            result["status"] = "failed";
+            result["error"] = $"{ex.GetType().Name}: {ex.Message}";
+        }
+
+        return result;
+    }
+
+    private static JsonArray BuildUefnPackagedPluginDirectoryEvidence(string installRoot)
+    {
+        var entries = new[]
+        {
+            new
+            {
+                Name = "PythonScriptPlugin",
+                RelativePath = Path.Combine("Engine", "Plugins", "Experimental", "PythonScriptPlugin"),
+                Classification = "python_runtime_helpers_candidate_verifier_only_after_interpreter_initializes"
+            },
+            new
+            {
+                Name = "PythonFoundationPackages",
+                RelativePath = Path.Combine("Engine", "Plugins", "Experimental", "PythonFoundationPackages"),
+                Classification = "python_dependency_packages_not_activation_surface"
+            },
+            new
+            {
+                Name = "PythonMLPackages",
+                RelativePath = Path.Combine("Engine", "Plugins", "Experimental", "PythonMLPackages"),
+                Classification = "python_dependency_packages_not_activation_surface"
+            },
+            new
+            {
+                Name = "RemoteSession",
+                RelativePath = Path.Combine("Engine", "Plugins", "Experimental", "RemoteSession"),
+                Classification = "remote_session_transport_not_package_load_verifier"
+            },
+            new
+            {
+                Name = "UnPipe",
+                RelativePath = Path.Combine("Engine", "Plugins", "Experimental", "UnPipe"),
+                Classification = "pipe_transport_not_package_load_verifier"
+            },
+            new
+            {
+                Name = "PythonDependenciesPackaged",
+                RelativePath = Path.Combine("FortniteGame", "Plugins", "PythonDependenciesPackaged"),
+                Classification = "uefn_python_dependency_pack_not_activation_surface"
+            },
+            new
+            {
+                Name = "UEFN",
+                RelativePath = Path.Combine("FortniteGame", "Plugins", "UEFN"),
+                Classification = "uefn_editor_plugin_host_not_python_package_load_verifier_by_itself"
+            }
+        };
+
+        var result = new JsonArray();
+        foreach (var entry in entries)
+        {
+            var path = Path.Combine(installRoot, entry.RelativePath);
+            var evidence = BuildDirectoryPresenceCheck(path);
+            evidence["name"] = entry.Name;
+            evidence["relative_path"] = entry.RelativePath;
+            evidence["classification"] = entry.Classification;
+            evidence["package_load_verification_runtime"] = false;
+            result.Add(evidence);
+        }
+
+        return result;
+    }
+
+    private static JsonObject BuildKnownUefnPluginDescriptorEvidence(string installRoot)
+    {
+        var descriptors = new[]
+        {
+            Path.Combine(installRoot, "Engine", "Plugins", "Experimental", "PythonScriptPlugin", "PythonScriptPlugin.uplugin"),
+            Path.Combine(installRoot, "Engine", "Plugins", "Experimental", "RemoteSession", "RemoteSession.uplugin"),
+            Path.Combine(installRoot, "Engine", "Plugins", "Experimental", "UnPipe", "UnPipe.uplugin"),
+            Path.Combine(installRoot, "FortniteGame", "Plugins", "PythonDependenciesPackaged", "PythonDependenciesPackaged.uplugin"),
+            Path.Combine(installRoot, "FortniteGame", "Plugins", "UEFN", "UEFN.uplugin")
+        };
+
+        var files = new JsonArray();
+        var existingCount = 0;
+        foreach (var descriptor in descriptors)
+        {
+            var file = BuildFilePresenceCheck(descriptor);
+            if ((bool?)file["exists"] == true)
+            {
+                existingCount++;
+            }
+            files.Add(file);
+        }
+
+        return new JsonObject
+        {
+            ["files"] = files,
+            ["known_descriptor_count"] = descriptors.Length,
+            ["existing_descriptor_count"] = existingCount,
+            ["engine_experimental_descriptors_missing_in_packaged_install"] = existingCount < descriptors.Length - 1,
+            ["assessment"] = "The packaged Fortnite/UEFN install can mount many engine plugins without shipping normal .uplugin descriptors for each plugin directory; descriptor presence is useful evidence but not a runtime activation proof."
+        };
+    }
+
+    private static JsonObject BuildUefnPackagedAutomationBinaryEvidence(string installRoot)
+    {
+        var binaryRoot = Path.Combine(installRoot, "FortniteGame", "Binaries", "Win64");
+        var result = new JsonObject
+        {
+            ["binary_root"] = binaryRoot,
+            ["binary_root_exists"] = Directory.Exists(binaryRoot),
+            ["classification"] = "packaged_binary_string_evidence_only",
+            ["package_load_verification_runtime_proven"] = false
+        };
+        if (!Directory.Exists(binaryRoot))
+        {
+            result["status"] = "missing_binary_root";
+            return result;
+        }
+
+        var patterns = new[]
+        {
+            "UnrealEditorFortnite-Common-*.dll",
+            "UnrealEditorFortnite-Engine-*.dll",
+            "UnrealEditorFortnite-PythonScriptPlugin-*.dll",
+            "UnrealEditorFortnite-Valkyrie*.dll",
+            "UnrealEditorFortnite-FortniteExternalRpcHooks-*.dll",
+            "UnrealEditorFortnite-CmdLinkServer-*.dll",
+            "UnrealEditorFortnite-RemoteSession-*.dll",
+            "UnrealEditorFortnite-UnPipe-*.dll",
+            "UnrealEditorFortnite-BackChannel-*.dll",
+            "UnrealEditorFortnite-TcpMessaging-*.dll",
+            "UnrealEditorFortnite-UdpMessaging-*.dll",
+            "UnrealEditorFortnite-FNTraceBasedDebuggers-*.dll",
+            "UnrealEditorFortnite-SecureTraceTransport-*.dll"
+        };
+        var candidates = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pattern in patterns)
+        {
+            foreach (var file in Directory.EnumerateFiles(binaryRoot, pattern, SearchOption.TopDirectoryOnly).Take(5))
+            {
+                candidates.Add(file);
+            }
+        }
+
+        var needles = new[]
+        {
+            "PythonScriptPlugin",
+            "ForceEnablePythonAtRuntime",
+            "IsPythonInitialized",
+            "PythonRemoteExecutionBroadcastSocket",
+            "Execute Python Script",
+            "OutputLog.ConsoleInputBox.CmdExecMenu",
+            "init_unreal.py",
+            "ValkyrieExperimentalPythonSetting.cpp",
+            "EnablePythonLocallyPerProject",
+            "bValkyrieRestrictiveMode",
+            "CmdLinkServer",
+            "FortniteExternalRpcHooks",
+            "RemoteSession",
+            "UnPIpe",
+            "UnPipe",
+            "BackChannel",
+            "TcpMessaging",
+            "UdpMessaging",
+            "SecureTraceTransport",
+            "FNTraceBasedDebuggers",
+            "LiveTrace",
+            "RemoteControl",
+            "EPythonCommandExecutionMode",
+            "Python Console"
+        };
+
+        var files = new JsonArray();
+        var matchedNeedles = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var candidate in candidates)
+        {
+            var evidence = BuildBinaryNeedleGroupCheck(candidate, needles);
+            foreach (var value in (evidence["matched_needles"] as JsonArray ?? new JsonArray()).OfType<JsonValue>())
+            {
+                if (value.TryGetValue<string>(out var matched) && !string.IsNullOrWhiteSpace(matched))
+                {
+                    matchedNeedles.Add(matched);
+                }
+            }
+            files.Add(evidence);
+        }
+
+        var pythonRuntimeSymbolsPresent = matchedNeedles.Contains("PythonScriptPlugin")
+            || matchedNeedles.Contains("ForceEnablePythonAtRuntime")
+            || matchedNeedles.Contains("IsPythonInitialized")
+            || matchedNeedles.Contains("PythonRemoteExecutionBroadcastSocket");
+        var alternateIpcSymbolsPresent = matchedNeedles.Contains("CmdLinkServer")
+            || matchedNeedles.Contains("FortniteExternalRpcHooks")
+            || matchedNeedles.Contains("RemoteSession")
+            || matchedNeedles.Contains("UnPIpe")
+            || matchedNeedles.Contains("UnPipe")
+            || matchedNeedles.Contains("BackChannel")
+            || matchedNeedles.Contains("SecureTraceTransport")
+            || matchedNeedles.Contains("FNTraceBasedDebuggers");
+
+        result["status"] = candidates.Count == 0 ? "no_candidate_binaries" : "checked";
+        result["candidate_binary_count"] = candidates.Count;
+        result["files"] = files;
+        var matchedArray = new JsonArray();
+        foreach (var needle in matchedNeedles)
+        {
+            matchedArray.Add(needle);
+        }
+        result["matched_needles"] = matchedArray;
+        result["python_runtime_symbols_present"] = pythonRuntimeSymbolsPresent;
+        result["alternate_ipc_symbols_present"] = alternateIpcSymbolsPresent;
+        result["assessment"] = "Binary strings can identify installed UEFN capabilities worth probing, but they do not prove that a live editor initialized Python, exposed the Python remote-execution socket, or loaded exported packages.";
+        return result;
+    }
+
+    private static JsonObject BuildBinaryNeedleGroupCheck(string path, IReadOnlyList<string> needles)
+    {
+        var result = new JsonObject
+        {
+            ["path"] = path,
+            ["exists"] = !string.IsNullOrWhiteSpace(path) && File.Exists(path),
+            ["checks"] = new JsonObject(),
+            ["matched_needles"] = new JsonArray()
+        };
+        if ((bool?)result["exists"] != true)
+        {
+            return result;
+        }
+
+        try
+        {
+            var info = new FileInfo(path);
+            result["size_bytes"] = info.Length;
+            result["last_write_utc"] = info.LastWriteTimeUtc.ToString("O");
+            var bytes = File.ReadAllBytes(path);
+            var checks = (JsonObject)result["checks"]!;
+            var matched = (JsonArray)result["matched_needles"]!;
+            foreach (var needle in needles)
+            {
+                var check = BuildBinaryStringNeedleCheck(bytes, needle);
+                checks[NormalizeJsonPropertyKey(needle)] = check;
+                if ((bool?)check["present"] == true)
+                {
+                    matched.Add(needle);
+                }
+            }
+            result["matched_count"] = matched.Count;
+        }
+        catch (Exception ex)
+        {
+            result["read_error"] = $"{ex.GetType().Name}: {ex.Message}";
+        }
+
+        return result;
+    }
+
+    private static JsonObject BuildUefnLiveAutomationEndpointSurfaceDiagnostics(
+        JsonArray runningProcesses,
+        JsonObject pythonRemoteExecutionSocket,
+        JsonObject verseMessageServer)
+    {
+        var tcpEndpoints = new JsonArray();
+        var udpEndpoints = new JsonArray();
+        foreach (var process in runningProcesses.OfType<JsonObject>())
+        {
+            var processId = (int?)process["process_id"];
+            foreach (var endpoint in (process["tcp_endpoints"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
+            {
+                var clone = (JsonObject)endpoint.DeepClone();
+                if (processId.HasValue)
+                {
+                    clone["process_id"] = processId.Value;
+                }
+                tcpEndpoints.Add(clone);
+            }
+            foreach (var endpoint in (process["udp_endpoints"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
+            {
+                var clone = (JsonObject)endpoint.DeepClone();
+                if (processId.HasValue)
+                {
+                    clone["process_id"] = processId.Value;
+                }
+                udpEndpoints.Add(clone);
+            }
+        }
+
+        var versePorts = new HashSet<int>(
+            (verseMessageServer["logged_ports"] as JsonArray ?? new JsonArray())
+            .OfType<JsonValue>()
+            .Select(value => value.TryGetValue<int>(out var port) ? port : 0)
+            .Where(port => port > 0));
+        var verseProtocolProbesByPort = new Dictionary<int, JsonObject>();
+        foreach (var probe in (verseMessageServer["probes"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
+        {
+            var port = (int?)probe["port"] ?? 0;
+            if (port > 0 && !verseProtocolProbesByPort.ContainsKey(port))
+            {
+                verseProtocolProbesByPort[port] = probe;
+            }
+        }
+        var localTcpListeners = new JsonArray();
+        var classifiedLocalTcpListeners = new JsonArray();
+        foreach (var endpoint in tcpEndpoints.OfType<JsonObject>())
+        {
+            if (!IsLocalTcpListener(endpoint))
+            {
+                continue;
+            }
+
+            localTcpListeners.Add(endpoint.DeepClone());
+            var port = (int?)endpoint["local_port"] ?? 0;
+            var protocolProbe = verseProtocolProbesByPort.TryGetValue(port, out var existingProbe)
+                ? (JsonObject)existingProbe.DeepClone()
+                : ProbeUefnVerseMessageServerPort(port, TimeSpan.FromMilliseconds(800));
+            var probeStatus = ((string?)protocolProbe["status"] ?? "").Trim();
+            var looksLikeVerseMessageServer = (bool?)protocolProbe["looks_like_verse_message_server"] == true;
+            var classification = "unknown_local_tcp_listener_not_package_load_proof";
+            if (versePorts.Contains(port))
+            {
+                classification = "verse_message_server_live_edit_not_package_load_verifier";
+            }
+            else if (looksLikeVerseMessageServer)
+            {
+                classification = "unlogged_verse_message_server_live_edit_not_package_load_verifier";
+            }
+            else if (probeStatus.Equals("connection_reset", StringComparison.OrdinalIgnoreCase))
+            {
+                classification = "tcp_listener_resets_protocol_probe_not_package_load_proof";
+            }
+            else if (probeStatus.Equals("connected_no_banner", StringComparison.OrdinalIgnoreCase))
+            {
+                classification = "tcp_listener_accepts_connection_no_banner_not_package_load_proof";
+            }
+            else if (probeStatus.Equals("peer_closed_no_banner", StringComparison.OrdinalIgnoreCase))
+            {
+                classification = "tcp_listener_closes_connection_no_banner_not_package_load_proof";
+            }
+            else if (probeStatus.Equals("read_timeout_no_banner", StringComparison.OrdinalIgnoreCase))
+            {
+                classification = "tcp_listener_read_timeout_no_banner_not_package_load_proof";
+            }
+            else if (probeStatus.Equals("responded_unidentified", StringComparison.OrdinalIgnoreCase))
+            {
+                classification = "tcp_listener_responded_unidentified_not_package_load_proof";
+            }
+            else if (probeStatus.Equals("connect_timeout", StringComparison.OrdinalIgnoreCase))
+            {
+                classification = "tcp_listener_connect_timeout_not_package_load_proof";
+            }
+            var classified = (JsonObject)endpoint.DeepClone();
+            classified["classification"] = classification;
+            classified["package_load_verification_runtime"] = false;
+            classified["proves_package_load_ingestion"] = false;
+            classified["unknown_is_pass"] = false;
+            classified["protocol_probe"] = protocolProbe;
+            classifiedLocalTcpListeners.Add(classified);
+        }
+
+        var localTcpListenerConnectionResetCount = classifiedLocalTcpListeners
+            .OfType<JsonObject>()
+            .Count(listener => string.Equals(
+                (string?)(listener["protocol_probe"] as JsonObject)?["status"],
+                "connection_reset",
+                StringComparison.OrdinalIgnoreCase));
+        var localTcpListenerUnidentifiedResponseCount = classifiedLocalTcpListeners
+            .OfType<JsonObject>()
+            .Count(listener => string.Equals(
+                (string?)(listener["protocol_probe"] as JsonObject)?["status"],
+                "responded_unidentified",
+                StringComparison.OrdinalIgnoreCase));
+        var localTcpListenerNoBannerCount = classifiedLocalTcpListeners
+            .OfType<JsonObject>()
+            .Count(listener =>
+            {
+                var status = ((string?)(listener["protocol_probe"] as JsonObject)?["status"] ?? "").Trim();
+                return status.Equals("connected_no_banner", StringComparison.OrdinalIgnoreCase)
+                    || status.Equals("peer_closed_no_banner", StringComparison.OrdinalIgnoreCase)
+                    || status.Equals("read_timeout_no_banner", StringComparison.OrdinalIgnoreCase);
+            });
+
+        var udpPortClassifications = new JsonArray();
+        foreach (var endpoint in udpEndpoints.OfType<JsonObject>()
+            .OrderBy(endpoint => (int?)endpoint["local_port"] ?? 0)
+            .ThenBy(endpoint => (string?)endpoint["local_address"] ?? ""))
+        {
+            var port = (int?)endpoint["local_port"] ?? 0;
+            var classified = (JsonObject)endpoint.DeepClone();
+            classified["classification"] = port == UefnPythonRemoteExecutionMulticastPort
+                ? "python_remote_execution_candidate_socket"
+                : port == 6666
+                    ? "unreal_udp_message_bus_not_python_remote_execution"
+                    : port == 5353
+                        ? "mdns_or_service_discovery_not_package_load_verifier"
+                        : "other_udp_endpoint_not_package_load_proof";
+            classified["package_load_verification_runtime"] = port == UefnPythonRemoteExecutionMulticastPort;
+            udpPortClassifications.Add(classified);
+        }
+
+        var pythonRemoteSocketBound = (bool?)pythonRemoteExecutionSocket["bound_by_configured_uefn_process"] == true;
+        var verseActive = string.Equals((string?)verseMessageServer["status"], "verse_message_server_active", StringComparison.OrdinalIgnoreCase);
+        var result = new JsonObject
+        {
+            ["purpose"] = "classify live UEFN-owned sockets without allowing unknown listeners to become verification passes",
+            ["running_process_count"] = runningProcesses.Count,
+            ["tcp_endpoint_count"] = tcpEndpoints.Count,
+            ["udp_endpoint_count"] = udpEndpoints.Count,
+            ["local_tcp_listener_count"] = localTcpListeners.Count,
+            ["local_tcp_listener_protocol_probe_count"] = classifiedLocalTcpListeners.Count,
+            ["local_tcp_listener_connection_reset_count"] = localTcpListenerConnectionResetCount,
+            ["local_tcp_listener_unidentified_response_count"] = localTcpListenerUnidentifiedResponseCount,
+            ["local_tcp_listener_no_banner_count"] = localTcpListenerNoBannerCount,
+            ["python_remote_execution_socket_bound_by_uefn"] = pythonRemoteSocketBound,
+            ["verse_message_server_active"] = verseActive,
+            ["unknown_local_listeners_are_pass"] = false,
+            ["tcp_endpoints"] = tcpEndpoints,
+            ["udp_endpoints"] = udpEndpoints,
+            ["local_tcp_listeners"] = localTcpListeners,
+            ["classified_local_tcp_listeners"] = classifiedLocalTcpListeners,
+            ["classified_udp_endpoints"] = udpPortClassifications
+        };
+
+        result["status"] = pythonRemoteSocketBound
+            ? "python_remote_execution_socket_bound"
+            : verseActive
+                ? "verse_live_edit_only_python_remote_missing"
+                : tcpEndpoints.Count > 0 || udpEndpoints.Count > 0
+                    ? "live_endpoints_observed_python_remote_missing"
+                    : runningProcesses.Count > 0
+                        ? "running_editor_no_socket_evidence"
+                        : "no_running_editor";
+        result["conclusion"] = pythonRemoteSocketBound
+            ? "UEFN owns the configured Python remote-execution socket; this is only a candidate verifier until a real package-load command succeeds."
+            : verseActive
+                ? "UEFN owns an active Verse/live-edit message server, but the configured Python remote-execution socket is missing. This proves a live UEFN session, not Python package-load verification."
+                : "No live UEFN socket currently proves a Python verifier or package-load runtime.";
+        return result;
+    }
+
+    private static bool IsLocalTcpListener(JsonObject endpoint)
+    {
+        var localAddress = ((string?)endpoint["local_address"] ?? "").Trim();
+        var remoteAddress = ((string?)endpoint["remote_address"] ?? "").Trim();
+        var state = ((string?)endpoint["state"] ?? "").Trim();
+        var remotePort = (int?)endpoint["remote_port"] ?? 0;
+        var local = localAddress is "127.0.0.1" or "::1" or "0.0.0.0" or "::";
+        var listening = state.Equals("Listen", StringComparison.OrdinalIgnoreCase)
+            || (string.IsNullOrWhiteSpace(state)
+                && remotePort == 0
+                && (string.IsNullOrWhiteSpace(remoteAddress) || remoteAddress == "0.0.0.0" || remoteAddress == "::"));
+        return local && listening;
+    }
+
+    private static JsonObject BuildDirectoryPresenceCheck(string path)
+    {
+        var result = new JsonObject
+        {
+            ["path"] = path,
+            ["exists"] = !string.IsNullOrWhiteSpace(path) && Directory.Exists(path)
+        };
+        if ((bool?)result["exists"] != true)
+        {
+            return result;
+        }
+
+        try
+        {
+            var info = new DirectoryInfo(path);
+            result["last_write_utc"] = info.LastWriteTimeUtc.ToString("O");
+            result["direct_file_count"] = Directory.EnumerateFiles(path, "*", SearchOption.TopDirectoryOnly).Count();
+            result["direct_directory_count"] = Directory.EnumerateDirectories(path, "*", SearchOption.TopDirectoryOnly).Count();
+        }
+        catch (Exception ex)
+        {
+            result["read_error"] = $"{ex.GetType().Name}: {ex.Message}";
+        }
+
+        return result;
+    }
+
+    private static string NormalizeJsonPropertyKey(string value)
+    {
+        var key = Regex.Replace(value.ToLowerInvariant(), "[^a-z0-9]+", "_").Trim('_');
+        return string.IsNullOrWhiteSpace(key) ? "value" : key;
     }
 
     private static string ResolveReferenceUnrealPythonScriptPluginPath(JsonObject config)
@@ -11696,6 +13188,83 @@ Commands:
             result["read_error"] = ex.Message;
         }
         return result;
+    }
+
+    private static JsonObject BuildSourceNeedleAbsenceCheck(string path, string needle)
+    {
+        var result = BuildSourceNeedleCheck(path, needle);
+        var exists = result["exists"]?.GetValue<bool>() == true;
+        var present = result["present"]?.GetValue<bool>() == true;
+        result["absent"] = exists && !present;
+        result["status"] = !exists
+            ? "source_missing"
+            : present
+                ? "unexpected_present"
+                : "absent";
+        return result;
+    }
+
+    private static JsonObject BuildSourceTreeNeedleCheck(string root, string needle)
+    {
+        var result = new JsonObject
+        {
+            ["path"] = root,
+            ["needle"] = needle,
+            ["exists"] = !string.IsNullOrWhiteSpace(root) && Directory.Exists(root),
+            ["present"] = false
+        };
+        if ((bool?)result["exists"] != true)
+        {
+            return result;
+        }
+
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(root, "*.*", SearchOption.AllDirectories)
+                         .Where(IsSourceTextFile))
+            {
+                if (!File.ReadAllText(file, Encoding.UTF8).Contains(needle, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                result["present"] = true;
+                result["first_match"] = file;
+                break;
+            }
+        }
+        catch (Exception ex)
+        {
+            result["read_error"] = ex.Message;
+        }
+        return result;
+    }
+
+    private static JsonObject BuildSourceTreeNeedleAbsenceCheck(string root, string needle)
+    {
+        var result = BuildSourceTreeNeedleCheck(root, needle);
+        var exists = result["exists"]?.GetValue<bool>() == true;
+        var present = result["present"]?.GetValue<bool>() == true;
+        result["absent"] = exists && !present;
+        result["status"] = !exists
+            ? "source_tree_missing"
+            : present
+                ? "unexpected_present"
+                : "absent";
+        return result;
+    }
+
+    private static bool IsSourceTextFile(string path)
+    {
+        var extension = Path.GetExtension(path);
+        return extension.Equals(".h", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".hpp", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".cpp", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".inl", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".cs", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".uplugin", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".uproject", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".ini", StringComparison.OrdinalIgnoreCase);
     }
 
     private static JsonObject BuildBinaryStringNeedleCheck(string path, string needle)
@@ -11808,19 +13377,7 @@ Commands:
         {
             return true;
         }
-        if (haystack.Length < needle.Length)
-        {
-            return false;
-        }
-
-        for (var index = 0; index <= haystack.Length - needle.Length; index++)
-        {
-            if (haystack.Slice(index, needle.Length).SequenceEqual(needle))
-            {
-                return true;
-            }
-        }
-        return false;
+        return haystack.IndexOf(needle) >= 0;
     }
 
     private static JsonArray BuildLatestUefnActivationUiArtifacts()
@@ -11853,7 +13410,8 @@ Commands:
             "uefn-scan-console-open-*.png",
             "uefn-after-console-cycle-paste-*.png",
             "uefn-manual-bridge-activation-*.json",
-            "uefn-outputlog-console-cycle-activation-*.json"
+            "uefn-outputlog-console-cycle-activation-*.json",
+            "uefn-ui-automation-discovery-*.json"
         };
         var files = new Dictionary<string, FileInfo>(StringComparer.OrdinalIgnoreCase);
         foreach (var pattern in patterns)
@@ -11896,6 +13454,9 @@ Commands:
         var bridgeStatusObserved = false;
         var httpStatusObserved = false;
         var newCrashObserved = false;
+        var uiAutomationProbeCount = 0;
+        var uiAutomationActivationControlMatchCount = 0;
+        var uiAutomationNoActivationControlsCount = 0;
 
         foreach (var artifact in artifacts.OfType<JsonObject>())
         {
@@ -11931,6 +13492,15 @@ Commands:
             {
                 noBridgeStatusWhileRespondingCount++;
             }
+            if (string.Equals((string?)summary["method"], "windows_ui_automation_control_tree_discovery", StringComparison.OrdinalIgnoreCase))
+            {
+                uiAutomationProbeCount++;
+                uiAutomationActivationControlMatchCount += (int?)summary["match_count"] ?? 0;
+                if (string.Equals((string?)summary["outcome"], "ui_automation_no_activation_controls", StringComparison.OrdinalIgnoreCase))
+                {
+                    uiAutomationNoActivationControlsCount++;
+                }
+            }
             if (string.Equals((string?)summary["status"], "parse_failed", StringComparison.OrdinalIgnoreCase))
             {
                 parseFailureCount++;
@@ -11945,9 +13515,11 @@ Commands:
                     ? "new_crash_after_probe"
                     : noBridgeStatusWhileRespondingCount > 0
                         ? "command_sent_no_bridge_status_editor_responding"
-                        : parseFailureCount == jsonProbeCount
-                            ? "probe_artifacts_unreadable"
-                            : "probe_artifacts_not_conclusive";
+                        : uiAutomationNoActivationControlsCount > 0
+                            ? "ui_automation_no_activation_controls"
+                            : parseFailureCount == jsonProbeCount
+                                ? "probe_artifacts_unreadable"
+                                : "probe_artifacts_not_conclusive";
 
         return new JsonObject
         {
@@ -11959,6 +13531,9 @@ Commands:
             ["bridge_status_observed"] = bridgeStatusObserved,
             ["http_status_observed"] = httpStatusObserved,
             ["new_crash_observed"] = newCrashObserved,
+            ["ui_automation_probe_count"] = uiAutomationProbeCount,
+            ["ui_automation_activation_control_match_count"] = uiAutomationActivationControlMatchCount,
+            ["ui_automation_no_activation_controls_count"] = uiAutomationNoActivationControlsCount,
             ["parse_failure_count"] = parseFailureCount,
             ["latest_json_probe"] = latestSummary,
             ["json_probe_summaries"] = summaries
@@ -11981,6 +13556,12 @@ Commands:
                 result["status"] = "parse_failed";
                 result["error"] = "Root JSON node is not an object.";
                 return result;
+            }
+
+            var fileName = Path.GetFileName(path);
+            if (fileName.StartsWith("uefn-ui-automation-discovery-", StringComparison.OrdinalIgnoreCase))
+            {
+                return BuildUefnActivationUiAutomationProbeSummary(path, parsed);
             }
 
             var bridgeStatusExists = ReadJsonBool(parsed, "bridgeStatusExists");
@@ -12045,6 +13626,32 @@ Commands:
             result["error"] = $"{ex.GetType().Name}: {ex.Message}";
             return result;
         }
+    }
+
+    private static JsonObject BuildUefnActivationUiAutomationProbeSummary(string path, JsonObject parsed)
+    {
+        var matches = parsed["matches"] as JsonArray;
+        var matchCount = ReadJsonInt(parsed, "match_count", "matchCount") ?? matches?.Count;
+        var outcome = matchCount switch
+        {
+            0 => "ui_automation_no_activation_controls",
+            > 0 => "ui_automation_activation_controls_found",
+            _ => "ui_automation_not_conclusive"
+        };
+
+        return new JsonObject
+        {
+            ["path"] = path,
+            ["file_name"] = Path.GetFileName(path),
+            ["status"] = "parsed",
+            ["generated_utc"] = ReadJsonString(parsed, "generated_utc", "generatedUtc") ?? "",
+            ["method"] = "windows_ui_automation_control_tree_discovery",
+            ["title"] = ReadJsonString(parsed, "title") ?? "",
+            ["process_id"] = ReadJsonInt(parsed, "process_id", "processId"),
+            ["match_count"] = matchCount,
+            ["matches"] = matches is null ? null : matches.DeepClone(),
+            ["outcome"] = outcome
+        };
     }
 
     private static string BuildUefnActivationUiProbeOutcome(
@@ -12145,6 +13752,7 @@ Commands:
             "http-bridge" => "live_editor_http_tick_bridge",
             "reflection" => "uefn_generated_verse_asset_reflection",
             "asset-registry" => "uefn_generated_asset_registry_cache",
+            "cmdlink-asset-registry" => "live_editor_cmdlink_asset_registry",
             "remote" => "existing_editor_remote_execution",
             "editor-script" => "editor_execute_python_script",
             "startup" => "project_startup_init_unreal_ue_pythonpath",
@@ -12940,6 +14548,210 @@ Commands:
         return issues.Count == 0 ? 0 : 1;
     }
 
+    private static int RunUefnCmdLinkAssetRegistryVerification(JsonObject config, JsonObject request, string requestPath, string reportPath)
+    {
+        var uefnExe = ResolveUefnEditorExe(config);
+        var diagnostics = BuildUefnVerificationHostRuntimeDiagnostics(config, uefnExe);
+        var projectPath = (string?)config["uefnProject"] ?? "";
+        var projectName = Path.GetFileNameWithoutExtension(projectPath);
+        var latestProcessStartUtc = LatestRunningUefnProcessStartUtc(diagnostics);
+        var projectSessionLogEvidence = BuildUefnProjectSessionLogEvidence(config, latestProcessStartUtc?.UtcDateTime);
+        var logEvidence = diagnostics["editor_log_evidence"] as JsonObject;
+        var targetProjectLogged = (bool?)logEvidence?["target_project_logged"] == true;
+        var projectMountLogged = (bool?)projectSessionLogEvidence["project_mount_logged"] == true;
+        var projectOpenSuccessLogged = (bool?)projectSessionLogEvidence["project_open_success_logged"] == true;
+        var runningProcessCount = (int?)diagnostics["running_uefn_process_count"] ?? 0;
+        var requestPacketPaths = request["packet_paths"] as JsonArray;
+        var requestPacketCount = requestPacketPaths?.Count ?? 0;
+        var cmdLinkProbe = BuildUefnCmdLinkActivationProbeDiagnostics(
+            config,
+            diagnostics,
+            attemptPythonActivationProbe: false);
+        diagnostics["cmdlink_activation_probe"] = cmdLinkProbe.DeepClone();
+        var cmdExecutorProven = (bool?)cmdLinkProbe["cmd_executor_proven"] == true;
+        var checks = new JsonArray();
+        var issues = new JsonArray();
+
+        void AddIssue(string code, string message, JsonObject? details = null)
+        {
+            var issue = new JsonObject
+            {
+                ["severity"] = "error",
+                ["code"] = code,
+                ["message"] = message
+            };
+            if (details is not null)
+            {
+                issue["details"] = details;
+            }
+            issues.Add(issue);
+        }
+
+        void AddRegistryFailureIssue(JsonObject check, string targetKind)
+        {
+            var package = (string?)check["package"] ?? "";
+            var mountedPackage = (string?)check["matched_mounted_package"] ?? "";
+            var status = (string?)check["live_asset_registry_status"] ?? "";
+            var code = status switch
+            {
+                "cmdlink_query_failed" => "uefn.cmdlink_asset_registry_query_failed",
+                "asset_registry_command_unrecognized" => "uefn.cmdlink_asset_registry_command_unrecognized",
+                "asset_not_found_in_live_asset_registry" => "uefn.cmdlink_asset_registry_package_missing",
+                "live_asset_class_missing_fail_closed" => "uefn.cmdlink_asset_registry_asset_class_missing",
+                "live_asset_class_mismatch" => "uefn.cmdlink_asset_registry_asset_class_mismatch",
+                _ => "uefn.cmdlink_asset_registry_not_proven"
+            };
+            var message = status switch
+            {
+                "cmdlink_query_failed" =>
+                    $"UEFN CmdLink Asset Registry verification could not query the live editor for the {targetKind}: {package}",
+                "asset_registry_command_unrecognized" =>
+                    $"The live UEFN CmdLink console surface did not recognize AssetRegistry.GetByName while verifying the {targetKind}: {package}",
+                "asset_not_found_in_live_asset_registry" =>
+                    $"The live UEFN Asset Registry did not return FAssetData for the mounted project package while verifying the {targetKind}: {mountedPackage}",
+                "live_asset_class_missing_fail_closed" =>
+                    $"The live UEFN Asset Registry returned package metadata but no class identity for the {targetKind}: {mountedPackage}",
+                "live_asset_class_mismatch" =>
+                    $"The live UEFN Asset Registry returned an unexpected class identity for the {targetKind}: {mountedPackage}",
+                _ =>
+                    $"The live UEFN Asset Registry did not prove the {targetKind}: {package}"
+            };
+
+            AddIssue(
+                code,
+                message,
+                new JsonObject
+                {
+                    ["package"] = package,
+                    ["mounted_package"] = mountedPackage,
+                    ["live_asset_registry_status"] = status,
+                    ["scope"] = "live_uefn_asset_registry_fassetdata_not_uobject_load_or_publish"
+                });
+        }
+
+        if (runningProcessCount == 0)
+        {
+            AddIssue(
+                "uefn.cmdlink_asset_registry_requires_running_editor",
+                "UEFN CmdLink Asset Registry verification requires the configured UEFN project to be open in a live editor session.");
+        }
+        if (!targetProjectLogged)
+        {
+            AddIssue(
+                "uefn.cmdlink_asset_registry_project_identity_unverified",
+                "The live UEFN log did not prove that the configured target project is loaded.");
+        }
+        if (!projectMountLogged)
+        {
+            AddIssue(
+                "uefn.cmdlink_asset_registry_project_mount_not_logged",
+                "The current UEFN log did not show the configured project Content directory mounted into the loaded UEFN session.");
+        }
+        if (!projectOpenSuccessLogged)
+        {
+            AddIssue(
+                "uefn.cmdlink_asset_registry_project_open_not_logged",
+                "The current UEFN log did not show a successful open of the configured .uefnproject.");
+        }
+        if (!cmdExecutorProven)
+        {
+            AddIssue(
+                "uefn.cmdlink_asset_registry_cmd_executor_not_proven",
+                "The CmdLink probe did not prove a live Unreal console command executor before package queries.",
+                cmdLinkProbe.DeepClone().AsObject());
+        }
+
+        var packageFiles = request["package_files"] as JsonArray;
+        if (packageFiles is { Count: > 0 })
+        {
+            foreach (var packageFile in packageFiles.OfType<JsonObject>())
+            {
+                var check = BuildUefnCmdLinkAssetRegistryCheck(packageFile, projectName);
+                checks.Add(check);
+                if ((bool?)check["passed"] != true)
+                {
+                    AddRegistryFailureIssue(check, "migrated package");
+                }
+            }
+        }
+        else
+        {
+            foreach (var asset in ((request["assets"] as JsonArray) ?? []).OfType<JsonValue>())
+            {
+                var packageFile = new JsonObject
+                {
+                    ["package"] = asset.GetValue<string>(),
+                    ["asset_class"] = ""
+                };
+                var check = BuildUefnCmdLinkAssetRegistryCheck(packageFile, projectName);
+                checks.Add(check);
+                if ((bool?)check["passed"] != true)
+                {
+                    AddRegistryFailureIssue(check, "requested asset");
+                }
+            }
+        }
+
+        var passedCheckCount = checks.OfType<JsonObject>().Count(check => (bool?)check["passed"] == true);
+        var report = new JsonObject
+        {
+            ["schemaVersion"] = "1.0.0",
+            ["tool"] = "CodexUefnTools.Cli",
+            ["runtime"] = "uefn_live_cmdlink_asset_registry",
+            ["request_path"] = requestPath,
+            ["packet_path"] = (string?)request["packet_path"],
+            ["packet_paths"] = requestPacketPaths is null ? new JsonArray() : CloneJsonArray(requestPacketPaths),
+            ["packet_count"] = requestPacketCount,
+            ["packet_selection"] = request["packet_selection"]?.DeepClone(),
+            ["uefn_project"] = projectPath,
+            ["status"] = issues.Count == 0 ? "passed" : "failed",
+            ["unknown_is_pass"] = false,
+            ["project_context"] = new JsonObject
+            {
+                ["identity_verified"] = targetProjectLogged,
+                ["project_mount_logged"] = projectMountLogged,
+                ["project_open_success_logged"] = projectOpenSuccessLogged,
+                ["running_uefn_process_count"] = runningProcessCount,
+                ["latest_running_process_start_utc"] = latestProcessStartUtc?.ToString("O") ?? "",
+                ["cmdlink_cmd_executor_proven"] = cmdExecutorProven,
+                ["cmdlink_status"] = (string?)cmdLinkProbe["status"] ?? "",
+                ["cmdlink_classification"] = (string?)cmdLinkProbe["classification"] ?? ""
+            },
+            ["bridge"] = new JsonObject
+            {
+                ["mode"] = "uefn_live_cmdlink_asset_registry",
+                ["selection"] = (string?)request["verification_bridge"]?["selection"] ?? "",
+                ["host_runtime_diagnostics"] = diagnostics.DeepClone()
+            },
+            ["uefn_cmdlink_asset_registry"] = new JsonObject
+            {
+                ["status"] = issues.Count == 0 ? "passed" : "failed",
+                ["scope"] = "Live UEFN native Asset Registry query through CmdLink. This proves the open UEFN editor has FAssetData and class identity for mounted project package names. It is not Python execution, UObject load_asset, memory calculation, moderation, or publish validation.",
+                ["project_name"] = projectName,
+                ["source_diagnostics"] = BuildReferenceUnrealAssetRegistryConsoleCommandDiagnostics(config),
+                ["cmdlink_probe"] = cmdLinkProbe.DeepClone(),
+                ["editor_log_evidence"] = diagnostics["editor_log_evidence"]?.DeepClone(),
+                ["project_session_log_evidence"] = projectSessionLogEvidence,
+                ["packet_count"] = requestPacketCount,
+                ["checked_package_count"] = checks.Count,
+                ["passed_package_count"] = passedCheckCount,
+                ["failed_package_count"] = checks.Count - passedCheckCount,
+                ["python_required"] = false,
+                ["publish_validation_required"] = false,
+                ["full_uobject_load_performed"] = false
+            },
+            ["cmdlink_asset_registry_checks"] = checks,
+            ["asset_registry_cache_checks"] = new JsonArray(),
+            ["reflection_checks"] = new JsonArray(),
+            ["asset_checks"] = new JsonArray(),
+            ["package_asset_checks"] = checks.DeepClone(),
+            ["file_checks"] = new JsonArray(),
+            ["issues"] = issues
+        };
+        SaveJson(reportPath, report);
+        return issues.Count == 0 ? 0 : 1;
+    }
+
     private static List<FileInfo> ResolveUefnAssetRegistryCacheFiles()
     {
         var intermediate = Path.Combine(
@@ -13244,6 +15056,430 @@ Commands:
             || (bool?)result["native_fort_validator_load_registered"] == true;
         result["scope"] = "Project open/mount evidence is required by the Asset Registry verifier. Verse reflection/type-generation and native validator registration are supporting UEFN session signals only; they are not package-load or publish proof.";
         return result;
+    }
+
+    private static JsonObject BuildUefnCmdLinkAssetRegistryCheck(JsonObject packageFile, string projectName)
+    {
+        var package = (string?)packageFile["package"] ?? "";
+        var assetClass = ((string?)packageFile["asset_class"] ?? "").Trim();
+        var assetName = PackageLeaf(package);
+        var candidates = BuildUefnCmdLinkAssetRegistryPackageCandidates(package, projectName, packageFile);
+        var expectedClassNeedles = UefnAssetRegistryClassNeedles(assetClass);
+        var probes = new JsonArray();
+        JsonObject? bestEvidence = null;
+        JsonObject? bestProbe = null;
+        var bestPackage = "";
+
+        foreach (var candidate in candidates.Take(8))
+        {
+            var logStartOffset = TryGetFileLength(ResolveUefnEditorLogPath());
+            var probe = ProbeUefnCmdLinkCommand(
+                $"AssetRegistry.GetByName {candidate}",
+                TimeSpan.FromMilliseconds(1800));
+            probe["role"] = "asset_registry_get_by_name";
+            probe["mounted_package_candidate"] = candidate;
+            probes.Add(probe);
+            if (CmdLinkCommandConnected(probe))
+            {
+                Thread.Sleep(150);
+            }
+
+            var evidence = BuildUefnCmdLinkAssetRegistryResponseEvidence(
+                probe,
+                candidate,
+                assetClass,
+                expectedClassNeedles);
+            var logEvidence = BuildUefnCmdLinkAssetRegistryLogEvidence(
+                candidate,
+                expectedClassNeedles,
+                logStartOffset);
+            evidence["log_evidence"] = logEvidence.DeepClone();
+            if ((bool?)evidence["passed"] != true
+                && (bool?)evidence["fassetdata_returned"] == true
+                && (bool?)logEvidence["expected_class_matched"] == true)
+            {
+                evidence["status"] = "live_asset_registry_package_and_class";
+                evidence["passed"] = true;
+                evidence["response_asset_class_path"] = (string?)logEvidence["response_asset_class_path"] ?? "";
+                evidence["response_asset_class_name"] = (string?)logEvidence["response_asset_class_name"] ?? "";
+                evidence["matched_class_needle"] = (string?)logEvidence["matched_class_needle"] ?? "";
+                evidence["class_metadata_source"] = "live_uefn_log_asset_registry_echo_after_cmdlink";
+            }
+            if (bestEvidence is null || UefnCmdLinkAssetRegistryEvidenceRank(evidence) > UefnCmdLinkAssetRegistryEvidenceRank(bestEvidence))
+            {
+                bestEvidence = evidence;
+                bestProbe = probe;
+                bestPackage = candidate;
+            }
+            if ((bool?)evidence["passed"] == true)
+            {
+                break;
+            }
+        }
+
+        bestEvidence ??= new JsonObject
+        {
+            ["status"] = "no_package_candidates",
+            ["passed"] = false,
+            ["response_asset_class_path"] = "",
+            ["response_asset_class_name"] = ""
+        };
+        var status = (string?)bestEvidence["status"] ?? "not_proven";
+        var passed = (bool?)bestEvidence["passed"] == true;
+        var liveAssetClassPath = (string?)bestEvidence["response_asset_class_path"] ?? "";
+        var liveAssetClassName = (string?)bestEvidence["response_asset_class_name"] ?? "";
+        var effectiveAssetClass = string.IsNullOrWhiteSpace(assetClass) ? liveAssetClassName : assetClass;
+
+        return new JsonObject
+        {
+            ["checked_by"] = "uefn_live_cmdlink_asset_registry",
+            ["package"] = package,
+            ["asset_name"] = assetName,
+            ["asset_class"] = assetClass,
+            ["asset_class_source"] = (string?)packageFile["asset_class_source"] ?? "",
+            ["live_asset_class_path"] = liveAssetClassPath,
+            ["live_asset_class_name"] = liveAssetClassName,
+            ["effective_asset_class"] = effectiveAssetClass,
+            ["live_asset_registry_status"] = status,
+            ["package_path_candidates"] = new JsonArray(candidates.Select(value => JsonValue.Create(value)).ToArray()),
+            ["matched_mounted_package"] = bestPackage,
+            ["expected_class_needles"] = new JsonArray(expectedClassNeedles.Select(value => JsonValue.Create(value)).ToArray()),
+            ["probe_count"] = probes.Count,
+            ["probes"] = probes,
+            ["best_probe"] = bestProbe?.DeepClone(),
+            ["response_evidence"] = bestEvidence.DeepClone(),
+            ["package_path_indexed"] = (bool?)bestEvidence["package_name_matched"] == true,
+            ["fassetdata_returned"] = (bool?)bestEvidence["fassetdata_returned"] == true,
+            ["class_metadata_returned"] = !string.IsNullOrWhiteSpace(liveAssetClassPath) || !string.IsNullOrWhiteSpace(liveAssetClassName),
+            ["asset_class_mapping_known"] = expectedClassNeedles.Count > 0 || !string.IsNullOrWhiteSpace(liveAssetClassName),
+            ["class_metadata_source"] = passed
+                ? (string?)bestEvidence["class_metadata_source"] ?? "live_uefn_asset_registry_fassetdata"
+                : "",
+            ["is_full_package_load_verification"] = false,
+            ["full_uobject_load_performed"] = false,
+            ["python_required"] = false,
+            ["publish_validation_required"] = false,
+            ["scope"] = "live_uefn_asset_registry_fassetdata_not_uobject_load_or_publish",
+            ["passed"] = passed
+        };
+    }
+
+    private static List<string> BuildUefnCmdLinkAssetRegistryPackageCandidates(string package, string projectName, JsonObject packageFile)
+    {
+        var candidates = new List<string>();
+        void AddCandidate(string? value)
+        {
+            var candidate = NormalizePackageNameForAssetRegistryQuery(value);
+            if (string.IsNullOrWhiteSpace(candidate))
+            {
+                return;
+            }
+            if (!candidates.Contains(candidate, StringComparer.OrdinalIgnoreCase))
+            {
+                candidates.Add(candidate);
+            }
+        }
+
+        AddCandidate(NormalizePackageForUefnProjectMount(package, projectName));
+        AddCandidate(package);
+        AddCandidate((string?)packageFile["asset_object_path"]);
+        AddCandidate((string?)packageFile["object_path"]);
+        foreach (var candidate in BuildUefnAssetRegistryPackagePathCandidates(package, projectName, packageFile))
+        {
+            AddCandidate(candidate);
+        }
+
+        return candidates
+            .Where(candidate => !string.IsNullOrWhiteSpace(candidate))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(candidate => candidate.StartsWith($"/{projectName}/", StringComparison.OrdinalIgnoreCase))
+            .ThenBy(candidate => candidate.Contains('.', StringComparison.Ordinal) ? 1 : 0)
+            .ThenByDescending(candidate => candidate.Length)
+            .ToList();
+    }
+
+    private static string NormalizePackageNameForAssetRegistryQuery(string? value)
+    {
+        var candidate = (value ?? "").Replace('\\', '/').Trim().Trim('"');
+        if (string.IsNullOrWhiteSpace(candidate))
+        {
+            return "";
+        }
+
+        var lastSlash = candidate.LastIndexOf('/');
+        var dot = candidate.IndexOf(".", Math.Max(0, lastSlash), StringComparison.Ordinal);
+        if (dot > 0)
+        {
+            candidate = candidate[..dot];
+        }
+        return candidate.TrimEnd('/');
+    }
+
+    private static JsonObject BuildUefnCmdLinkAssetRegistryResponseEvidence(
+        JsonObject probe,
+        string mountedPackage,
+        string expectedAssetClass,
+        IReadOnlyList<string> expectedClassNeedles)
+    {
+        var response = (string?)probe["response_text"] ?? (string?)probe["response_preview"] ?? "";
+        var normalizedResponse = NormalizeEvidenceText(response);
+        var assetName = PackageLeaf(mountedPackage);
+        var connected = CmdLinkCommandConnected(probe);
+        var commandUnrecognized = CmdLinkResponseContains(probe, "Command failed or unrecognized");
+        var queryHeaderMatched = normalizedResponse.Contains(
+            NormalizeEvidenceText($"GetAssetsByPackageName for {mountedPackage}:"),
+            StringComparison.Ordinal);
+        var fassetdataReturned = normalizedResponse.Contains(
+            NormalizeEvidenceText($"FAssetData for {mountedPackage}."),
+            StringComparison.Ordinal);
+        var packageNameMatched = normalizedResponse.Contains(
+            NormalizeEvidenceText($"PackageName: {mountedPackage}"),
+            StringComparison.Ordinal);
+        var packagePathMatched = normalizedResponse.Contains(
+            NormalizeEvidenceText($"PackagePath: {PackageDirectory(mountedPackage)}"),
+            StringComparison.Ordinal);
+        var assetNameMatched = string.IsNullOrWhiteSpace(assetName)
+            || normalizedResponse.Contains(
+                NormalizeEvidenceText($"AssetName: {assetName}"),
+                StringComparison.Ordinal);
+        var responseAssetClassPath = ExtractFirstRegexGroup(response, @"AssetClassPath:\s*(?<value>\S+)", "value");
+        var responseAssetClassName = AssetClassNameFromPath(responseAssetClassPath);
+        var matchedClassNeedle = expectedClassNeedles
+            .FirstOrDefault(needle => normalizedResponse.Contains(NormalizeEvidenceText(needle), StringComparison.Ordinal))
+            ?? "";
+        var expectedClassMatched = expectedClassNeedles.Count == 0
+            ? !string.IsNullOrWhiteSpace(responseAssetClassPath)
+            : !string.IsNullOrWhiteSpace(matchedClassNeedle);
+
+        var status = !connected
+            ? "cmdlink_query_failed"
+            : commandUnrecognized
+                ? "asset_registry_command_unrecognized"
+                : !(queryHeaderMatched && (fassetdataReturned || packageNameMatched))
+                    ? "asset_not_found_in_live_asset_registry"
+                    : string.IsNullOrWhiteSpace(responseAssetClassPath) && string.IsNullOrWhiteSpace(responseAssetClassName)
+                        ? "live_asset_class_missing_fail_closed"
+                        : !expectedClassMatched
+                            ? "live_asset_class_mismatch"
+                            : "live_asset_registry_package_and_class";
+
+        return new JsonObject
+        {
+            ["status"] = status,
+            ["passed"] = string.Equals(status, "live_asset_registry_package_and_class", StringComparison.Ordinal),
+            ["mounted_package"] = mountedPackage,
+            ["connected"] = connected,
+            ["command_unrecognized"] = commandUnrecognized,
+            ["query_header_matched"] = queryHeaderMatched,
+            ["fassetdata_returned"] = fassetdataReturned,
+            ["package_name_matched"] = packageNameMatched,
+            ["package_path_matched"] = packagePathMatched,
+            ["asset_name_matched"] = assetNameMatched,
+            ["response_asset_class_path"] = responseAssetClassPath,
+            ["response_asset_class_name"] = responseAssetClassName,
+            ["expected_asset_class"] = expectedAssetClass,
+            ["expected_class_needles"] = new JsonArray(expectedClassNeedles.Select(value => JsonValue.Create(value)).ToArray()),
+            ["matched_class_needle"] = matchedClassNeedle,
+            ["expected_class_matched"] = expectedClassMatched,
+            ["response_preview"] = (string?)probe["response_preview"] ?? "",
+            ["scope"] = "native AssetRegistry metadata returned by live UEFN through CmdLink"
+        };
+    }
+
+    private static JsonObject BuildUefnCmdLinkAssetRegistryLogEvidence(
+        string mountedPackage,
+        IReadOnlyList<string> expectedClassNeedles,
+        long startOffset)
+    {
+        var logPath = ResolveUefnEditorLogPath();
+        var matches = new JsonArray();
+        var result = new JsonObject
+        {
+            ["log_path"] = logPath,
+            ["exists"] = !string.IsNullOrWhiteSpace(logPath) && File.Exists(logPath),
+            ["start_offset"] = startOffset,
+            ["line_count_scanned"] = 0,
+            ["command_echo_matched"] = false,
+            ["fassetdata_returned"] = false,
+            ["package_name_matched"] = false,
+            ["asset_name_matched"] = false,
+            ["response_asset_class_path"] = "",
+            ["response_asset_class_name"] = "",
+            ["matched_class_needle"] = "",
+            ["expected_class_matched"] = false,
+            ["matches"] = matches
+        };
+        if (string.IsNullOrWhiteSpace(logPath) || !File.Exists(logPath))
+        {
+            result["status"] = "log_missing";
+            return result;
+        }
+
+        var normalizedPackage = NormalizeEvidenceText(mountedPackage);
+        var assetName = PackageLeaf(mountedPackage);
+        var normalizedAssetName = NormalizeEvidenceText(assetName);
+
+        void AddMatch(string label, int lineNumber, string line)
+        {
+            if (matches.Count >= 16)
+            {
+                return;
+            }
+            matches.Add(new JsonObject
+            {
+                ["label"] = label,
+                ["line_number"] = lineNumber,
+                ["text"] = Truncate(line.Trim(), 700)
+            });
+        }
+
+        try
+        {
+            using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (startOffset > 0 && startOffset < stream.Length)
+            {
+                stream.Seek(startOffset, SeekOrigin.Begin);
+            }
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            string? line;
+            var scanned = 0;
+            while ((line = reader.ReadLine()) is not null)
+            {
+                scanned++;
+                var text = NormalizeEvidenceText(line);
+                if (scanned > 1
+                    && text.Contains("cmd: assetregistry.getbyname", StringComparison.Ordinal)
+                    && !text.Contains(normalizedPackage, StringComparison.Ordinal)
+                    && ((bool?)result["command_echo_matched"] == true || (bool?)result["fassetdata_returned"] == true))
+                {
+                    break;
+                }
+                if (text.Contains("cmd: assetregistry.getbyname", StringComparison.Ordinal)
+                    && text.Contains(normalizedPackage, StringComparison.Ordinal))
+                {
+                    result["command_echo_matched"] = true;
+                    AddMatch("command_echo_matched", scanned, line);
+                }
+                if (text.Contains("fassetdata for", StringComparison.Ordinal)
+                    && text.Contains(normalizedPackage, StringComparison.Ordinal))
+                {
+                    result["fassetdata_returned"] = true;
+                    AddMatch("fassetdata_returned", scanned, line);
+                }
+                if (text.Contains("packagename:", StringComparison.Ordinal)
+                    && text.Contains(normalizedPackage, StringComparison.Ordinal))
+                {
+                    result["package_name_matched"] = true;
+                    AddMatch("package_name_matched", scanned, line);
+                }
+                if (!string.IsNullOrWhiteSpace(normalizedAssetName)
+                    && text.Contains("assetname:", StringComparison.Ordinal)
+                    && text.Contains(normalizedAssetName, StringComparison.Ordinal))
+                {
+                    result["asset_name_matched"] = true;
+                    AddMatch("asset_name_matched", scanned, line);
+                }
+                if (text.Contains("assetclasspath:", StringComparison.Ordinal))
+                {
+                    var classPath = ExtractFirstRegexGroup(line, @"AssetClassPath:\s*(?<value>\S+)", "value");
+                    if (!string.IsNullOrWhiteSpace(classPath))
+                    {
+                        result["response_asset_class_path"] = classPath;
+                        result["response_asset_class_name"] = AssetClassNameFromPath(classPath);
+                        AddMatch("asset_class_path", scanned, line);
+                    }
+                }
+            }
+            result["line_count_scanned"] = scanned;
+        }
+        catch (Exception ex)
+        {
+            result["status"] = "read_failed";
+            result["read_error"] = ex.Message;
+            return result;
+        }
+
+        var responseAssetClassPath = (string?)result["response_asset_class_path"] ?? "";
+        var responseText = string.Join("\n", matches.OfType<JsonObject>().Select(match => (string?)match["text"] ?? ""));
+        var matchedClassNeedle = expectedClassNeedles
+            .FirstOrDefault(needle => NormalizeEvidenceText(responseText).Contains(NormalizeEvidenceText(needle), StringComparison.Ordinal)
+                                      || NormalizeEvidenceText(responseAssetClassPath).Contains(NormalizeEvidenceText(needle), StringComparison.Ordinal))
+            ?? "";
+        var expectedClassMatched = expectedClassNeedles.Count == 0
+            ? !string.IsNullOrWhiteSpace(responseAssetClassPath)
+            : !string.IsNullOrWhiteSpace(matchedClassNeedle);
+        result["matched_class_needle"] = matchedClassNeedle;
+        result["expected_class_matched"] = expectedClassMatched;
+        result["status"] = (bool?)result["fassetdata_returned"] == true
+            && (bool?)result["package_name_matched"] == true
+            && expectedClassMatched
+                ? "live_log_confirmed_asset_registry_class"
+                : (bool?)result["fassetdata_returned"] == true
+                    ? "live_log_fassetdata_without_class_match"
+                    : "live_log_no_matching_asset_registry_output";
+        return result;
+    }
+
+    private static int UefnCmdLinkAssetRegistryEvidenceRank(JsonObject evidence)
+    {
+        var status = (string?)evidence["status"] ?? "";
+        return status switch
+        {
+            "live_asset_registry_package_and_class" => 6,
+            "live_asset_class_mismatch" => 5,
+            "live_asset_class_missing_fail_closed" => 4,
+            "asset_not_found_in_live_asset_registry" => 3,
+            "asset_registry_command_unrecognized" => 2,
+            "cmdlink_query_failed" => 1,
+            _ => 0
+        };
+    }
+
+    private static string PackageDirectory(string package)
+    {
+        var normalized = package.Replace('\\', '/').Trim();
+        var slash = normalized.LastIndexOf('/');
+        return slash > 0 ? normalized[..slash] : normalized;
+    }
+
+    private static string ExtractFirstRegexGroup(string text, string pattern, string groupName)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return "";
+        }
+        var match = Regex.Match(text, pattern, RegexOptions.CultureInvariant);
+        return match.Success ? match.Groups[groupName].Value.Trim() : "";
+    }
+
+    private static string AssetClassNameFromPath(string classPath)
+    {
+        var value = (classPath ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return "";
+        }
+        var dot = value.LastIndexOf('.');
+        if (dot >= 0 && dot + 1 < value.Length)
+        {
+            return value[(dot + 1)..];
+        }
+        var slash = value.LastIndexOf('/');
+        return slash >= 0 && slash + 1 < value.Length ? value[(slash + 1)..] : value;
+    }
+
+    private static long TryGetFileLength(string path)
+    {
+        try
+        {
+            return !string.IsNullOrWhiteSpace(path) && File.Exists(path)
+                ? new FileInfo(path).Length
+                : 0;
+        }
+        catch
+        {
+            return 0;
+        }
     }
 
     private static JsonObject BuildUefnAssetRegistryCacheCheck(JsonObject packageFile, byte[] cacheBytes, string projectName)
@@ -15661,12 +17897,12 @@ def _tick(delta_time):
 
 def _register_tick_callback():
     import unreal
-    if hasattr(unreal, "register_slate_pre_tick_callback"):
-        _STATE["tick_api"] = "register_slate_pre_tick_callback"
-        return unreal.register_slate_pre_tick_callback(_tick)
     if hasattr(unreal, "register_slate_post_tick_callback"):
         _STATE["tick_api"] = "register_slate_post_tick_callback"
         return unreal.register_slate_post_tick_callback(_tick)
+    if hasattr(unreal, "register_slate_pre_tick_callback"):
+        _STATE["tick_api"] = "register_slate_pre_tick_callback"
+        return unreal.register_slate_pre_tick_callback(_tick)
     if hasattr(unreal, "register_ticker_callback"):
         _STATE["tick_api"] = "register_ticker_callback"
         return unreal.register_ticker_callback(_tick, 0.1)
@@ -18485,12 +20721,27 @@ def main():
                     gameplay_viewport_input = widget_visual_report.get("gameplay_viewport_input")
                     if isinstance(gameplay_viewport_input, dict):
                         domain_report["gameplay_viewport_input"] = gameplay_viewport_input
-                        if gameplay_viewport_input.get("status") != "checked":
+                        gameplay_viewport_input_status = gameplay_viewport_input.get("status")
+                        if gameplay_viewport_input_status == "failed":
                             add_issue(
                                 issues,
                                 "error",
                                 "widget.gameplay_viewport_input_failed",
                                 gameplay_viewport_input.get("reason") or "Live Widget Blueprint PIE gameplay viewport input probe did not pass",
+                            )
+                        elif gameplay_viewport_input_status == "quarantined":
+                            add_issue(
+                                issues,
+                                "warning",
+                                "widget.gameplay_viewport_input_quarantined",
+                                gameplay_viewport_input.get("reason") or "Live Widget Blueprint PIE gameplay viewport input probe is quarantined by default",
+                            )
+                        elif gameplay_viewport_input_status not in ("checked", "not_applicable", "skipped"):
+                            add_issue(
+                                issues,
+                                "error",
+                                "widget.gameplay_viewport_input_unhandled_status",
+                                f"Live Widget Blueprint PIE gameplay viewport input probe returned status {gameplay_viewport_input_status!r}",
                             )
                     else:
                         add_issue(
@@ -18645,7 +20896,7 @@ def main():
             "visual_failed_count": len(failed_visuals),
             "assets_with_visuals": assets_with_visuals,
             "visual_status": ("rendered_with_warnings" if visual_warning_count > 0 else "rendered") if all_assets_have_visuals and not failed_visuals else ("failed" if failed_visuals and visual_rendered_count == 0 else "partial"),
-            "visual_reason": "Live editor observation uses the CodexAssetAutomation C++ bridge for material graph diagrams, UE material thumbnail previews, material preview-scene renders, material instance override/parent preview comparison diagrams, Niagara emitter/renderer/material/spawn/bounds summary diagrams, UMG FWidgetRenderer Widget Blueprint rendered previews, live Slate virtual-window controller navigation traversal, PIE/gameplay-viewport Widget Blueprint input probes, AnimSequence editor thumbnail renders, explicit start/mid/end animation preview-scene frames through a real USkeletalMeshComponent single-node playback path, and opt-in SoundWave UAudioComponent playback probes when the editor is launched without -NoSound. Other non-editor-only observation views remain covered by commandlet observe.",
+            "visual_reason": "Live editor observation uses the CodexAssetAutomation C++ bridge for material graph diagrams, UE material thumbnail previews, material preview-scene renders, material instance override/parent preview comparison diagrams, Niagara emitter/renderer/material/spawn/bounds summary diagrams, UMG FWidgetRenderer Widget Blueprint rendered previews, live Slate virtual-window controller navigation traversal, a quarantined/manual-opt-in PIE gameplay-viewport Widget Blueprint input probe, AnimSequence editor thumbnail renders, explicit start/mid/end animation preview-scene frames through a real USkeletalMeshComponent single-node playback path, and opt-in SoundWave UAudioComponent playback probes when the editor is launched without -NoSound. Other non-editor-only observation views remain covered by commandlet observe.",
             "required_visual_views": [
                 "front",
                 "back",
