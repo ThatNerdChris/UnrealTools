@@ -16,7 +16,7 @@ Pair visual observations with numeric measurements. Record before/after state fo
 Bounds, pivots, scale, triangles, vertices, UV channels, lightmap channel, collision primitives, LOD count, texture dimensions, material compile status, skeleton/weight status, audio/widget domain metrics.
 
 ## Validators
-Errors block export. Warnings require review. Unknowns require waiver or further tooling. UE validity and UEFN validity are separate gates.
+Errors block export. Warnings require review. Unknowns require waiver or further tooling. UE validity and UEFN validity are separate gates. Unknown scans must recurse through nested objects and arrays; an `"unknown"` string inside an array is still waiver-required.
 
 ## Repair loop
 Identify failure, make one scoped change, save asset, rerun validation, compare metrics, and repeat until pass, waiver-required, or blocked.
@@ -27,8 +27,11 @@ Check UEFN-facing constraints first: supported classes, dependency closure, pack
 ## Switch/current-gen practices
 Prefer efficient assets with explicit budgets. Do not degrade high-value visuals unless measurements justify the change.
 
-## LLM strengths and weaknesses
-GPT is useful for diagnosis and prioritizing repairs. It is weak at exact geometry, hidden dependencies, and long-horizon checklist memory without tool outputs.
+## LLM strengths
+GPT is useful for diagnosis and prioritizing repairs.
+
+## LLM weaknesses
+It is weak at exact geometry, hidden dependencies, and long-horizon checklist memory without tool outputs.
 
 ## Failure modes
 Repair damages small features, changes material slots, breaks skeletons, drops dependencies, changes path identity, or passes UE but fails UEFN.
@@ -37,7 +40,15 @@ Repair damages small features, changes material slots, breaks skeletons, drops d
 Repairs that affect export candidates require a fresh validation report and fresh export packet.
 
 ## Logs and regression tests
-Keep before/after reports. Regression test the same asset after engine/plugin/tool updates.
+Keep before/after reports. Regression test the same asset after engine/plugin/tool updates. Latest policy evidence: `.codexuefn/reports/Validate-20260524105529-3356c5b2c.json` passed a known-good texture with `unknown_is_pass=false`, while `.codexuefn/reports/Validate-20260524105543-a242ddfd6.json` failed a real unsupported `USkeleton` root asset with `asset.unsupported_class`, `validation.unknown`, and `validation.unknown_fields`. Latest before/after mesh repair evidence: `.codexuefn/reports/Validate-20260524233433-399f5a354.json` failed a real FBX-imported `StaticMesh` with `unknown_is_pass=false` and `static_mesh.lightmap_uv_channel_unavailable`; `.codexuefn/reports/RepairAssets-20260524233442-76d95a54c.json` repaired it; `.codexuefn/reports/Validate-20260524233500-019073401.json` and `.codexuefn/reports/Observe-20260524233509-c4bd41bea.json` passed after the fix; crash audit `.codexuefn/reports/RealSmokeCrashAudit-20260524193355.json` found zero new or changed crash dumps. Latest audio settings repair evidence: `.codexuefn/reports/RepairAssets-20260525001005-2fcb4f146.json`, `.codexuefn/reports/Validate-20260525001022-b68643886.json`, and `.codexuefn/reports/Observe-20260525001031-e9429b54b.json` prove loop/virtualization/SoundAttenuation/SoundConcurrency settings on a real imported `SoundWave`; first attempt hit a commandlet `BINKA` decoder ensure through `USoundWave::PostEditChange`, current repair avoids that metadata-unnecessary call, and `.codexuefn/reports/RealSmokeCrashAudit-20260524200950.json` plus `.codexuefn/reports/CrashStatus-20260525002245-ca2dcfbc2.json` prove the fixed rerun created no new/changed crash dump.
+
+Project-level completion checks must include `builddoc-audit`. Latest evidence `.codexuefn/reports/BuildDocAudit-20260526005812-9c4647864.json` is intentionally non-passing with 2 completion-blocking rows, 5 non-passed rows, and 0 missing-evidence rows; do not treat individual domain validation passes, generated UEFN package bridge syntax checks, settings-level Python, current-session no-crash evidence, hash-backed UEFN reflection evidence, or hash-backed UEFN Asset Registry evidence as whole-project completion while that audit remains `attention`. Current verifier evidence `.codexuefn/reports/VerifyUefn-20260526001632-e78099197.json` passes 32 current hash-backed UEFN Asset Registry package checks with explicit class evidence, project mount/open log evidence, Verse reflection/type-generation evidence, and native validator registration evidence, but the UEFN package-load blocker remains `blocked_by_unproven_uefn_python_activation_surface` until a real in-UEFN `load_asset` bridge or equivalent runtime proves package loading.
+
+## Edge cases
+Warnings can still matter for export quality, especially invalid tangents, missing collision, excessive dependencies, or UEFN-sensitive material features. Unknown fields nested inside arrays are waiver-required. A repair that changes asset identity, material slots, skeleton, or import provenance needs a new plan. If UE import settings request generated lightmap UVs but validation still reports an unavailable lightmap channel, treat that as a real import failure, not a pass; repair and revalidate before approval.
+
+## Examples
+Run `validate --asset /Game/Path/Asset`, repair one reported domain issue with a scoped command such as `repair-texture`, `repair-static-mesh`, or `repair-audio`, then rerun `validate` and `observe` before creating a fresh packet. If validation reports `domain=unknown`, do not export unless the asset type is intentionally unsupported and documented.
 
 ## Stop rules
 Stop if the required API is absent, a repair would be destructive without snapshot, or validation cannot prove the affected domain.
