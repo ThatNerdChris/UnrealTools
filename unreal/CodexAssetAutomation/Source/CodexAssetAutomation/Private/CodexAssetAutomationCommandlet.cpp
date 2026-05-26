@@ -1629,7 +1629,10 @@ TSharedRef<FJsonObject> ExecuteExport(const TSharedPtr<FJsonObject>& Request)
     AssetTools.GetOnPackageMigration().Remove(Handle);
 
     TArray<TSharedPtr<FJsonValue>> ExpectedFiles;
+    TArray<TSharedPtr<FJsonValue>> SkippedConflicts;
     int32 ExistingCount = 0;
+    int32 SkippedConflictCount = 0;
+    const bool bSkipConflicts = !ConflictPolicy.Equals(TEXT("overwrite"), ESearchCase::IgnoreCase);
     if (const TArray<TSharedPtr<FJsonValue>>* PackageFiles = nullptr; Plan->TryGetArrayField(TEXT("package_files"), PackageFiles) && PackageFiles)
     {
         for (const TSharedPtr<FJsonValue>& Value : *PackageFiles)
@@ -1647,16 +1650,26 @@ TSharedRef<FJsonObject> ExecuteExport(const TSharedPtr<FJsonObject>& Request)
             {
                 ++ExistingCount;
             }
+            bool bDestinationExistedBefore = false;
+            FileObj->TryGetBoolField(TEXT("destination_exists"), bDestinationExistedBefore);
+            if (bSkipConflicts && bDestinationExistedBefore)
+            {
+                ++SkippedConflictCount;
+                FileObj->SetBoolField(TEXT("skipped_existing_target_due_to_conflict_policy"), true);
+                SkippedConflicts.Add(JsonObjectValue(FileObj.ToSharedRef()));
+            }
             ExpectedFiles.Add(JsonObjectValue(FileObj.ToSharedRef()));
         }
     }
 
     Result->SetArrayField(TEXT("migration_events"), MigrationEvents);
     Result->SetArrayField(TEXT("expected_files"), ExpectedFiles);
+    Result->SetArrayField(TEXT("skipped_conflicts"), SkippedConflicts);
     Result->SetNumberField(TEXT("expected_file_count"), ExpectedFiles.Num());
     Result->SetNumberField(TEXT("existing_after_export_count"), ExistingCount);
+    Result->SetNumberField(TEXT("skipped_conflict_count"), SkippedConflictCount);
     Result->SetStringField(TEXT("conflict_policy"), ConflictPolicy);
-    Result->SetStringField(TEXT("status"), ExistingCount > 0 && ExistingCount == ExpectedFiles.Num() ? TEXT("completed") : TEXT("completed_with_warnings"));
+    Result->SetStringField(TEXT("status"), ExistingCount > 0 && ExistingCount == ExpectedFiles.Num() && SkippedConflictCount == 0 ? TEXT("completed") : TEXT("completed_with_warnings"));
     return Result;
 }
 

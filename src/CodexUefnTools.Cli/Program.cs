@@ -198,8 +198,9 @@ Commands:
   repair-static-mesh --asset /Game/Folder/SM_Name [--clear-simple-collision] [--add-box-collision] [--collision-complexity default|simple-and-complex|simple-as-complex|complex-as-simple] [--lightmap-coordinate-index n] [--lightmap-resolution n] [--generate-lightmap-uvs] [--lod-count n] [--lod-percent-triangles 1,0.5,...] [--lod-screen-sizes 1,0.5,...] [--auto-compute-lod-screen-size true|false]
   repair-texture --asset /Game/Folder/T_Name [--normal-map] [--srgb true|false] [--compression default|normal-map|masks|grayscale] [--lod-group world|world-normal-map|ui|effects|character] [--mip-gen-settings from-texture-group|no-mipmaps]
   repair-audio --asset /Game/Folder/SW_Name [--looping true|false] [--attenuation-enabled true|false] [--attenuation-path /Game/Folder/SA_Name] [--attenuation-radius n] [--attenuation-falloff n] [--spatialization true|false] [--concurrency-enabled true|false] [--concurrency-path /Game/Folder/SC_Name] [--max-concurrent n] [--resolution-rule prevent-new|stop-oldest|stop-farthest-then-oldest|stop-lowest-priority|stop-quietest] [--virtualization-mode disabled|play-when-silent|restart|seek-restart]
-  plan --asset /Game/Path/Asset [--conflict skip|overwrite] [--runtime commandlet|editor]
-  approve --packet <packet-id-or-path> [--allow-waivers] [--acknowledge-uefn-validation-required for legacy manual-required packets]
+  plan --asset /Game/Path/Asset [--conflict ask|skip|overwrite] [--runtime commandlet|editor]
+      ask is the default. If target UEFN files already exist, the packet reports an overwrite decision prompt and approval must answer --overwrite YES or --overwrite NO.
+  approve --packet <packet-id-or-path> [--overwrite YES|NO] [--allow-waivers] [--acknowledge-uefn-validation-required for legacy manual-required packets]
   export --packet <packet-id-or-path>
   verify-uefn --asset /Game/Path/Asset [--asset /Game/Other/Asset] [--packet <packet-id-or-path|latest|all-exported|all-exported-current-content|all-exported-current-hash-backed>] [--packet <another-packet>] [--runtime auto|http-bridge|remote|reflection|asset-registry|cmdlink-asset-registry|manual|pending|pending-status|editor-script|startup|commandlet] [--timeout-seconds n] [--allow-unstable-uefn-launch for fresh UEFN diagnostics]
       auto uses a live UEFN HTTP verification bridge when it is running, then Python remote execution when available; otherwise it queues a manual/live bridge request without launching UEFN.
@@ -7759,10 +7760,10 @@ Commands:
     private static JsonObject BaseRequest(Dictionary<string, List<string>> options)
     {
         var config = LoadConfig();
-        var conflict = Get(options, "conflict") ?? "skip";
-        if (conflict is not ("skip" or "overwrite"))
+        var conflict = (Get(options, "conflict") ?? "ask").Trim().ToLowerInvariant();
+        if (conflict is not ("ask" or "skip" or "overwrite"))
         {
-            throw new InvalidOperationException("--conflict must be 'skip' or 'overwrite'.");
+            throw new InvalidOperationException("--conflict must be 'ask', 'skip', or 'overwrite'.");
         }
 
         return new JsonObject
@@ -7770,7 +7771,8 @@ Commands:
             ["schemaVersion"] = "1.0.0",
             ["createdUtc"] = DateTimeOffset.UtcNow.ToString("O"),
             ["destination_content_path"] = (string?)config["uefnContentPath"],
-            ["conflict_policy"] = conflict
+            ["conflict_policy"] = conflict,
+            ["conflict_policy_explicit"] = options.ContainsKey("conflict")
         };
     }
 
@@ -7847,6 +7849,9 @@ Commands:
         plan["publish_ready"] = false;
         plan["publish_status"] = "out_of_scope";
         SaveJson(reportPath, plan);
+        var hostEvidence = BuildHostEvidence(plan, (string?)config["uefnContentPath"] ?? "");
+        ApplyOverwriteDecisionGate(plan, request, hostEvidence, id);
+
         var packet = new JsonObject
         {
             ["schemaVersion"] = "1.0.0",
@@ -7855,13 +7860,18 @@ Commands:
             ["request"] = request.DeepClone(),
             ["planReportPath"] = reportPath,
             ["plan"] = plan,
-            ["hostEvidence"] = BuildHostEvidence(plan, (string?)config["uefnContentPath"] ?? ""),
+            ["hostEvidence"] = hostEvidence,
             ["approval"] = null
         };
         packet["packetHash"] = HashPacketForApproval(packet);
 
         var packetPath = Path.Combine(StateRoot(), "packets", $"{id}.json");
         SaveJson(packetPath, packet);
+        SaveJson(reportPath, plan);
+        if ((bool?)plan["overwrite_decision"]?["required"] == true)
+        {
+            Console.WriteLine($"Overwrite decision required: approve --packet {id} --overwrite YES|NO");
+        }
         Console.WriteLine(packetPath);
         return 0;
     }
@@ -8072,6 +8082,203 @@ Commands:
         var ready = validationReady && destinationExists;
         plan["ready"] = ready;
         plan["status"] = ready ? "ready_for_approval" : "blocked";
+    }
+
+    private static void ApplyOverwriteDecisionGate(JsonObject plan, JsonObject request, JsonObject hostEvidence, string packetId)
+    {
+        var conflictPolicy = ((string?)request["conflict_policy"] ?? "ask").Trim().ToLowerInvariant();
+        var conflictPolicyExplicit = (bool?)request["conflict_policy_explicit"] == true;
+        var conflicts = BuildOverwriteConflictSummaries(hostEvidence);
+        var conflictCount = conflicts.Count;
+
+        var decision = new JsonObject
+        {
+            ["schemaVersion"] = "1.0.0",
+            ["status"] = "not_required",
+            ["required"] = false,
+            ["conflictCount"] = conflictCount,
+            ["requestedConflictPolicy"] = conflictPolicy,
+            ["conflictPolicyExplicit"] = conflictPolicyExplicit,
+            ["effectiveConflictPolicy"] = conflictPolicy.Equals("overwrite", StringComparison.OrdinalIgnoreCase) ? "overwrite" : "skip",
+            ["conflicts"] = conflicts
+        };
+
+        if (conflictCount > 0 && conflictPolicy.Equals("skip", StringComparison.OrdinalIgnoreCase))
+        {
+            decision["status"] = "predecided_no_overwrite";
+            decision["decision"] = "NO";
+            decision["required"] = false;
+            decision["effectiveConflictPolicy"] = "skip";
+            decision["reason"] = "The plan explicitly selected --conflict skip, so existing UEFN target files will not be overwritten.";
+        }
+        else if (conflictCount > 0)
+        {
+            decision["status"] = "required";
+            decision["required"] = true;
+            decision["effectiveConflictPolicy"] = null;
+            decision["question"] = "Existing files were found in the target UEFN Content directory. Return YES to overwrite them, or NO to leave existing target files in place.";
+            decision["modelResponseContract"] = "Approve this packet with --overwrite YES or --overwrite NO.";
+            decision["options"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["answer"] = "YES",
+                    ["meaning"] = "Overwrite existing UEFN target files during IAssetTools::MigratePackages.",
+                    ["approvalCommand"] = $"approve --packet {packetId} --overwrite YES"
+                },
+                new JsonObject
+                {
+                    ["answer"] = "NO",
+                    ["meaning"] = "Do not overwrite existing UEFN target files; migration uses the UE skip-conflict policy.",
+                    ["approvalCommand"] = $"approve --packet {packetId} --overwrite NO"
+                }
+            };
+
+            plan["ready"] = false;
+            plan["status"] = "overwrite_decision_required";
+            plan["approval_blocked_reason"] = "overwrite_decision_required";
+        }
+
+        plan["overwrite_decision"] = decision;
+    }
+
+    private static JsonArray BuildOverwriteConflictSummaries(JsonObject hostEvidence)
+    {
+        var conflicts = new JsonArray();
+        foreach (var file in ((hostEvidence["files"] as JsonArray) ?? []).OfType<JsonObject>())
+        {
+            if ((bool?)file["destinationExists"] != true)
+            {
+                continue;
+            }
+
+            conflicts.Add(new JsonObject
+            {
+                ["package"] = (string?)file["package"],
+                ["sourceFile"] = (string?)file["sourceFile"],
+                ["sourceSha256"] = (string?)file["sourceSha256"],
+                ["destinationFile"] = (string?)file["destinationFile"],
+                ["destinationSha256"] = (string?)file["destinationSha256"],
+                ["destinationLastWriteUtc"] = (string?)file["destinationLastWriteUtc"],
+                ["actionIfYes"] = "overwrite",
+                ["actionIfNo"] = "skip_existing_target"
+            });
+        }
+        return conflicts;
+    }
+
+    private static string? NormalizeOverwriteDecision(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var normalized = Regex.Replace(value, "[^A-Za-z0-9]", "").ToLowerInvariant();
+        return normalized switch
+        {
+            "yes" or "y" or "overwrite" or "overwritetarget" or "true" => "YES",
+            "no" or "n" or "skip" or "dontoverwrite" or "donotoverwrite" or "false" => "NO",
+            _ => throw new InvalidOperationException("--overwrite must be YES or NO.")
+        };
+    }
+
+    private static JsonObject ResolveOverwriteDecisionForApproval(JsonObject packet, Dictionary<string, List<string>> options, out string? error)
+    {
+        error = null;
+        var requestPolicy = ((string?)packet["request"]?["conflict_policy"] ?? "ask").Trim().ToLowerInvariant();
+        var suppliedDecision = NormalizeOverwriteDecision(Get(options, "overwrite") ?? Get(options, "overwrite-decision") ?? Get(options, "overwrite-conflicts"));
+        var planDecision = packet["plan"]?["overwrite_decision"] as JsonObject;
+        var conflictCount = planDecision is null ? 0 : (int)JsonNumberOrZero(planDecision, "conflictCount");
+        var required = (bool?)planDecision?["required"] == true;
+
+        if (conflictCount <= 0)
+        {
+            return new JsonObject
+            {
+                ["status"] = "not_required",
+                ["required"] = false,
+                ["decision"] = suppliedDecision,
+                ["effectiveConflictPolicy"] = requestPolicy.Equals("overwrite", StringComparison.OrdinalIgnoreCase) ? "overwrite" : "skip",
+                ["conflictCount"] = 0
+            };
+        }
+
+        if (requestPolicy.Equals("skip", StringComparison.OrdinalIgnoreCase))
+        {
+            if (suppliedDecision == "YES")
+            {
+                error = "This packet was planned with --conflict skip. Recreate the plan with --conflict ask or --conflict overwrite before approving an overwrite.";
+            }
+            return new JsonObject
+            {
+                ["status"] = "predecided_no_overwrite",
+                ["required"] = false,
+                ["decision"] = "NO",
+                ["decisionSource"] = suppliedDecision is null ? "plan_conflict_policy_skip" : "approve_cli",
+                ["effectiveConflictPolicy"] = "skip",
+                ["conflictCount"] = conflictCount
+            };
+        }
+
+        if (suppliedDecision is null)
+        {
+            error = $"Overwrite decision required for {conflictCount} existing UEFN target file(s). Re-run approve with --overwrite YES or --overwrite NO.";
+            return new JsonObject
+            {
+                ["status"] = required ? "required_missing" : "missing",
+                ["required"] = required,
+                ["effectiveConflictPolicy"] = null,
+                ["conflictCount"] = conflictCount
+            };
+        }
+
+        if (requestPolicy.Equals("overwrite", StringComparison.OrdinalIgnoreCase) && suppliedDecision == "NO")
+        {
+            error = "This packet was planned with --conflict overwrite. Recreate the plan with --conflict ask or --conflict skip before approving NO.";
+        }
+
+        return new JsonObject
+        {
+            ["status"] = "resolved",
+            ["required"] = required,
+            ["decision"] = suppliedDecision,
+            ["decisionSource"] = "approve_cli",
+            ["effectiveConflictPolicy"] = suppliedDecision == "YES" ? "overwrite" : "skip",
+            ["conflictCount"] = conflictCount
+        };
+    }
+
+    private static string ResolveEffectiveConflictPolicyForExport(JsonObject packet, JsonObject approval, out string? error)
+    {
+        error = null;
+        var requestPolicy = ((string?)packet["request"]?["conflict_policy"] ?? "skip").Trim().ToLowerInvariant();
+        if (requestPolicy is "skip" or "overwrite")
+        {
+            return requestPolicy;
+        }
+
+        var planDecision = packet["plan"]?["overwrite_decision"] as JsonObject;
+        if (planDecision is null)
+        {
+            return "skip";
+        }
+
+        var conflictCount = (int)JsonNumberOrZero(planDecision, "conflictCount");
+        if (conflictCount <= 0)
+        {
+            return "skip";
+        }
+
+        var approvalDecision = approval["overwriteDecision"] as JsonObject;
+        var effectivePolicy = (string?)approvalDecision?["effectiveConflictPolicy"];
+        if (effectivePolicy is "skip" or "overwrite")
+        {
+            return effectivePolicy;
+        }
+
+        error = "Approved packet is missing its resolved overwrite decision. Recreate and approve the export plan.";
+        return "skip";
     }
 
     private static void CopyValidationPackageArrays(JsonObject source, JsonObject destination)
@@ -9736,12 +9943,19 @@ Commands:
             return Fail($"Packet has {waivers:0} waiver-required item(s). Re-run approve with --allow-waivers to make that explicit.");
         }
 
+        var overwriteApproval = ResolveOverwriteDecisionForApproval(packet, options, out var overwriteApprovalError);
+        if (!string.IsNullOrWhiteSpace(overwriteApprovalError))
+        {
+            return Fail(overwriteApprovalError);
+        }
+
         packet["approval"] = new JsonObject
         {
             ["approvedUtc"] = DateTimeOffset.UtcNow.ToString("O"),
             ["approvedPacketHash"] = expectedHash,
             ["allowWaivers"] = allowWaivers,
             ["uefnPublishValidationAcknowledged"] = acknowledgeUefnValidation,
+            ["overwriteDecision"] = overwriteApproval,
             ["expiresUtc"] = DateTimeOffset.UtcNow.AddHours(24).ToString("O"),
             ["approvedBy"] = Environment.UserName
         };
@@ -9805,8 +10019,19 @@ Commands:
             return 1;
         }
 
+        var effectiveConflictPolicy = ResolveEffectiveConflictPolicyForExport(packet, approval, out var conflictPolicyError);
+        if (!string.IsNullOrWhiteSpace(conflictPolicyError))
+        {
+            return Fail(conflictPolicyError);
+        }
+
         var rollbackManifest = CreateRollbackManifest(packet, uefnContentPath);
         var request = packet["request"]!.DeepClone().AsObject();
+        request["conflict_policy"] = effectiveConflictPolicy;
+        if (approval["overwriteDecision"] is JsonObject overwriteDecision)
+        {
+            request["overwrite_decision"] = overwriteDecision.DeepClone();
+        }
         request["approved"] = true;
         request["allow_waivers"] = (bool?)approval["allowWaivers"] ?? false;
         if (packet["plan"]?["validation_override"] is JsonObject validationOverride)
