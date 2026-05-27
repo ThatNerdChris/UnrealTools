@@ -733,6 +733,16 @@ void AddPolicyFindings(const TSharedPtr<FJsonObject>& Report, TArray<TSharedPtr<
             {
                 AddIssue(Issues, TEXT("error"), TEXT("skeletal.unweighted_vertices"), TEXT("Skeletal mesh has unweighted vertices"));
             }
+            double NonNormalized = 0.0;
+            if ((*SkinWeights)->TryGetNumberField(TEXT("non_normalized_weight_sum_vertices"), NonNormalized) && NonNormalized > 0.0)
+            {
+                AddIssue(Issues, TEXT("error"), TEXT("skeletal.non_normalized_skin_weights"), FString::Printf(TEXT("Skeletal mesh has %.0f vertices whose skin weights do not sum to the expected normalized value"), NonNormalized));
+            }
+            double InvalidBoneMapInfluences = 0.0;
+            if ((*SkinWeights)->TryGetNumberField(TEXT("invalid_bone_map_influences"), InvalidBoneMapInfluences) && InvalidBoneMapInfluences > 0.0)
+            {
+                AddIssue(Issues, TEXT("error"), TEXT("skeletal.invalid_bone_map_influences"), FString::Printf(TEXT("Skeletal mesh has %.0f skin-weight influences that reference invalid section bone-map entries"), InvalidBoneMapInfluences));
+            }
         }
 
         const TSharedPtr<FJsonObject>* MaterialSlots = nullptr;
@@ -3194,10 +3204,445 @@ TSharedRef<FJsonObject> RenderSkeletalSkinWeightHistogram(USkeletalMesh* Skeleta
     return Image;
 }
 
+struct FSkeletalSkinWeightBoneStats
+{
+    int32 BoneIndex = INDEX_NONE;
+    FName BoneName = NAME_None;
+    int32 WeightedVertexCount = 0;
+    int64 TotalWeight = 0;
+    int32 MaxWeight = 0;
+};
+
+FColor SkinWeightHeatColor(const double Weight)
+{
+    const double T = FMath::Clamp(Weight, 0.0, 1.0);
+    const auto LerpColor = [](const FColor& A, const FColor& B, const double Alpha) -> FColor
+    {
+        return FColor(
+            static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(FMath::Lerp(static_cast<double>(A.R), static_cast<double>(B.R), Alpha)), 0, 255)),
+            static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(FMath::Lerp(static_cast<double>(A.G), static_cast<double>(B.G), Alpha)), 0, 255)),
+            static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(FMath::Lerp(static_cast<double>(A.B), static_cast<double>(B.B), Alpha)), 0, 255)),
+            255);
+    };
+
+    if (T <= 0.0)
+    {
+        return FColor(214, 216, 210, 255);
+    }
+    if (T < 0.33)
+    {
+        return LerpColor(FColor(36, 58, 128, 255), FColor(43, 148, 129, 255), T / 0.33);
+    }
+    if (T < 0.66)
+    {
+        return LerpColor(FColor(43, 148, 129, 255), FColor(239, 194, 67, 255), (T - 0.33) / 0.33);
+    }
+    return LerpColor(FColor(239, 194, 67, 255), FColor(196, 55, 47, 255), (T - 0.66) / 0.34);
+}
+
+TArray<FSkeletalSkinWeightBoneStats> BuildSkeletalSkinWeightBoneStats(USkeletalMesh* SkeletalMesh)
+{
+    TArray<FSkeletalSkinWeightBoneStats> RankedStats;
+    if (!IsValid(SkeletalMesh))
+    {
+        return RankedStats;
+    }
+
+    const FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel();
+    if (!ImportedModel || ImportedModel->LODModels.Num() <= 0)
+    {
+        return RankedStats;
+    }
+
+    const FReferenceSkeleton& RefSkeleton = SkeletalMesh->GetRefSkeleton();
+    const int32 BoneCount = RefSkeleton.GetNum();
+    if (BoneCount <= 0)
+    {
+        return RankedStats;
+    }
+
+    TArray<int32> WeightedVertexCounts;
+    TArray<int64> TotalWeights;
+    TArray<int32> MaxWeights;
+    WeightedVertexCounts.Init(0, BoneCount);
+    TotalWeights.Init(0, BoneCount);
+    MaxWeights.Init(0, BoneCount);
+
+    const FSkeletalMeshLODModel& LODModel = ImportedModel->LODModels[0];
+    for (const FSkelMeshSection& Section : LODModel.Sections)
+    {
+        const int32 MaxInfluenceCount = FMath::Clamp(Section.GetMaxBoneInfluences(), 0, MAX_TOTAL_INFLUENCES);
+        for (const FSoftSkinVertex& Vertex : Section.SoftVertices)
+        {
+            for (int32 InfluenceIndex = 0; InfluenceIndex < MaxInfluenceCount; ++InfluenceIndex)
+            {
+                const int32 Weight = static_cast<int32>(Vertex.InfluenceWeights[InfluenceIndex]);
+                if (Weight <= 0)
+                {
+                    continue;
+                }
+
+                const int32 SectionBoneIndex = static_cast<int32>(Vertex.InfluenceBones[InfluenceIndex]);
+                if (!Section.BoneMap.IsValidIndex(SectionBoneIndex))
+                {
+                    continue;
+                }
+
+                const int32 MeshBoneIndex = static_cast<int32>(Section.BoneMap[SectionBoneIndex]);
+                if (!WeightedVertexCounts.IsValidIndex(MeshBoneIndex))
+                {
+                    continue;
+                }
+
+                ++WeightedVertexCounts[MeshBoneIndex];
+                TotalWeights[MeshBoneIndex] += Weight;
+                MaxWeights[MeshBoneIndex] = FMath::Max(MaxWeights[MeshBoneIndex], Weight);
+            }
+        }
+    }
+
+    for (int32 BoneIndex = 0; BoneIndex < BoneCount; ++BoneIndex)
+    {
+        if (TotalWeights[BoneIndex] <= 0)
+        {
+            continue;
+        }
+
+        FSkeletalSkinWeightBoneStats Stats;
+        Stats.BoneIndex = BoneIndex;
+        Stats.BoneName = RefSkeleton.GetBoneName(BoneIndex);
+        Stats.WeightedVertexCount = WeightedVertexCounts[BoneIndex];
+        Stats.TotalWeight = TotalWeights[BoneIndex];
+        Stats.MaxWeight = MaxWeights[BoneIndex];
+        RankedStats.Add(Stats);
+    }
+
+    RankedStats.Sort([](const FSkeletalSkinWeightBoneStats& Left, const FSkeletalSkinWeightBoneStats& Right)
+    {
+        if (Left.TotalWeight == Right.TotalWeight)
+        {
+            return Left.BoneIndex < Right.BoneIndex;
+        }
+        return Left.TotalWeight > Right.TotalWeight;
+    });
+    return RankedStats;
+}
+
+TSharedRef<FJsonObject> RenderSkeletalSkinWeightProjection(
+    USkeletalMesh* SkeletalMesh,
+    const FAssetData& AssetData,
+    const FString& OutputDir,
+    const FSkeletalSkinWeightBoneStats& BoneStats,
+    const int32 RankIndex,
+    const FString& ViewName,
+    const FVector3d& AxisU,
+    const FVector3d& AxisV)
+{
+    const FString AssetPath = IsValid(SkeletalMesh) ? SkeletalMesh->GetPathName() : AssetData.GetObjectPathString();
+    const FString BoneNameText = BoneStats.BoneName.IsNone() ? FString::Printf(TEXT("bone_%d"), BoneStats.BoneIndex) : BoneStats.BoneName.ToString();
+    const FString FullViewName = FString::Printf(TEXT("rank_%02d_%s_%s"), RankIndex + 1, *SanitizeObservationFileName(BoneNameText), *ViewName);
+    TSharedRef<FJsonObject> Image = BuildImageRecord(TEXT("skeletal_skin_weight_projection"), AssetPath, FullViewName);
+    Image->SetStringField(TEXT("render_style"), TEXT("filled_lod0_skin_weight_heatmap_projection_with_wire_overlay"));
+    Image->SetNumberField(TEXT("bone_index"), BoneStats.BoneIndex);
+    Image->SetStringField(TEXT("bone_name"), BoneNameText);
+    Image->SetNumberField(TEXT("selected_bone_rank"), RankIndex + 1);
+    Image->SetNumberField(TEXT("selected_bone_weighted_vertex_count"), BoneStats.WeightedVertexCount);
+    Image->SetNumberField(TEXT("selected_bone_total_weight"), static_cast<double>(BoneStats.TotalWeight));
+    Image->SetNumberField(TEXT("selected_bone_max_weight"), BoneStats.MaxWeight);
+    Image->SetNumberField(TEXT("selected_bone_max_weight_normalized"), static_cast<double>(BoneStats.MaxWeight) / 65535.0);
+
+    if (!IsValid(SkeletalMesh))
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Skeletal mesh could not be loaded"));
+        return Image;
+    }
+    if (OutputDir.IsEmpty())
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("No observation_output_dir was provided"));
+        return Image;
+    }
+
+    const FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel();
+    if (!ImportedModel || ImportedModel->LODModels.Num() <= 0)
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Skeletal imported model or LOD0 data was unavailable"));
+        return Image;
+    }
+
+    const FSkeletalMeshLODModel& LODModel = ImportedModel->LODModels[0];
+    if (LODModel.NumVertices <= 0 || LODModel.Sections.Num() <= 0)
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Skeletal LOD0 contained no imported vertices or sections"));
+        return Image;
+    }
+
+    TArray<FVector3f> Positions;
+    TArray<bool> HasPosition;
+    TArray<double> TargetWeights;
+    Positions.SetNum(static_cast<int32>(LODModel.NumVertices));
+    HasPosition.Init(false, static_cast<int32>(LODModel.NumVertices));
+    TargetWeights.Init(0.0, static_cast<int32>(LODModel.NumVertices));
+
+    int32 VertexCount = 0;
+    int32 InfluencedVertexCount = 0;
+    int32 InvalidInfluenceCount = 0;
+    for (const FSkelMeshSection& Section : LODModel.Sections)
+    {
+        const int32 MaxInfluenceCount = FMath::Clamp(Section.GetMaxBoneInfluences(), 0, MAX_TOTAL_INFLUENCES);
+        for (int32 SectionVertexIndex = 0; SectionVertexIndex < Section.SoftVertices.Num(); ++SectionVertexIndex)
+        {
+            const FSoftSkinVertex& Vertex = Section.SoftVertices[SectionVertexIndex];
+            const int32 GlobalVertexIndex = static_cast<int32>(Section.BaseVertexIndex) + SectionVertexIndex;
+            if (!Positions.IsValidIndex(GlobalVertexIndex))
+            {
+                ++InvalidInfluenceCount;
+                continue;
+            }
+
+            Positions[GlobalVertexIndex] = Vertex.Position;
+            HasPosition[GlobalVertexIndex] = true;
+            ++VertexCount;
+
+            int32 TargetWeight = 0;
+            for (int32 InfluenceIndex = 0; InfluenceIndex < MaxInfluenceCount; ++InfluenceIndex)
+            {
+                const int32 Weight = static_cast<int32>(Vertex.InfluenceWeights[InfluenceIndex]);
+                if (Weight <= 0)
+                {
+                    continue;
+                }
+
+                const int32 SectionBoneIndex = static_cast<int32>(Vertex.InfluenceBones[InfluenceIndex]);
+                if (!Section.BoneMap.IsValidIndex(SectionBoneIndex))
+                {
+                    ++InvalidInfluenceCount;
+                    continue;
+                }
+
+                const int32 MeshBoneIndex = static_cast<int32>(Section.BoneMap[SectionBoneIndex]);
+                if (MeshBoneIndex == BoneStats.BoneIndex)
+                {
+                    TargetWeight += Weight;
+                }
+            }
+
+            if (TargetWeight > 0)
+            {
+                ++InfluencedVertexCount;
+                TargetWeights[GlobalVertexIndex] = FMath::Clamp(static_cast<double>(TargetWeight) / 65535.0, 0.0, 1.0);
+            }
+        }
+    }
+
+    if (VertexCount <= 0)
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Skeletal LOD0 contained no soft vertices to inspect"));
+        return Image;
+    }
+    if (InfluencedVertexCount <= 0)
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Selected bone has no weighted LOD0 vertices"));
+        return Image;
+    }
+
+    const FVector3d U = AxisU.GetSafeNormal();
+    const FVector3d V = AxisV.GetSafeNormal();
+    const FVector3d W = FVector3d::CrossProduct(U, V).GetSafeNormal();
+    TArray<FVector2d> Projected;
+    Projected.SetNum(Positions.Num());
+    FVector2d Min(TNumericLimits<double>::Max(), TNumericLimits<double>::Max());
+    FVector2d Max(TNumericLimits<double>::Lowest(), TNumericLimits<double>::Lowest());
+    for (int32 VertexIndex = 0; VertexIndex < Positions.Num(); ++VertexIndex)
+    {
+        if (!HasPosition[VertexIndex])
+        {
+            continue;
+        }
+
+        const FVector3f& Position = Positions[VertexIndex];
+        const FVector3d PositionD(Position.X, Position.Y, Position.Z);
+        const FVector2d Point(FVector3d::DotProduct(PositionD, U), FVector3d::DotProduct(PositionD, V));
+        Projected[VertexIndex] = Point;
+        Min.X = FMath::Min(Min.X, Point.X);
+        Min.Y = FMath::Min(Min.Y, Point.Y);
+        Max.X = FMath::Max(Max.X, Point.X);
+        Max.Y = FMath::Max(Max.Y, Point.Y);
+    }
+
+    constexpr int32 Size = 640;
+    constexpr int32 Margin = 42;
+    FImage Raster(Size, Size, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+    TArrayView64<FColor> Pixels = Raster.AsBGRA8();
+    for (FColor& Pixel : Pixels)
+    {
+        Pixel = FColor(246, 247, 241, 255);
+    }
+
+    struct FWeightProjectedTriangle
+    {
+        FIntPoint A;
+        FIntPoint B;
+        FIntPoint C;
+        double Depth = 0.0;
+        double Weight = 0.0;
+    };
+
+    TArray<FWeightProjectedTriangle> TrianglesToDraw;
+    TrianglesToDraw.Reserve(LODModel.IndexBuffer.Num() / 3);
+    int32 TriangleCount = 0;
+    int32 InfluencedTriangleCount = 0;
+    int32 InvalidIndexCount = 0;
+    for (const FSkelMeshSection& Section : LODModel.Sections)
+    {
+        for (uint32 TriangleIndex = 0; TriangleIndex < Section.NumTriangles; ++TriangleIndex)
+        {
+            const int32 IndexBase = static_cast<int32>(Section.BaseIndex + TriangleIndex * 3);
+            if (!LODModel.IndexBuffer.IsValidIndex(IndexBase + 2))
+            {
+                ++InvalidIndexCount;
+                continue;
+            }
+
+            auto ResolveSectionIndex = [&HasPosition, &Section](const uint32 RawIndex) -> int32
+            {
+                const int32 RawAsGlobal = static_cast<int32>(RawIndex);
+                if (HasPosition.IsValidIndex(RawAsGlobal) && HasPosition[RawAsGlobal])
+                {
+                    return RawAsGlobal;
+                }
+
+                const int32 SectionRelative = static_cast<int32>(Section.BaseVertexIndex + RawIndex);
+                if (HasPosition.IsValidIndex(SectionRelative) && HasPosition[SectionRelative])
+                {
+                    return SectionRelative;
+                }
+                return INDEX_NONE;
+            };
+
+            const int32 AIndex = ResolveSectionIndex(LODModel.IndexBuffer[IndexBase]);
+            const int32 BIndex = ResolveSectionIndex(LODModel.IndexBuffer[IndexBase + 1]);
+            const int32 CIndex = ResolveSectionIndex(LODModel.IndexBuffer[IndexBase + 2]);
+            if (AIndex == INDEX_NONE || BIndex == INDEX_NONE || CIndex == INDEX_NONE)
+            {
+                ++InvalidIndexCount;
+                continue;
+            }
+
+            const double TriangleWeight = (TargetWeights[AIndex] + TargetWeights[BIndex] + TargetWeights[CIndex]) / 3.0;
+            if (TriangleWeight > 0.0)
+            {
+                ++InfluencedTriangleCount;
+            }
+
+            const FVector3d A3(Positions[AIndex].X, Positions[AIndex].Y, Positions[AIndex].Z);
+            const FVector3d B3(Positions[BIndex].X, Positions[BIndex].Y, Positions[BIndex].Z);
+            const FVector3d C3(Positions[CIndex].X, Positions[CIndex].Y, Positions[CIndex].Z);
+            TrianglesToDraw.Add({
+                ProjectedPointToPixel(Projected[AIndex], Min, Max, Size, Margin),
+                ProjectedPointToPixel(Projected[BIndex], Min, Max, Size, Margin),
+                ProjectedPointToPixel(Projected[CIndex], Min, Max, Size, Margin),
+                FVector3d::DotProduct((A3 + B3 + C3) / 3.0, W),
+                TriangleWeight
+            });
+            ++TriangleCount;
+        }
+    }
+
+    TrianglesToDraw.Sort([](const FWeightProjectedTriangle& Left, const FWeightProjectedTriangle& Right)
+    {
+        return Left.Depth < Right.Depth;
+    });
+
+    int32 FilledTriangleCount = 0;
+    int32 DrawnEdgeCount = 0;
+    const FColor EdgeColor(68, 73, 70, 255);
+    for (const FWeightProjectedTriangle& Triangle : TrianglesToDraw)
+    {
+        DrawFilledTriangle(Pixels, Size, Size, Triangle.A, Triangle.B, Triangle.C, SkinWeightHeatColor(Triangle.Weight));
+        ++FilledTriangleCount;
+    }
+    for (const FWeightProjectedTriangle& Triangle : TrianglesToDraw)
+    {
+        DrawLine(Pixels, Size, Size, Triangle.A, Triangle.B, EdgeColor, Triangle.Weight > 0.0 ? 1 : 0);
+        DrawLine(Pixels, Size, Size, Triangle.B, Triangle.C, EdgeColor, Triangle.Weight > 0.0 ? 1 : 0);
+        DrawLine(Pixels, Size, Size, Triangle.C, Triangle.A, EdgeColor, Triangle.Weight > 0.0 ? 1 : 0);
+        DrawnEdgeCount += 3;
+    }
+
+    const FString PackageName = AssetData.PackageName.IsNone() ? NormalizePackageName(SkeletalMesh->GetPathName()) : AssetData.PackageName.ToString();
+    const FString PngPath = FPaths::Combine(OutputDir, SanitizeObservationFileName(PackageName + TEXT("_skin_weight_projection_") + FullViewName) + TEXT(".png"));
+    int64 Bytes = 0;
+    FString Error;
+    if (!SaveImagePng(Raster, PngPath, Bytes, Error))
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), Error);
+        return Image;
+    }
+
+    Image->SetStringField(TEXT("status"), TEXT("rendered"));
+    Image->SetStringField(TEXT("path"), PngPath);
+    Image->SetNumberField(TEXT("width"), Size);
+    Image->SetNumberField(TEXT("height"), Size);
+    Image->SetNumberField(TEXT("bytes"), static_cast<double>(Bytes));
+    Image->SetNumberField(TEXT("vertex_count"), VertexCount);
+    Image->SetNumberField(TEXT("influenced_vertex_count"), InfluencedVertexCount);
+    Image->SetNumberField(TEXT("triangle_count"), TriangleCount);
+    Image->SetNumberField(TEXT("influenced_triangle_count"), InfluencedTriangleCount);
+    Image->SetNumberField(TEXT("filled_triangle_count"), FilledTriangleCount);
+    Image->SetNumberField(TEXT("drawn_edge_count"), DrawnEdgeCount);
+    Image->SetNumberField(TEXT("invalid_index_count"), InvalidIndexCount);
+    Image->SetNumberField(TEXT("invalid_influence_count"), InvalidInfluenceCount);
+    Image->SetStringField(TEXT("projection_axis"), ViewName);
+    Image->SetStringField(TEXT("source"), TEXT("FSkeletalMeshModel.LODModels[0].Sections.SoftVertices.InfluenceBones/InfluenceWeights projected as per-bone LOD0 weight-paint heatmaps"));
+    return Image;
+}
+
+void AppendSkeletalSkinWeightProjectionImages(USkeletalMesh* SkeletalMesh, const FAssetData& AssetData, const FString& OutputDir, TArray<TSharedPtr<FJsonValue>>& VisualImages)
+{
+    const TArray<FSkeletalSkinWeightBoneStats> RankedBones = BuildSkeletalSkinWeightBoneStats(SkeletalMesh);
+    if (RankedBones.Num() <= 0)
+    {
+        const FString AssetPath = IsValid(SkeletalMesh) ? SkeletalMesh->GetPathName() : AssetData.GetObjectPathString();
+        TSharedRef<FJsonObject> Image = BuildImageRecord(TEXT("skeletal_skin_weight_projection"), AssetPath, TEXT("top_weighted_bones"));
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("No weighted bones were available for skin-weight projection"));
+        VisualImages.Add(JsonObjectValue(Image));
+        return;
+    }
+
+    struct FWeightProjectionView
+    {
+        const TCHAR* Name;
+        FVector3d U;
+        FVector3d V;
+    };
+
+    const FWeightProjectionView Views[] = {
+        { TEXT("front"), FVector3d(0.0, 1.0, 0.0), FVector3d(0.0, 0.0, 1.0) },
+        { TEXT("side"), FVector3d(1.0, 0.0, 0.0), FVector3d(0.0, 0.0, 1.0) }
+    };
+    const int32 BoneLimit = FMath::Min(4, RankedBones.Num());
+    for (int32 BoneRank = 0; BoneRank < BoneLimit; ++BoneRank)
+    {
+        for (const FWeightProjectionView& View : Views)
+        {
+            VisualImages.Add(JsonObjectValue(RenderSkeletalSkinWeightProjection(SkeletalMesh, AssetData, OutputDir, RankedBones[BoneRank], BoneRank, View.Name, View.U, View.V)));
+        }
+    }
+}
+
 void AppendSkeletalMeshObservationImages(USkeletalMesh* SkeletalMesh, const FAssetData& AssetData, const FString& OutputDir, TArray<TSharedPtr<FJsonValue>>& VisualImages)
 {
     AppendSkeletalReferenceSkeletonImages(SkeletalMesh, AssetData, OutputDir, VisualImages);
     VisualImages.Add(JsonObjectValue(RenderSkeletalSkinWeightHistogram(SkeletalMesh, AssetData, OutputDir)));
+    AppendSkeletalSkinWeightProjectionImages(SkeletalMesh, AssetData, OutputDir, VisualImages);
 }
 
 TArray<FTransform> BuildAnimationMeshComponentTransforms(
@@ -8660,11 +9105,31 @@ bool ConfigureFbxImportTask(
     const FString Kind = NormalizeImportKind(ImportKind);
     UFbxImportUI* Options = NewObject<UFbxImportUI>(Task);
     Options->bAutomatedImportShouldDetectType = Kind == TEXT("auto");
-    Options->bImportMaterials = false;
-    Options->bImportTextures = false;
+    Options->bImportMaterials = true;
+    Options->bImportTextures = true;
     Options->bOverrideFullName = true;
     Options->bImportMaterials = ResolveOptionalBoolImportSetting(ImportSettings, TEXT("fbx_import_materials"), Options->bImportMaterials, EffectiveSettings);
     Options->bImportTextures = ResolveOptionalBoolImportSetting(ImportSettings, TEXT("fbx_import_textures"), Options->bImportTextures, EffectiveSettings);
+
+    const bool bMeshImportKind = Kind == TEXT("auto")
+        || Kind == TEXT("static_mesh")
+        || Kind == TEXT("staticmesh")
+        || Kind == TEXT("skeletal_mesh")
+        || Kind == TEXT("skeletalmesh");
+    if (bMeshImportKind)
+    {
+        const bool bRequestedMaterials = Options->bImportMaterials;
+        const bool bRequestedTextures = Options->bImportTextures;
+        Options->bImportMaterials = true;
+        Options->bImportTextures = true;
+        EffectiveSettings->SetStringField(TEXT("mesh_material_import_policy"), TEXT("materials_and_textures_required_for_mesh_imports"));
+        EffectiveSettings->SetBoolField(TEXT("fbx_import_materials_user_effective_before_policy"), bRequestedMaterials);
+        EffectiveSettings->SetBoolField(TEXT("fbx_import_textures_user_effective_before_policy"), bRequestedTextures);
+        EffectiveSettings->SetBoolField(TEXT("fbx_import_materials_overridden_to_required"), !bRequestedMaterials);
+        EffectiveSettings->SetBoolField(TEXT("fbx_import_textures_overridden_to_required"), !bRequestedTextures);
+        EffectiveSettings->SetBoolField(TEXT("fbx_import_materials"), Options->bImportMaterials);
+        EffectiveSettings->SetBoolField(TEXT("fbx_import_textures"), Options->bImportTextures);
+    }
 
     EffectiveSettings->SetStringField(TEXT("status"), TEXT("applied"));
     EffectiveSettings->SetStringField(TEXT("format"), TEXT("fbx"));
@@ -9378,7 +9843,7 @@ TSharedRef<FJsonObject> BuildObservationBundle(const TSharedPtr<FJsonObject>& Re
     }
     Observation->SetStringField(TEXT("status"), ObservationStatus);
     Observation->SetStringField(TEXT("status_reason"), ObservationStatusReason);
-    Observation->SetStringField(TEXT("visual_reason"), TEXT("The commandlet writes visual evidence from real UE asset data. It rejects blank editor thumbnails, renders static mesh front/back/left/right/top/bottom/three-quarter wire projections, filled LOD0 material-slot assignment projections from FMeshDescription polygon groups and UStaticMesh material slots, UV layouts, render-data LOD projections, normal/tangent vector projections, and simple-collision projections, writes texture source previews, renders SoundWave imported-PCM waveform and spectrogram previews, renders material graph diagrams from UMaterial editor expressions/root inputs, renders material instance scalar/vector/texture override summaries, renders Niagara emitter/renderer/material/spawn/bounds summary diagrams from UNiagaraSystem data, renders skeletal reference skeleton projections, writes skin-weight influence histograms from LOD0 soft vertices, renders animation start/mid/end pose skeleton projections from UAnimSequence.GetBoneTransform, renders filled material-slot CPU-skinned animation projections with wire overlays from imported skeletal mesh LOD0 soft vertices, section material indices, material slots, and index buffers when a compatible skeletal mesh is available, and renders Control Rig Blueprint hierarchy/runtime forward-solve projections from URigHierarchy global transforms. Widget Blueprint pixel renders require live Unreal Editor runtime because commandlet runtime does not initialize Slate; use observe --runtime editor for UMG FWidgetRenderer 720p and 1080p renders. Live-authored Niagara systems should also use observe --runtime editor when commandlet validation reports the documented zero-handle/inner-emitter mismatch. Live animation observation adds explicit start/mid/end lit preview-scene frames through a real USkeletalMeshComponent single-node playback path. Viewport-only overlays such as interactive Persona tab control, interactive LOD switching, playback listening, and before/after comparisons remain listed as required views when the asset class needs deeper editor review."));
+    Observation->SetStringField(TEXT("visual_reason"), TEXT("The commandlet writes visual evidence from real UE asset data. It rejects blank editor thumbnails, renders static mesh front/back/left/right/top/bottom/three-quarter wire projections, filled LOD0 material-slot assignment projections from FMeshDescription polygon groups and UStaticMesh material slots, UV layouts, render-data LOD projections, normal/tangent vector projections, and simple-collision projections, writes texture source previews, renders SoundWave imported-PCM waveform and spectrogram previews, renders material graph diagrams from UMaterial editor expressions/root inputs, renders material instance scalar/vector/texture override summaries, renders Niagara emitter/renderer/material/spawn/bounds summary diagrams from UNiagaraSystem data, renders skeletal reference skeleton projections, writes skin-weight influence histograms from LOD0 soft vertices, renders per-dominant-bone LOD0 skin-weight heatmap projections from InfluenceBones/InfluenceWeights to expose weight-paint distribution visually, renders animation start/mid/end pose skeleton projections from UAnimSequence.GetBoneTransform, renders filled material-slot CPU-skinned animation projections with wire overlays from imported skeletal mesh LOD0 soft vertices, section material indices, material slots, and index buffers when a compatible skeletal mesh is available, and renders Control Rig Blueprint hierarchy/runtime forward-solve projections from URigHierarchy global transforms. Widget Blueprint pixel renders require live Unreal Editor runtime because commandlet runtime does not initialize Slate; use observe --runtime editor for UMG FWidgetRenderer 720p and 1080p renders. Live-authored Niagara systems should also use observe --runtime editor when commandlet validation reports the documented zero-handle/inner-emitter mismatch. Live animation observation adds explicit start/mid/end lit preview-scene frames through a real USkeletalMeshComponent single-node playback path. Viewport-only overlays such as interactive Persona tab control, interactive LOD switching, playback listening, and before/after comparisons remain listed as required views when the asset class needs deeper editor review."));
     TArray<FString> RequiredViews = {
         TEXT("front"),
         TEXT("back"),
@@ -9401,6 +9866,7 @@ TSharedRef<FJsonObject> BuildObservationBundle(const TSharedPtr<FJsonObject>& Re
         TEXT("niagara_emitters_renderers_spawn"),
         TEXT("skeleton"),
         TEXT("skin_weights"),
+        TEXT("skin_weight_heatmaps"),
         TEXT("animation_pose"),
         TEXT("animation_skinned_mesh"),
         TEXT("control_rig_hierarchy"),

@@ -19,6 +19,8 @@ param(
     [switch]$OnlyWidgetRuntimeInput,
     [switch]$OnlyWidgetAnimatedState,
     [switch]$OnlyFbxImportSettings,
+    [switch]$OnlySkeletalWeightPaint,
+    [switch]$OnlySkeletonEdit,
     [switch]$IncludeUefnExportRollback
 )
 
@@ -590,8 +592,8 @@ function Assert-FbxImportSettingsReport {
         fbx_generate_lightmap_uvs = $true
         fbx_auto_generate_collision = $true
         fbx_one_convex_hull_per_ucx = $false
-        fbx_import_materials = $false
-        fbx_import_textures = $false
+        fbx_import_materials = $true
+        fbx_import_textures = $true
     }
     foreach ($Key in $ExpectedBoolSettings.Keys) {
         $Expected = [bool]$ExpectedBoolSettings[$Key]
@@ -2009,7 +2011,11 @@ function Assert-AudioSettingsRepairReport {
 
 function Assert-SkeletalMeshObservation {
     param(
-        [string]$ReportPath
+        [string]$ReportPath,
+        [int]$MinimumVertexCount = 1,
+        [int]$MinimumBoneCount = 1,
+        [int]$MinimumTriangleCount = 1,
+        [switch]$AllowVerticesOverFourInfluences
     )
 
     $Report = Get-Content $ReportPath -Raw | ConvertFrom-Json
@@ -2030,24 +2036,54 @@ function Assert-SkeletalMeshObservation {
     if ([int]$SkinWeights.vertex_count -le 0 -or [int]$SkinWeights.weighted_vertices -le 0) {
         throw "Skeletal mesh reported no weighted vertices: $ReportPath"
     }
+    if ([int]$SkinWeights.vertex_count -lt $MinimumVertexCount) {
+        throw "Skeletal mesh vertex count is below the required production gate: $ReportPath vertices=$($SkinWeights.vertex_count) minimum=$MinimumVertexCount"
+    }
     if ([int]$SkinWeights.unweighted_vertices -ne 0) {
         throw "Skeletal mesh has unweighted vertices: $ReportPath unweighted=$($SkinWeights.unweighted_vertices)"
+    }
+    if ([int]$SkinWeights.expected_weight_sum -ne 65535 -or [int]$SkinWeights.min_weight_sum -ne 65535 -or [int]$SkinWeights.average_weight_sum -ne 65535 -or [int]$SkinWeights.max_weight_sum -ne 65535) {
+        throw "Skeletal mesh skin weights are not normalized to UE's expected 16-bit sum: $ReportPath expected=$($SkinWeights.expected_weight_sum) min=$($SkinWeights.min_weight_sum) avg=$($SkinWeights.average_weight_sum) max=$($SkinWeights.max_weight_sum)"
+    }
+    if ([int]$SkinWeights.non_normalized_weight_sum_vertices -ne 0 -or [int]$SkinWeights.invalid_bone_map_influences -ne 0) {
+        throw "Skeletal mesh skin weight integrity failed: $ReportPath non_normalized=$($SkinWeights.non_normalized_weight_sum_vertices) invalid_bone_map=$($SkinWeights.invalid_bone_map_influences)"
     }
 
     $Influences = $Domain.influences
     if (-not $Influences -or $Influences.status -ne "checked") {
         throw "Skeletal mesh influence summary was not checked: $ReportPath"
     }
-    if ([int]$Influences.max_influences -le 0 -or [int]$Influences.max_influences -gt 8) {
-        throw "Skeletal mesh max influence count is outside smoke limits: $ReportPath max=$($Influences.max_influences)"
+    $MaxSupportedInfluences = 8
+    if ($Influences.PSObject.Properties.Name -contains "max_supported_influences") {
+        $MaxSupportedInfluences = [int]$Influences.max_supported_influences
     }
-    if ([int]$Influences.vertices_over_4_influences -ne 0 -or [int]$Influences.vertices_over_8_influences -ne 0) {
-        throw "Skeletal mesh has high-influence vertices in smoke report: $ReportPath over4=$($Influences.vertices_over_4_influences) over8=$($Influences.vertices_over_8_influences)"
+    if ([int]$Influences.max_influences -le 0 -or [int]$Influences.max_influences -gt $MaxSupportedInfluences) {
+        throw "Skeletal mesh max influence count is outside UE-supported limits: $ReportPath max=$($Influences.max_influences) supported=$MaxSupportedInfluences"
+    }
+    if ([int]$Influences.vertices_over_8_influences -ne 0 -or [int]$Influences.invalid_bone_map_influences -ne 0) {
+        throw "Skeletal mesh influence integrity failed: $ReportPath over8=$($Influences.vertices_over_8_influences) invalid_bone_map=$($Influences.invalid_bone_map_influences)"
+    }
+    if (-not $AllowVerticesOverFourInfluences -and [int]$Influences.vertices_over_4_influences -ne 0) {
+        throw "Skeletal mesh has vertices over the strict four-influence smoke limit: $ReportPath over4=$($Influences.vertices_over_4_influences)"
     }
 
     $PoseTests = $Domain.pose_tests
     if (-not $PoseTests -or $PoseTests.status -ne "passed" -or [int]$PoseTests.bone_count -le 0 -or [int]$PoseTests.invalid_bone_count -ne 0) {
         throw "Skeletal mesh bind-pose sanity did not pass: $ReportPath"
+    }
+    if ([int]$PoseTests.bone_count -lt $MinimumBoneCount) {
+        throw "Skeletal mesh bone count is below the required production gate: $ReportPath bones=$($PoseTests.bone_count) minimum=$MinimumBoneCount"
+    }
+
+    $MaterialSlots = $Domain.material_slots
+    if (-not $MaterialSlots -or $MaterialSlots.status -ne "checked") {
+        throw "Skeletal mesh material-slot coverage was not checked: $ReportPath"
+    }
+    if ([int]$MaterialSlots.triangle_count -lt $MinimumTriangleCount) {
+        throw "Skeletal mesh triangle count is below the required production gate: $ReportPath triangles=$($MaterialSlots.triangle_count) minimum=$MinimumTriangleCount"
+    }
+    if ([int]$MaterialSlots.sections_missing_resolved_material_count -ne 0 -or [int]$MaterialSlots.unknown_material_triangle_count -ne 0) {
+        throw "Skeletal mesh material-slot coverage has unresolved sections: $ReportPath missing_sections=$($MaterialSlots.sections_missing_resolved_material_count) unknown_triangles=$($MaterialSlots.unknown_material_triangle_count)"
     }
 
     $SkeletonImages = @($Report.visual_images | Where-Object {
@@ -2070,6 +2106,95 @@ function Assert-SkeletalMeshObservation {
     }
     if ([int]$Histograms[0].max_influence_count -ne [int]$Influences.max_influences) {
         throw "Skeletal skin-weight histogram influence count mismatch: $ReportPath image=$($Histograms[0].max_influence_count) validation=$($Influences.max_influences)"
+    }
+
+    $WeightPaintImages = @($Report.visual_images | Where-Object {
+        $_.kind -eq "skeletal_skin_weight_projection" -and [string]$_.status -eq "rendered"
+    })
+    if ($WeightPaintImages.Count -lt 4) {
+        throw "Skeletal mesh observation rendered too few per-bone skin-weight heatmaps: $ReportPath count=$($WeightPaintImages.Count)"
+    }
+    foreach ($Image in $WeightPaintImages) {
+        if ([string]$Image.render_style -ne "filled_lod0_skin_weight_heatmap_projection_with_wire_overlay") {
+            throw "Skeletal skin-weight heatmap did not use the production heatmap renderer: $ReportPath view=$($Image.view) style=$($Image.render_style)"
+        }
+        if (-not $Image.bone_name -or [int]$Image.influenced_vertex_count -le 0 -or [int]$Image.filled_triangle_count -le 0) {
+            throw "Skeletal skin-weight heatmap lacks useful weight-paint coverage: $ReportPath view=$($Image.view) bone=$($Image.bone_name) vertices=$($Image.influenced_vertex_count) triangles=$($Image.filled_triangle_count)"
+        }
+        if ([int]$Image.invalid_index_count -ne 0 -or [int]$Image.invalid_influence_count -ne 0) {
+            throw "Skeletal skin-weight heatmap reported invalid topology/influences: $ReportPath view=$($Image.view) invalid_indices=$($Image.invalid_index_count) invalid_influences=$($Image.invalid_influence_count)"
+        }
+    }
+}
+
+function Assert-SkeletonEditReport {
+    param(
+        [string]$ReportPath,
+        [string]$ExpectedMaterialPath = "",
+        [int]$ExpectedMaterialSlotIndex = -1
+    )
+
+    $Report = Get-Content $ReportPath -Raw | ConvertFrom-Json
+    if ($Report.mode -ne "ue5_author_skeleton_edit" -or $Report.status -ne "passed") {
+        throw "Skeleton edit report did not pass: $ReportPath mode=$($Report.mode) status=$($Report.status)"
+    }
+    if ([int]$Report.errorCount -ne 0) {
+        throw "Skeleton edit report has errors: $ReportPath errors=$($Report.errorCount)"
+    }
+
+    $Measurements = $Report.measurements
+    if (-not $Measurements) {
+        throw "Skeleton edit report has no measurements: $ReportPath"
+    }
+    if ([int]$Measurements.source_bone_count -lt 60) {
+        throw "Skeleton edit source bone count is too low for the production gate: $ReportPath source=$($Measurements.source_bone_count)"
+    }
+    if ([int]$Measurements.actual_bone_count_delta -ne 2 -or [int]$Measurements.edited_bone_count -ne ([int]$Measurements.source_bone_count + 2)) {
+        throw "Skeleton edit did not persist exactly two authored bones: $ReportPath source=$($Measurements.source_bone_count) edited=$($Measurements.edited_bone_count) delta=$($Measurements.actual_bone_count_delta)"
+    }
+    if ([string]$Measurements.parent_bone -ne [string]$Measurements.edited_parent) {
+        throw "Skeleton edit parent measurement mismatch: $ReportPath expected=$($Measurements.parent_bone) actual=$($Measurements.edited_parent)"
+    }
+    if ([string]$Measurements.tip_parent -ne [string]$Measurements.created_then_renamed_bone) {
+        throw "Skeleton edit tip parent measurement mismatch: $ReportPath expected=$($Measurements.created_then_renamed_bone) actual=$($Measurements.tip_parent)"
+    }
+    if ([double]$Measurements.edited_translation_error_magnitude_cm -gt 0.01 -or [double]$Measurements.tip_translation_error_magnitude_cm -gt 0.01) {
+        throw "Skeleton edit centimeter measurements exceeded tolerance: $ReportPath edited_error=$($Measurements.edited_translation_error_magnitude_cm) tip_error=$($Measurements.tip_translation_error_magnitude_cm)"
+    }
+
+    $FailedOperations = @($Report.operations | Where-Object { -not [bool]$_.passed })
+    if ($FailedOperations.Count -gt 0) {
+        throw "Skeleton edit report has failed operations: $ReportPath operations=$($FailedOperations.operation -join ',')"
+    }
+    foreach ($RequiredOperation in @("add_bone", "set_bone_transform", "rename_bone", "parent_bone", "commit_skeleton_to_skeletal_mesh")) {
+        $Matches = @($Report.operations | Where-Object { $_.operation -eq $RequiredOperation -and [bool]$_.passed })
+        if ($Matches.Count -le 0) {
+            throw "Skeleton edit report missing required operation '$RequiredOperation': $ReportPath"
+        }
+    }
+    if ($ExpectedMaterialPath) {
+        $MaterialAssignment = @($Report.operations | Where-Object {
+            $_.operation -eq "assign_material_slot" -and
+            [bool]$_.passed -and
+            [int]$_.slot_index -eq $ExpectedMaterialSlotIndex -and
+            [string]$_.material -eq $ExpectedMaterialPath -and
+            [string]$_.assigned_material -match [regex]::Escape($ExpectedMaterialPath)
+        }) | Select-Object -First 1
+        if (-not $MaterialAssignment) {
+            throw "Skeleton edit report did not persist the expected material assignment: $ReportPath material=$ExpectedMaterialPath slot=$ExpectedMaterialSlotIndex"
+        }
+    }
+
+    foreach ($Screenshot in @($Report.screenshots)) {
+        if ($Screenshot.path -and -not (Test-Path -LiteralPath $Screenshot.path)) {
+            $Deadline = (Get-Date).AddSeconds(20)
+            while ((Get-Date) -lt $Deadline -and -not (Test-Path -LiteralPath $Screenshot.path)) {
+                Start-Sleep -Milliseconds 500
+            }
+            if (-not (Test-Path -LiteralPath $Screenshot.path)) {
+                throw "Skeleton edit screenshot path is missing on disk: $ReportPath path=$($Screenshot.path)"
+            }
+        }
     }
 }
 
@@ -2101,6 +2226,45 @@ function Assert-LiveMaterialPreviewSceneObservation {
         }
         if ([string]$Image.preview_material -eq "unknown" -or -not $Image.preview_material) {
             throw "Material preview-scene image did not record the preview material: $ReportPath"
+        }
+    }
+}
+
+function Assert-TexturedMaterialValidation {
+    param(
+        [string]$ReportPath,
+        [string[]]$ExpectedTextures
+    )
+
+    $Report = Get-Content $ReportPath -Raw | ConvertFrom-Json
+    if ($Report.status -ne "passed") {
+        throw "Textured material validation did not pass: $ReportPath status=$($Report.status)"
+    }
+    $Asset = @($Report.assets | Where-Object { $_.domain -eq "materials" }) | Select-Object -First 1
+    if (-not $Asset) {
+        throw "Textured material validation did not include a material asset: $ReportPath"
+    }
+    $Domain = $Asset.domain_report
+    if (-not $Domain -or $Domain.compile_status -ne "passed") {
+        throw "Textured material did not compile: $ReportPath compile=$($Domain.compile_status)"
+    }
+    if ([int]$Domain.graph.node_count -lt 6 -or [int]$Domain.graph.edge_count -lt 6) {
+        throw "Textured material graph is too small for the production material-import gate: $ReportPath nodes=$($Domain.graph.node_count) edges=$($Domain.graph.edge_count)"
+    }
+    if ([int]$Domain.estimated_texture_samples_ps -lt 2) {
+        throw "Textured material did not retain at least two pixel-shader texture samples: $ReportPath samples=$($Domain.estimated_texture_samples_ps)"
+    }
+    $ConnectedInputs = @($Domain.graph.material_inputs | Where-Object { [bool]$_.connected } | ForEach-Object { [string]$_.field })
+    foreach ($RequiredInput in @("BaseColor", "Normal")) {
+        if ($ConnectedInputs -notcontains $RequiredInput) {
+            throw "Textured material input was not connected: $ReportPath input=$RequiredInput"
+        }
+    }
+    $UsedTextures = @($Domain.used_textures | ForEach-Object { [string]$_ })
+    foreach ($TexturePath in $ExpectedTextures) {
+        $Matches = @($UsedTextures | Where-Object { $_ -match [regex]::Escape($TexturePath) })
+        if ($Matches.Count -le 0) {
+            throw "Textured material did not use expected imported texture: $ReportPath texture=$TexturePath"
         }
     }
 }
@@ -3656,8 +3820,8 @@ function Invoke-FbxImportSettingsGate {
         "--fbx-generate-lightmap-uvs", "true",
         "--fbx-auto-generate-collision", "true",
         "--fbx-one-convex-hull-per-ucx", "false",
-        "--fbx-import-materials", "false",
-        "--fbx-import-textures", "false",
+        "--fbx-import-materials", "true",
+        "--fbx-import-textures", "true",
         "--replace-existing",
         "--timeout-seconds", "900")
     Assert-ImportReportQuarantineMetadata $FbxStaticImportReport
@@ -3688,6 +3852,92 @@ function Invoke-FbxImportSettingsGate {
 
     $ObservationReport = Invoke-CodexUefnReport @("observe", "--asset", $StaticAssetPath, "--timeout-seconds", "900")
     Assert-ObservationReport $ObservationReport @("static_mesh_projection", "static_mesh_uv", "static_mesh_simple_collision_projection")
+}
+
+function Invoke-SkeletalWeightPaintGate {
+    param(
+        [string]$AssetPath = "/Game/CodexProductionExamples/Skeletal/UniversalBaseCharacters/Superhero_Female_FullBody"
+    )
+
+    $ObservationReport = Invoke-CodexUefnReport @(
+        "observe",
+        "--asset", $AssetPath,
+        "--timeout-seconds", "900"
+    )
+    Assert-ObservationReport $ObservationReport @("skeletal_reference_skeleton_projection", "skeletal_skin_weight_histogram", "skeletal_skin_weight_projection")
+    Assert-SkeletalMeshObservation `
+        $ObservationReport `
+        -MinimumVertexCount 8000 `
+        -MinimumBoneCount 60 `
+        -MinimumTriangleCount 10000 `
+        -AllowVerticesOverFourInfluences
+}
+
+function Invoke-SkeletonEditGate {
+    param(
+        [string]$RunSuffix,
+        [string]$SourceAssetPath = "/Game/CodexProductionExamples/Skeletal/UniversalBaseCharactersGltf/Superhero_Female_FullBody/SkeletalMeshes/Superhero_Female_FullBody",
+        [string]$TargetAssetPath = "/Game/CodexProductionExamples/Skeletal/BoneEditing/SK_CodexMeasuredBoneEdit"
+    )
+
+    if (-not $RunSuffix) {
+        $RunSuffix = Get-Date -Format "yyyyMMddHHmmss"
+    }
+    $MaterialPath = "/Game/CodexProductionExamples/Skeletal/UniversalBaseCharactersGltf/Superhero_Female_FullBody/Materials/M_CodexSuperheroFemale_Textured_$RunSuffix"
+    $BaseColorTexturePath = "/Game/CodexProductionExamples/Skeletal/UniversalBaseCharactersGltf/Superhero_Female_FullBody/Textures/T_Superhero_Female_Dark_BaseColor"
+    $NormalTexturePath = "/Game/CodexProductionExamples/Skeletal/UniversalBaseCharactersGltf/Superhero_Female_FullBody/Textures/T_Superhero_Female_Normal"
+    $MaterialValidationReport = Invoke-CodexUefnReport @(
+        "author-material",
+        "--path", $MaterialPath,
+        "--base-color-texture", $BaseColorTexturePath,
+        "--normal-texture", $NormalTexturePath,
+        "--roughness", "0.58",
+        "--metallic", "0",
+        "--replace-existing",
+        "--runtime", "editor",
+        "--timeout-seconds", "900"
+    )
+    Assert-TexturedMaterialValidation $MaterialValidationReport @($BaseColorTexturePath, $NormalTexturePath)
+
+    $EditReport = Invoke-CodexUefnReport @(
+        "author-skeleton-edit",
+        "--source", $SourceAssetPath,
+        "--path", $TargetAssetPath,
+        "--parent-bone", "Head",
+        "--new-bone", "CodexMeasuredBone",
+        "--renamed-bone", "CodexMeasuredBone_Edited",
+        "--initial-translation", "0,0,18",
+        "--modified-translation", "0,0,32",
+        "--tip-translation", "0,0,12",
+        "--material", $MaterialPath,
+        "--material-slot-index", "2",
+        "--replace-existing",
+        "--restart-editor",
+        "--timeout-seconds", "900"
+    )
+    Assert-SkeletonEditReport $EditReport $MaterialPath 2
+
+    $ObservationReport = Invoke-CodexUefnReport @(
+        "observe",
+        "--asset", $TargetAssetPath,
+        "--timeout-seconds", "900"
+    )
+    Assert-ObservationReport $ObservationReport @("skeletal_reference_skeleton_projection", "skeletal_skin_weight_histogram", "skeletal_skin_weight_projection")
+    Assert-SkeletalMeshObservation `
+        $ObservationReport `
+        -MinimumVertexCount 8000 `
+        -MinimumBoneCount 67 `
+        -MinimumTriangleCount 10000 `
+        -AllowVerticesOverFourInfluences
+
+    $Observation = Get-Content $ObservationReport -Raw | ConvertFrom-Json
+    $ObservedMaterial = @(
+        $Observation.validation.assets[0].domain_report.material_slots.slots |
+            Where-Object { [int]$_.material_index -eq 2 -and [string]$_.material -match [regex]::Escape($MaterialPath) }
+    ) | Select-Object -First 1
+    if (-not $ObservedMaterial) {
+        throw "Observed edited skeletal mesh did not retain the texture-driven material on body slot 2: $ObservationReport material=$MaterialPath"
+    }
 }
 
 function Invoke-AnimationLivePreviewGate {
@@ -4058,6 +4308,20 @@ try {
         return
     }
 
+    if ($OnlySkeletalWeightPaint) {
+        Invoke-SkeletalWeightPaintGate
+        Assert-NoNewUnrealCrashes "skeletal weight paint gate"
+        Write-UnrealCrashAuditReport "passed" "skeletal_weight_paint_gate_completed" @()
+        return
+    }
+
+    if ($OnlySkeletonEdit) {
+        Invoke-SkeletonEditGate -RunSuffix $RunSuffix
+        Assert-NoNewUnrealCrashes "skeleton edit gate"
+        Write-UnrealCrashAuditReport "passed" "skeleton_edit_gate_completed" @()
+        return
+    }
+
     $FbxImportRoot = "/Game/CodexAutomationImportRegression/FbxSmoke_$RunSuffix"
     if ($IncludeUefnExportRollback) {
         $AuthorRoot = "/Game/CodexAutomationAuthoring/Smoke_$RunSuffix"
@@ -4313,7 +4577,7 @@ try {
     Assert-ImportReportContainsDomain $FbxAnimationImportReport @("animations") "animation"
 
     $SkeletalObservationReport = Invoke-CodexUefnReport @("observe", "--asset", $SkeletalAssetPath, "--timeout-seconds", "900")
-    Assert-ObservationReport $SkeletalObservationReport @("skeletal_reference_skeleton_projection", "skeletal_skin_weight_histogram")
+    Assert-ObservationReport $SkeletalObservationReport @("skeletal_reference_skeleton_projection", "skeletal_skin_weight_histogram", "skeletal_skin_weight_projection")
     Assert-SkeletalMeshObservation $SkeletalObservationReport
 
     $AnimationObservationReport = Invoke-CodexUefnReport @("observe", "--asset", $AnimationAssetPath, "--timeout-seconds", "900")

@@ -163,6 +163,8 @@ internal static class Program
                 "observe" => RunAssetMode("Observe", options),
                 "import" => ImportAssetFiles(options),
                 "author-static-mesh" => AuthorStaticMesh(options),
+                "author-production-material" => AuthorProductionMaterial(options),
+                "author-skeleton-edit" or "author-bone-edit" => AuthorSkeletonEdit(options),
                 "author-material" => AuthorMaterial(options),
                 "author-material-function" => AuthorMaterialFunction(options),
                 "author-material-instance" => AuthorMaterialInstance(options),
@@ -214,9 +216,13 @@ Commands:
   validate --asset /Game/Path/Asset [--asset /Game/Other/Asset] [--runtime commandlet|editor]
   observe --asset /Game/Path/Asset [--runtime commandlet|editor] [--enable-audio-playback for live SoundWave playback probes]
   import --file <quarantined-file> --dest /Game/Folder [--kind auto|static-mesh|skeletal-mesh|animation] [--skeleton /Game/Path/Skeleton] [--replace-existing] [--fbx-combine-meshes true|false] [--fbx-generate-lightmap-uvs true|false] [--fbx-auto-generate-collision true|false] [--fbx-one-convex-hull-per-ucx true|false] [--fbx-import-materials true|false] [--fbx-import-textures true|false] [--fbx-create-physics-asset true|false]
-      auto uses UE import factories for textures, audio, and other supported file types; FBX kinds can be forced for static mesh, skeletal mesh, or animation import.
+      auto uses UE import factories for textures, audio, and other supported file types; mesh imports keep material and texture import enabled by default and enforce it for FBX mesh kinds.
   author-static-mesh --path /Game/Folder/SM_Name [--material /Game/Folder/M_or_MI] [--accent-material /Game/Folder/M_or_MI] [--sides n] [--radius n] [--height n] [--replace-existing]
       Authors a closed UE-native static mesh with generated geometry, valid source normals/tangents, two UV channels, material slots, simple collision, and lightmap settings without importing a static mesh file.
+  author-production-material --path /Game/Folder/M_Name [--style hero-sci-fi-panel|oxidized-copper|opal-ceramic] [--replace-existing] [--restart-editor] [--timeout-seconds n] [--json]
+      Uses the visible UE5 editor bridge to create a high-detail procedural material with manually arranged graph lanes, layout scoring, live C++ material validation, rendered graph/preview evidence, and an opened material editor for review.
+  author-skeleton-edit --source /Game/Path/SkeletalMesh --path /Game/Folder/SK_Name [--parent-bone BoneName] [--new-bone BoneName] [--renamed-bone BoneName] [--initial-translation x,y,z] [--modified-translation x,y,z] [--tip-translation x,y,z] [--material /Game/Path/Material] [--material-slot-index n] [--replace-existing] [--restart-editor] [--timeout-seconds n] [--json]
+      Uses the visible UE5 editor bridge and UE SkeletonModifier to duplicate a skeletal mesh, create/rename/reparent/translate bones, optionally assign a material slot, commit the edited skeleton, record measurements, open the asset editor, and write screenshots/evidence.
   author-material --path /Game/Folder/M_Name [--base-color r,g,b,a] [--roughness n] [--metallic n] [--emissive-color r,g,b,a] [--opacity n | --opacity-mask n] [--blend-mode opaque|masked|translucent] [--base-color-texture /Game/Texture] [--base-color-function /Game/MaterialFunction] [--normal-texture /Game/NormalTexture] [--orm-texture /Game/MaskTexture] [--world-position-offset x,y,z] [--replace-existing] [--runtime commandlet|editor]
       Use --runtime editor for production material graphs with textures, emissive/opacity, ORM, WPO, or export planning; UE 5.7 commandlet material graph authoring is intentionally gated.
   author-material-function --path /Game/Folder/MF_Name [--kind default|material-layer|material-layer-blend] [--tint r,g,b,a] [--scale n] [--base-color r,g,b,a] [--roughness n] [--metallic n] [--alpha n] [--replace-existing] --runtime editor
@@ -812,8 +818,8 @@ Commands:
                 ]),
             new(
                 "ue5_imports_quarantine",
-                "Quarantined source asset import into UE5 for the allowed skeletal FBX and audio fixtures",
-                "For this UE5 production pass, imported source files are limited to skeletal mesh and audio. Static meshes, textures, and VFX/material assets must be generated or authored inside UE.",
+                "Quarantined source asset import into UE5 with mesh material and texture dependencies preserved",
+                "Mesh imports are expected to bring their referenced material and texture dependencies through UE importers; externally sourced mesh materials are not silently replaced with default grid materials.",
                 [
                     "Unsupported or suspicious source files stay outside production eligibility until explicit import support, provenance, and validation evidence exists.",
                     "Raw art problems found after import are handled by the repair and validation gates rather than being hidden at import time."
@@ -9194,6 +9200,338 @@ Commands:
         return RunAuthorAssetsWithFreshValidation(options, request, assetPath!);
     }
 
+    private static int AuthorProductionMaterial(Dictionary<string, List<string>> options)
+    {
+        var assetPath = Get(options, "path") ?? Get(options, "asset");
+        if (!IsGameAssetPath(assetPath))
+        {
+            return Fail("--path must be a /Game/... material asset path.");
+        }
+
+        var style = Get(options, "style") ?? "hero-sci-fi-panel";
+        if (!IsSupportedProductionMaterialStyle(style))
+        {
+            return Fail("--style must be hero-sci-fi-panel, oxidized-copper, or opal-ceramic.");
+        }
+
+        var config = LoadConfig();
+        var project = (string?)config["sandboxProject"] ?? throw new InvalidOperationException("config.sandboxProject is missing");
+        if (!File.Exists(project))
+        {
+            return Fail($"UE5 project not found: {project}");
+        }
+
+        var editorExe = ResolveUnrealEditorExe(config);
+        if (!File.Exists(editorExe))
+        {
+            return Fail($"UnrealEditor.exe not found: {editorExe}");
+        }
+
+        var id = $"{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
+        var observationDir = Path.Combine(StateRoot(), "observations", $"Ue5ProductionMaterial-{id}");
+        Directory.CreateDirectory(observationDir);
+        var requestPath = Path.Combine(StateRoot(), "requests", $"Ue5ProductionMaterial-{id}.json");
+        var reportPath = Path.Combine(StateRoot(), "reports", $"Ue5ProductionMaterial-{id}.json");
+        var timeoutSeconds = ParseIntOption(Get(options, "timeout-seconds") ?? "420", "--timeout-seconds");
+
+        var bridgeConfig = EnsureUe5EditorInspectionBridge(project);
+        var request = new JsonObject
+        {
+            ["schemaVersion"] = "1.0.0",
+            ["mode"] = "ue5_author_production_material",
+            ["id"] = id,
+            ["createdUtc"] = DateTimeOffset.UtcNow.ToString("O"),
+            ["project"] = Path.GetFullPath(project),
+            ["materialPath"] = assetPath,
+            ["style"] = style,
+            ["replaceExisting"] = Has(options, "replace-existing"),
+            ["reportPath"] = reportPath,
+            ["observationDir"] = observationDir,
+            ["takeScreenshot"] = !Has(options, "no-screenshot"),
+            ["syncContentBrowser"] = !Has(options, "no-sync"),
+            ["openAssetEditor"] = !Has(options, "no-open"),
+            ["arrangePreviewActors"] = !Has(options, "no-preview-actors"),
+            ["bridge"] = bridgeConfig.DeepClone()
+        };
+        SaveJson(requestPath, request);
+
+        var pendingRequestPath = WriteUe5EditorInspectionPendingRequest(project, requestPath);
+        var hostDispatch = new JsonObject
+        {
+            ["requestPath"] = requestPath,
+            ["reportPath"] = reportPath,
+            ["pendingRequestPath"] = pendingRequestPath,
+            ["configuredBridge"] = bridgeConfig.DeepClone()
+        };
+
+        var remoteDispatch = Has(options, "no-remote")
+            ? new JsonObject
+            {
+                ["attempted"] = false,
+                ["status"] = "skipped_by_option"
+            }
+            : TryRunUe5RemoteInspection(config, bridgeConfig, requestPath, id);
+        hostDispatch["remoteDispatch"] = remoteDispatch.DeepClone();
+
+        var remoteSent = string.Equals((string?)remoteDispatch["status"], "command_sent", StringComparison.OrdinalIgnoreCase);
+        if (!remoteSent)
+        {
+            var runningEditors = FindRunningUe5EditorProcesses(editorExe, project);
+            hostDispatch["runningEditorProcessesBeforeLaunch"] = BuildUe5EditorProcessReport(runningEditors);
+
+            if (runningEditors.Count > 0)
+            {
+                if (!Has(options, "restart-editor"))
+                {
+                    var failure = BuildUe5EditorInspectionHostFailure(
+                        "running_editor_not_remote_enabled",
+                        "A matching Unreal Editor process is already open, but Python remote execution did not accept the production material authoring request. Re-run with --restart-editor to close that instance gracefully and reopen it with the persistent bridge.",
+                        requestPath,
+                        reportPath,
+                        hostDispatch,
+                        "ue5_author_production_material");
+                    SaveJson(reportPath, failure);
+                    return Fail($"UE5 production material authoring is queued but the current editor is not controllable. Report: {reportPath}");
+                }
+
+                var closeResult = CloseRunningUe5EditorsForInspection(runningEditors, timeoutSeconds: 60);
+                hostDispatch["restartEditorCloseResult"] = closeResult.DeepClone();
+                if ((int?)closeResult["remainingProcessCount"] > 0)
+                {
+                    var failure = BuildUe5EditorInspectionHostFailure(
+                        "running_editor_close_blocked",
+                        "The matching Unreal Editor process did not close after a graceful close request. Resolve any visible save prompt in the editor, then re-run author-production-material.",
+                        requestPath,
+                        reportPath,
+                        hostDispatch,
+                        "ue5_author_production_material");
+                    SaveJson(reportPath, failure);
+                    return Fail($"UE5 editor did not close cleanly; it may be waiting on a visible prompt. Report: {reportPath}");
+                }
+            }
+
+            if (Has(options, "no-launch"))
+            {
+                var failure = BuildUe5EditorInspectionHostFailure(
+                    "launch_skipped",
+                    "Remote execution was unavailable and --no-launch was specified, so the queued production material request was not delivered to an editor.",
+                    requestPath,
+                    reportPath,
+                    hostDispatch,
+                    "ue5_author_production_material");
+                SaveJson(reportPath, failure);
+                return Fail($"UE5 production material authoring request was queued but not launched. Report: {reportPath}");
+            }
+
+            var launchBootstrap = WriteUe5VisibleEditorBootstrap(id, bridgeConfig, requestPath, reportPath);
+            hostDispatch["visibleEditorBootstrap"] = launchBootstrap;
+            var launch = StartVisibleUe5Editor(editorExe, project, launchBootstrap);
+            hostDispatch["visibleEditorLaunch"] = launch.DeepClone();
+        }
+
+        var report = WaitForJsonReport(reportPath, timeoutSeconds);
+        if (report is null)
+        {
+            var failure = BuildUe5EditorInspectionHostFailure(
+                "production_material_report_timeout",
+                $"The visible UE5 editor did not write the production material report within {timeoutSeconds} seconds.",
+                requestPath,
+                reportPath,
+                hostDispatch,
+                "ue5_author_production_material");
+            SaveJson(reportPath, failure);
+            return Fail($"Timed out waiting for UE5 production material report: {reportPath}");
+        }
+
+        report["hostDispatch"] = hostDispatch.DeepClone();
+        SaveJson(reportPath, report);
+
+        Console.WriteLine(reportPath);
+        if (Has(options, "json"))
+        {
+            Console.WriteLine(report.ToJsonString(JsonOptions));
+        }
+
+        return string.Equals((string?)report["status"], "passed", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+    }
+
+    private static bool IsSupportedProductionMaterialStyle(string style)
+        => style.ToLowerInvariant() is "hero-sci-fi-panel" or "oxidized-copper" or "opal-ceramic";
+
+    private static int AuthorSkeletonEdit(Dictionary<string, List<string>> options)
+    {
+        var sourcePath = Get(options, "source") ?? Get(options, "source-asset") ?? Get(options, "asset");
+        if (!IsGameAssetPath(sourcePath))
+        {
+            return Fail("--source must be a /Game/... skeletal mesh asset path.");
+        }
+
+        var targetPath = Get(options, "path") ?? Get(options, "target") ?? Get(options, "target-asset");
+        if (!IsGameAssetPath(targetPath))
+        {
+            return Fail("--path must be a /Game/... target skeletal mesh asset path.");
+        }
+
+        var config = LoadConfig();
+        var project = (string?)config["sandboxProject"] ?? throw new InvalidOperationException("config.sandboxProject is missing");
+        if (!File.Exists(project))
+        {
+            return Fail($"UE5 project not found: {project}");
+        }
+
+        var editorExe = ResolveUnrealEditorExe(config);
+        if (!File.Exists(editorExe))
+        {
+            return Fail($"UnrealEditor.exe not found: {editorExe}");
+        }
+
+        var id = $"{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
+        var observationDir = Path.Combine(StateRoot(), "observations", $"Ue5SkeletonEdit-{id}");
+        Directory.CreateDirectory(observationDir);
+        var requestPath = Path.Combine(StateRoot(), "requests", $"Ue5SkeletonEdit-{id}.json");
+        var reportPath = Path.Combine(StateRoot(), "reports", $"Ue5SkeletonEdit-{id}.json");
+        var timeoutSeconds = ParseIntOption(Get(options, "timeout-seconds") ?? "420", "--timeout-seconds");
+
+        var initialTranslation = ParseVector3Array(Get(options, "initial-translation") ?? "0,0,18", "--initial-translation");
+        var modifiedTranslation = ParseVector3Array(Get(options, "modified-translation") ?? Get(options, "translation") ?? "0,0,32", "--modified-translation");
+        var tipTranslation = ParseVector3Array(Get(options, "tip-translation") ?? "0,0,12", "--tip-translation");
+        var materialPath = Get(options, "material") ?? Get(options, "assign-material");
+        if (materialPath is not null && !IsGameAssetPath(materialPath))
+        {
+            return Fail("--material must be a /Game/... material or material-instance asset path.");
+        }
+        var materialSlotIndex = ParseIntOption(Get(options, "material-slot-index") ?? Get(options, "slot-index") ?? "0", "--material-slot-index");
+
+        var bridgeConfig = EnsureUe5EditorInspectionBridge(project);
+        var request = new JsonObject
+        {
+            ["schemaVersion"] = "1.0.0",
+            ["mode"] = "ue5_author_skeleton_edit",
+            ["id"] = id,
+            ["createdUtc"] = DateTimeOffset.UtcNow.ToString("O"),
+            ["project"] = Path.GetFullPath(project),
+            ["sourceAssetPath"] = sourcePath,
+            ["targetAssetPath"] = targetPath,
+            ["parentBone"] = Get(options, "parent-bone") ?? "Head",
+            ["newBoneName"] = Get(options, "new-bone") ?? "CodexMeasuredBone",
+            ["renamedBoneName"] = Get(options, "renamed-bone") ?? "CodexMeasuredBone_Edited",
+            ["tipBoneName"] = Get(options, "tip-bone") ?? "CodexMeasuredBone_Tip",
+            ["initialTranslation"] = initialTranslation,
+            ["modifiedTranslation"] = modifiedTranslation,
+            ["tipTranslation"] = tipTranslation,
+            ["materialPath"] = materialPath,
+            ["materialSlotIndex"] = materialSlotIndex,
+            ["replaceExisting"] = Has(options, "replace-existing"),
+            ["reportPath"] = reportPath,
+            ["observationDir"] = observationDir,
+            ["takeScreenshot"] = !Has(options, "no-screenshot"),
+            ["syncContentBrowser"] = !Has(options, "no-sync"),
+            ["openAssetEditor"] = !Has(options, "no-open"),
+            ["arrangePreviewActors"] = !Has(options, "no-preview-actors"),
+            ["bridge"] = bridgeConfig.DeepClone()
+        };
+        SaveJson(requestPath, request);
+
+        var pendingRequestPath = WriteUe5EditorInspectionPendingRequest(project, requestPath);
+        var hostDispatch = new JsonObject
+        {
+            ["requestPath"] = requestPath,
+            ["reportPath"] = reportPath,
+            ["pendingRequestPath"] = pendingRequestPath,
+            ["configuredBridge"] = bridgeConfig.DeepClone()
+        };
+
+        var remoteDispatch = Has(options, "no-remote")
+            ? new JsonObject
+            {
+                ["attempted"] = false,
+                ["status"] = "skipped_by_option"
+            }
+            : TryRunUe5RemoteInspection(config, bridgeConfig, requestPath, id);
+        hostDispatch["remoteDispatch"] = remoteDispatch.DeepClone();
+
+        var remoteSent = string.Equals((string?)remoteDispatch["status"], "command_sent", StringComparison.OrdinalIgnoreCase);
+        if (!remoteSent)
+        {
+            var runningEditors = FindRunningUe5EditorProcesses(editorExe, project);
+            hostDispatch["runningEditorProcessesBeforeLaunch"] = BuildUe5EditorProcessReport(runningEditors);
+
+            if (runningEditors.Count > 0)
+            {
+                if (!Has(options, "restart-editor"))
+                {
+                    var failure = BuildUe5EditorInspectionHostFailure(
+                        "running_editor_not_remote_enabled",
+                        "A matching Unreal Editor process is already open, but Python remote execution did not accept the skeleton-edit request. Re-run with --restart-editor to close that instance gracefully and reopen it with the persistent bridge.",
+                        requestPath,
+                        reportPath,
+                        hostDispatch,
+                        "ue5_author_skeleton_edit");
+                    SaveJson(reportPath, failure);
+                    return Fail($"UE5 skeleton edit is queued but the current editor is not controllable. Report: {reportPath}");
+                }
+
+                var closeResult = CloseRunningUe5EditorsForInspection(runningEditors, timeoutSeconds: 60);
+                hostDispatch["restartEditorCloseResult"] = closeResult.DeepClone();
+                if ((int?)closeResult["remainingProcessCount"] > 0)
+                {
+                    var failure = BuildUe5EditorInspectionHostFailure(
+                        "running_editor_close_blocked",
+                        "The matching Unreal Editor process did not close after a graceful close request. Resolve any visible save prompt in the editor, then re-run author-skeleton-edit.",
+                        requestPath,
+                        reportPath,
+                        hostDispatch,
+                        "ue5_author_skeleton_edit");
+                    SaveJson(reportPath, failure);
+                    return Fail($"UE5 editor did not close cleanly; it may be waiting on a visible prompt. Report: {reportPath}");
+                }
+            }
+
+            if (Has(options, "no-launch"))
+            {
+                var failure = BuildUe5EditorInspectionHostFailure(
+                    "launch_skipped",
+                    "Remote execution was unavailable and --no-launch was specified, so the queued skeleton-edit request was not delivered to an editor.",
+                    requestPath,
+                    reportPath,
+                    hostDispatch,
+                    "ue5_author_skeleton_edit");
+                SaveJson(reportPath, failure);
+                return Fail($"UE5 skeleton edit request was queued but not launched. Report: {reportPath}");
+            }
+
+            var launchBootstrap = WriteUe5VisibleEditorBootstrap(id, bridgeConfig, requestPath, reportPath);
+            hostDispatch["visibleEditorBootstrap"] = launchBootstrap;
+            var launch = StartVisibleUe5Editor(editorExe, project, launchBootstrap);
+            hostDispatch["visibleEditorLaunch"] = launch.DeepClone();
+        }
+
+        var report = WaitForJsonReport(reportPath, timeoutSeconds);
+        if (report is null)
+        {
+            var failure = BuildUe5EditorInspectionHostFailure(
+                "skeleton_edit_report_timeout",
+                $"The visible UE5 editor did not write the skeleton-edit report within {timeoutSeconds} seconds.",
+                requestPath,
+                reportPath,
+                hostDispatch,
+                "ue5_author_skeleton_edit");
+            SaveJson(reportPath, failure);
+            return Fail($"Timed out waiting for UE5 skeleton edit report: {reportPath}");
+        }
+
+        report["hostDispatch"] = hostDispatch.DeepClone();
+        SaveJson(reportPath, report);
+
+        Console.WriteLine(reportPath);
+        if (Has(options, "json"))
+        {
+            Console.WriteLine(report.ToJsonString(JsonOptions));
+        }
+
+        return string.Equals((string?)report["status"], "passed", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+    }
+
     private static int AuthorMaterial(Dictionary<string, List<string>> options)
     {
         var assetPath = Get(options, "path") ?? Get(options, "asset");
@@ -10136,7 +10474,9 @@ Commands:
                 return Fail($"UE5 editor inspection request was queued but not launched. Report: {reportPath}");
             }
 
-            var launch = StartVisibleUe5Editor(editorExe, project);
+            var launchBootstrap = WriteUe5VisibleEditorBootstrap(id, bridgeConfig, requestPath, reportPath);
+            hostDispatch["visibleEditorBootstrap"] = launchBootstrap;
+            var launch = StartVisibleUe5Editor(editorExe, project, launchBootstrap);
             hostDispatch["visibleEditorLaunch"] = launch.DeepClone();
         }
 
@@ -10319,6 +10659,74 @@ Commands:
         return pendingPath;
     }
 
+    private static string WriteUe5VisibleEditorBootstrap(string id, JsonObject bridgeConfig, string requestPath, string reportPath)
+    {
+        var bridgePath = (string?)bridgeConfig["scriptPath"]
+            ?? throw new InvalidOperationException("UE5 editor bridgeConfig.scriptPath is missing.");
+        var bootstrapPath = Path.Combine(StateRoot(), "scripts", $"Ue5VisibleEditorBootstrap-{id}.py");
+        var script = """
+import json
+import os
+import traceback
+
+import unreal
+
+BRIDGE_PATH = __BRIDGE_PATH__
+REQUEST_PATH = __REQUEST_PATH__
+REPORT_PATH = __REPORT_PATH__
+
+def _write_bootstrap_failure(exc):
+    data = {
+        "schemaVersion": "1.0.0",
+        "mode": "ue5_visible_editor_bootstrap",
+        "status": "failed",
+        "requestPath": REQUEST_PATH,
+        "reportPath": REPORT_PATH,
+        "bridgePath": BRIDGE_PATH,
+        "issues": [{
+            "severity": "error",
+            "code": "visible_editor_bootstrap.exception",
+            "message": str(exc),
+            "traceback": traceback.format_exc(),
+        }],
+    }
+    os.makedirs(os.path.dirname(REPORT_PATH), exist_ok=True)
+    with open(REPORT_PATH, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2)
+
+def _set_python_script_keep_alive(value):
+    for library_name in ("EditorPythonScripting", "EditorPythonScriptingLibrary"):
+        library = getattr(unreal, library_name, None)
+        if library is None:
+            continue
+        setter = getattr(library, "set_keep_python_script_alive", None)
+        if setter is None:
+            continue
+        try:
+            setter(bool(value))
+            return True
+        except Exception:
+            pass
+    return False
+
+try:
+    namespace = {"__name__": "__codex_ue5_editor_visible_bootstrap__"}
+    with open(BRIDGE_PATH, "r", encoding="utf-8") as handle:
+        exec(handle.read(), namespace)
+    if not os.path.exists(REPORT_PATH):
+        namespace["run_request"](REQUEST_PATH)
+except Exception as exc:
+    _write_bootstrap_failure(exc)
+    raise
+finally:
+    _set_python_script_keep_alive(False)
+""".Replace("__BRIDGE_PATH__", JsonSerializer.Serialize(bridgePath))
+            .Replace("__REQUEST_PATH__", JsonSerializer.Serialize(requestPath))
+            .Replace("__REPORT_PATH__", JsonSerializer.Serialize(reportPath));
+        File.WriteAllText(bootstrapPath, script, Utf8NoBom);
+        return bootstrapPath;
+    }
+
     private static JsonObject TryRunUe5RemoteInspection(JsonObject config, JsonObject bridgeConfig, string requestPath, string id)
     {
         var engineRoot = (string?)config["engineRoot"];
@@ -10407,6 +10815,7 @@ Commands:
     {
         return """
 import json
+import math
 import os
 import sys
 import time
@@ -10621,7 +11030,7 @@ if __name__ == "__main__":
         }
     }
 
-    private static JsonObject StartVisibleUe5Editor(string editorExe, string project)
+    private static JsonObject StartVisibleUe5Editor(string editorExe, string project, string? executePythonScript = null)
     {
         var psi = new ProcessStartInfo(editorExe)
         {
@@ -10633,6 +11042,11 @@ if __name__ == "__main__":
         psi.ArgumentList.Add("-nop4");
         psi.ArgumentList.Add("-NoLiveCoding");
         psi.ArgumentList.Add("-NoSplash");
+        psi.ArgumentList.Add("-AutoDeclinePackageRecovery");
+        if (!string.IsNullOrWhiteSpace(executePythonScript))
+        {
+            psi.ArgumentList.Add($"-ExecutePythonScript={Path.GetFullPath(executePythonScript).Replace('\\', '/')}");
+        }
 
         var process = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start visible Unreal Editor: {editorExe}");
         using (process)
@@ -10643,6 +11057,7 @@ if __name__ == "__main__":
                 ["processId"] = process.Id,
                 ["executable"] = editorExe,
                 ["project"] = project,
+                ["executePythonScript"] = executePythonScript,
                 ["arguments"] = string.Join(" ", psi.ArgumentList)
             };
         }
@@ -10688,12 +11103,13 @@ if __name__ == "__main__":
         string message,
         string requestPath,
         string reportPath,
-        JsonObject hostDispatch)
+        JsonObject hostDispatch,
+        string mode = "ue5_editor_inspect")
     {
         return new JsonObject
         {
             ["schemaVersion"] = "1.0.0",
-            ["mode"] = "ue5_editor_inspect",
+            ["mode"] = mode,
             ["status"] = "failed",
             ["createdUtc"] = DateTimeOffset.UtcNow.ToString("O"),
             ["requestPath"] = requestPath,
@@ -10978,6 +11394,15 @@ def _open_asset_editors(assets, report):
         return
     try:
         subsystem = unreal.get_editor_subsystem(unreal.AssetEditorSubsystem)
+        closed = []
+        for asset in assets:
+            try:
+                subsystem.close_all_editors_for_asset(asset)
+                closed.append(_asset_path_name(asset))
+            except Exception:
+                pass
+        if closed:
+            report["closedExistingAssetEditorsBeforeOpen"] = closed
         subsystem.open_editor_for_assets(assets)
         report["openedAssetEditors"] = [_asset_path_name(asset) for asset in assets]
     except Exception as bulk_exc:
@@ -11026,6 +11451,1145 @@ def _sync_content_browser(asset_paths, assets, report):
             "message": str(exc),
         })
 
+def _add_issue(report, severity, code, message, **extra):
+    issue = {
+        "severity": severity,
+        "code": code,
+        "message": message,
+    }
+    issue.update(extra)
+    report.setdefault("issues", []).append(issue)
+
+def _asset_folder_and_name(asset_path):
+    if not isinstance(asset_path, str) or not asset_path.startswith("/Game/") or asset_path.endswith("/"):
+        raise RuntimeError("materialPath must be a /Game/... asset path")
+    folder, name = asset_path.rsplit("/", 1)
+    if not folder or not name:
+        raise RuntimeError("materialPath must include a folder and asset name")
+    return folder, name
+
+def _set_editor_property_any(obj, names, value):
+    errors = []
+    for name in names:
+        try:
+            obj.set_editor_property(name, value)
+            return name
+        except Exception as exc:
+            errors.append("{0}: {1}".format(name, exc))
+    raise RuntimeError("; ".join(errors))
+
+def _try_set_editor_property_any(obj, names, value):
+    try:
+        return _set_editor_property_any(obj, names, value)
+    except Exception:
+        return None
+
+def _material_property(enum_name):
+    candidates = [enum_name]
+    if not enum_name.startswith("MP_"):
+        candidates.append("MP_" + enum_name)
+    for candidate in candidates:
+        if hasattr(unreal.MaterialProperty, candidate):
+            return getattr(unreal.MaterialProperty, candidate)
+    raise RuntimeError("MaterialProperty enum not found: {0}".format(enum_name))
+
+def _save_asset(asset_path, asset):
+    saved = False
+    try:
+        saved = bool(unreal.EditorAssetLibrary.save_loaded_asset(asset, only_if_is_dirty=False))
+    except TypeError:
+        saved = bool(unreal.EditorAssetLibrary.save_loaded_asset(asset))
+    except Exception:
+        saved = False
+    if not saved:
+        saved = bool(unreal.EditorAssetLibrary.save_asset(asset_path, only_if_is_dirty=False))
+    if not saved:
+        raise RuntimeError("failed to save {0}".format(asset_path))
+
+def _production_material_palette(style):
+    normalized = str(style or "hero-sci-fi-panel").lower()
+    palettes = {
+        "hero-sci-fi-panel": {
+            "display_name": "Layered sci-fi hero panel",
+            "base_deep": [0.018, 0.026, 0.032, 1.0],
+            "base_mid": [0.12, 0.16, 0.18, 1.0],
+            "edge": [0.85, 0.62, 0.28, 1.0],
+            "accent": [0.02, 0.55, 0.95, 1.0],
+            "emissive": [0.00, 0.25, 0.55, 1.0],
+            "rough_low": 0.22,
+            "rough_high": 0.84,
+            "metallic": 0.72,
+            "specular": 0.62,
+            "relief": 0.08,
+            "emissive_strength": 1.75,
+        },
+        "oxidized-copper": {
+            "display_name": "Oxidized copper and worn bronze",
+            "base_deep": [0.035, 0.13, 0.11, 1.0],
+            "base_mid": [0.33, 0.17, 0.07, 1.0],
+            "edge": [0.92, 0.67, 0.32, 1.0],
+            "accent": [0.00, 0.78, 0.64, 1.0],
+            "emissive": [0.00, 0.10, 0.07, 1.0],
+            "rough_low": 0.28,
+            "rough_high": 0.91,
+            "metallic": 0.84,
+            "specular": 0.55,
+            "relief": 0.06,
+            "emissive_strength": 0.65,
+        },
+        "opal-ceramic": {
+            "display_name": "Pearlescent opal ceramic",
+            "base_deep": [0.43, 0.52, 0.58, 1.0],
+            "base_mid": [0.88, 0.92, 0.88, 1.0],
+            "edge": [0.98, 0.56, 0.76, 1.0],
+            "accent": [0.08, 0.68, 0.82, 1.0],
+            "emissive": [0.16, 0.08, 0.28, 1.0],
+            "rough_low": 0.18,
+            "rough_high": 0.62,
+            "metallic": 0.0,
+            "specular": 0.86,
+            "relief": 0.045,
+            "emissive_strength": 0.55,
+        },
+    }
+    return palettes.get(normalized, palettes["hero-sci-fi-panel"])
+
+def _linear_color(values):
+    padded = list(values)
+    while len(padded) < 4:
+        padded.append(1.0)
+    return unreal.LinearColor(float(padded[0]), float(padded[1]), float(padded[2]), float(padded[3]))
+
+def _create_material_expression(material, class_name, x, y, label, group, nodes, node_lookup, report, required=True):
+    cls = getattr(unreal, class_name, None)
+    if cls is None:
+        message = "Unreal Python class is unavailable: {0}".format(class_name)
+        if required:
+            raise RuntimeError(message)
+        _add_issue(report, "warning", "material.expression_class_missing", message, className=class_name)
+        return None
+    expr = unreal.MaterialEditingLibrary.create_material_expression(material, cls, int(x), int(y))
+    if expr is None:
+        message = "Failed to create material expression: {0}".format(class_name)
+        if required:
+            raise RuntimeError(message)
+        _add_issue(report, "warning", "material.expression_create_failed", message, className=class_name)
+        return None
+    _try_set_editor_property_any(expr, ["desc"], label)
+    _try_set_editor_property_any(expr, ["material_expression_editor_x"], int(x))
+    _try_set_editor_property_any(expr, ["material_expression_editor_y"], int(y))
+    node = {
+        "name": label,
+        "class": class_name,
+        "group": group,
+        "editor_x": int(x),
+        "editor_y": int(y),
+        "object_path": _asset_path_name(expr),
+    }
+    nodes.append(node)
+    node_lookup[id(expr)] = node
+    return expr
+
+def _create_material_comment(material, x, y, width, height, text, nodes, node_lookup, report):
+    comment = _create_material_expression(
+        material,
+        "MaterialExpressionComment",
+        x,
+        y,
+        text,
+        "graph_comments",
+        nodes,
+        node_lookup,
+        report,
+        required=False)
+    if comment is None:
+        return None
+    _try_set_editor_property_any(comment, ["text"], text)
+    _try_set_editor_property_any(comment, ["size_x"], int(width))
+    _try_set_editor_property_any(comment, ["size_y"], int(height))
+    node_lookup[id(comment)]["comment_size"] = [int(width), int(height)]
+    return comment
+
+def _scalar_parameter(material, x, y, name, default_value, group, nodes, node_lookup, report):
+    expr = _create_material_expression(material, "MaterialExpressionScalarParameter", x, y, name, group, nodes, node_lookup, report)
+    _set_editor_property_any(expr, ["parameter_name"], name)
+    _set_editor_property_any(expr, ["default_value"], float(default_value))
+    return expr
+
+def _vector_parameter(material, x, y, name, values, group, nodes, node_lookup, report):
+    expr = _create_material_expression(material, "MaterialExpressionVectorParameter", x, y, name, group, nodes, node_lookup, report)
+    _set_editor_property_any(expr, ["parameter_name"], name)
+    _set_editor_property_any(expr, ["default_value"], _linear_color(values))
+    return expr
+
+def _noise_expression(material, x, y, name, scale, levels, group, nodes, node_lookup, report):
+    expr = _create_material_expression(material, "MaterialExpressionNoise", x, y, name, group, nodes, node_lookup, report)
+    _try_set_editor_property_any(expr, ["scale"], float(scale))
+    _try_set_editor_property_any(expr, ["levels"], int(levels))
+    _try_set_editor_property_any(expr, ["quality"], 3)
+    _try_set_editor_property_any(expr, ["output_min"], 0.0)
+    _try_set_editor_property_any(expr, ["output_max"], 1.0)
+    return expr
+
+def _constant_expression(material, x, y, name, value, group, nodes, node_lookup, report):
+    expr = _create_material_expression(material, "MaterialExpressionConstant", x, y, name, group, nodes, node_lookup, report)
+    _set_editor_property_any(expr, ["r"], float(value))
+    return expr
+
+def _component_mask_expression(material, x, y, name, r, g, b, a, group, nodes, node_lookup, report):
+    expr = _create_material_expression(material, "MaterialExpressionComponentMask", x, y, name, group, nodes, node_lookup, report)
+    _set_editor_property_any(expr, ["r", "R"], bool(r))
+    _set_editor_property_any(expr, ["g", "G"], bool(g))
+    _set_editor_property_any(expr, ["b", "B"], bool(b))
+    _set_editor_property_any(expr, ["a", "A"], bool(a))
+    return expr
+
+def _sine_expression(material, x, y, name, group, nodes, node_lookup, report):
+    expr = _create_material_expression(material, "MaterialExpressionSine", x, y, name, group, nodes, node_lookup, report)
+    _try_set_editor_property_any(expr, ["period"], 1.0)
+    return expr
+
+def _abs_expression(material, x, y, name, group, nodes, node_lookup, report):
+    return _create_material_expression(material, "MaterialExpressionAbs", x, y, name, group, nodes, node_lookup, report)
+
+def _connect_expr(source, source_output, target, target_input, edges, node_lookup, report, required=True):
+    aliases = {
+        "A": ["A", ""],
+        "B": ["B", ""],
+        "Alpha": ["Alpha", ""],
+        "Base": ["Base", ""],
+        "Exp": ["Exp", "Exponent", "B", ""],
+        "Input": ["Input", "In", ""],
+        "Position": ["Position", "Coordinates", "UVs", ""],
+    }
+    candidates = aliases.get(target_input, [target_input])
+    errors = []
+    for candidate in candidates:
+        try:
+            ok = unreal.MaterialEditingLibrary.connect_material_expressions(source, source_output or "", target, candidate)
+            if ok is False:
+                raise RuntimeError("MaterialEditingLibrary returned false")
+            from_node = node_lookup.get(id(source), {})
+            to_node = node_lookup.get(id(target), {})
+            edges.append({
+                "from": from_node.get("name", _asset_path_name(source)),
+                "to": to_node.get("name", _asset_path_name(target)),
+                "input": candidate,
+                "requested_input": target_input,
+                "from_x": from_node.get("editor_x"),
+                "to_x": to_node.get("editor_x"),
+            })
+            return True
+        except Exception as exc:
+            errors.append("{0}: {1}".format(candidate, exc))
+    severity = "error" if required else "warning"
+    _add_issue(
+        report,
+        severity,
+        "material.graph_connect_failed",
+        "; ".join(errors),
+        source=_asset_path_name(source),
+        target=_asset_path_name(target),
+        targetInput=target_input)
+    if required:
+        raise RuntimeError("failed to connect material expressions: {0}".format("; ".join(errors)))
+    return False
+
+def _connect_property(source, source_output, property_name, edges, node_lookup, report, required=True):
+    try:
+        unreal.MaterialEditingLibrary.connect_material_property(source, source_output or "", _material_property(property_name))
+        from_node = node_lookup.get(id(source), {})
+        edges.append({
+            "from": from_node.get("name", _asset_path_name(source)),
+            "to": "Material.{0}".format(property_name),
+            "input": property_name,
+            "from_x": from_node.get("editor_x"),
+            "to_x": 120,
+            "root": True,
+        })
+        return True
+    except Exception as exc:
+        severity = "error" if required else "warning"
+        _add_issue(report, severity, "material.root_connect_failed", str(exc), property=property_name)
+        if required:
+            raise
+        return False
+
+def _evaluate_production_material_layout(nodes, edges):
+    expression_nodes = [node for node in nodes if node.get("class") != "MaterialExpressionComment"]
+    group_counts = {}
+    for node in expression_nodes:
+        group = node.get("group") or "ungrouped"
+        group_counts[group] = group_counts.get(group, 0) + 1
+
+    overlaps = []
+    min_dx = 205
+    min_dy = 92
+    for index, left in enumerate(expression_nodes):
+        for right in expression_nodes[index + 1:]:
+            if abs(int(left["editor_x"]) - int(right["editor_x"])) < min_dx and abs(int(left["editor_y"]) - int(right["editor_y"])) < min_dy:
+                overlaps.append({
+                    "a": left["name"],
+                    "b": right["name"],
+                })
+
+    backwards_edges = [
+        edge for edge in edges
+        if edge.get("from_x") is not None
+        and edge.get("to_x") is not None
+        and int(edge["from_x"]) > int(edge["to_x"]) + 40
+    ]
+    columns = sorted(set(int(node["editor_x"]) for node in expression_nodes))
+    required_groups = [
+        "01_controls",
+        "02_coordinates",
+        "03_procedural_masks",
+        "04_surface_composition",
+        "05_outputs",
+    ]
+    missing_groups = [group for group in required_groups if group_counts.get(group, 0) == 0]
+    passed = (
+        len(expression_nodes) >= 32
+        and len(columns) >= 5
+        and not overlaps
+        and not backwards_edges
+        and not missing_groups
+    )
+    return {
+        "status": "passed" if passed else "failed",
+        "node_count": len(expression_nodes),
+        "edge_count": len(edges),
+        "column_count": len(columns),
+        "columns": columns,
+        "group_counts": group_counts,
+        "overlap_count": len(overlaps),
+        "overlaps": overlaps[:12],
+        "backwards_edge_count": len(backwards_edges),
+        "backwards_edges": backwards_edges[:12],
+        "missing_groups": missing_groups,
+        "rules": {
+            "minimum_expression_nodes": 32,
+            "minimum_columns": 5,
+            "overlap_threshold": [min_dx, min_dy],
+            "left_to_right_edges_required": True,
+        },
+    }
+
+def _parse_bridge_report(report_text, domain, asset_path):
+    try:
+        parsed = json.loads(report_text)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+    return {
+        "domain": domain,
+        "asset_path": asset_path,
+        "status": "unknown",
+        "reason": "Bridge returned invalid JSON",
+    }
+
+def _build_material_domain_report(asset):
+    bridge = getattr(unreal, "CodexAssetAutomationBPLibrary", None)
+    if bridge is None or not hasattr(bridge, "build_material_report_json"):
+        return {
+            "domain": "materials",
+            "asset_path": _asset_path_name(asset) if asset else "",
+            "status": "unknown",
+            "reason": "CodexAssetAutomationBPLibrary.build_material_report_json is unavailable",
+        }
+    return _parse_bridge_report(bridge.build_material_report_json(asset), "materials", _asset_path_name(asset))
+
+def _render_material_evidence(asset, output_dir):
+    bridge = getattr(unreal, "CodexAssetAutomationBPLibrary", None)
+    if bridge is None or not hasattr(bridge, "render_material_observation_images_json"):
+        return {
+            "status": "failed",
+            "visual_images": [{
+                "kind": "material_graph_summary",
+                "asset": _asset_path_name(asset) if asset else "",
+                "status": "failed",
+                "reason": "CodexAssetAutomationBPLibrary.render_material_observation_images_json is unavailable",
+            }],
+        }
+    return _parse_bridge_report(
+        bridge.render_material_observation_images_json(asset, output_dir),
+        "materials",
+        _asset_path_name(asset))
+
+def _is_rendered_visual(image):
+    return isinstance(image, dict) and image.get("status") in ("rendered", "rendered_with_warnings")
+
+def _production_material_visual_quality(image):
+    result = {
+        "status": "missing",
+        "passed": False,
+        "reason": "material_preview_scene_render was not found",
+    }
+    if not isinstance(image, dict):
+        return result
+    try:
+        red = float(image.get("average_red") or 0.0)
+        green = float(image.get("average_green") or 0.0)
+        blue = float(image.get("average_blue") or 0.0)
+        luma_std = float(image.get("luma_std_dev") or 0.0)
+    except Exception:
+        result["status"] = "invalid"
+        result["reason"] = "preview image did not expose numeric color statistics"
+        return result
+    colorfulness = max(red, green, blue) - min(red, green, blue)
+    passed = colorfulness >= 8.0 and luma_std >= 18.0
+    result.update({
+        "status": "evaluated",
+        "passed": passed,
+        "average_red": red,
+        "average_green": green,
+        "average_blue": blue,
+        "luma_std_dev": luma_std,
+        "average_rgb_colorfulness": colorfulness,
+        "minimum_average_rgb_colorfulness": 8.0,
+        "minimum_luma_std_dev": 18.0,
+        "reason": "passed" if passed else "preview is too close to a gray/default material render",
+    })
+    return result
+
+def _production_material_preview_instance_path(material_path):
+    folder, name = _asset_folder_and_name(material_path)
+    preview_stem = name[2:] if name.startswith("M_") else name
+    return "{0}/MI_{1}_Preview".format(folder, preview_stem)
+
+def _production_material_preview_overrides(style):
+    normalized = str(style or "hero-sci-fi-panel").lower()
+    overrides = {
+        "hero-sci-fi-panel": {
+            "scalars": {
+                "MacroScale": 6.0,
+                "MicroDetailScale": 72.0,
+                "AccentStripeScale": 24.0,
+                "MicroPittingContrast": 5.0,
+                "EdgeWearContrast": 4.4,
+                "OutputBaseColorGain": 1.45,
+                "OutputEmissiveGain": 0.85,
+                "OutputReliefGain": 0.7,
+            },
+            "vectors": {},
+        },
+        "oxidized-copper": {
+            "scalars": {
+                "MacroScale": 5.4,
+                "MicroDetailScale": 52.0,
+                "AccentStripeScale": 18.0,
+                "MicroPittingContrast": 4.8,
+                "EdgeWearContrast": 4.25,
+                "EmissiveStrength": 0.16,
+                "OutputBaseColorGain": 1.5,
+                "OutputEmissiveGain": 0.25,
+                "OutputReliefGain": 0.65,
+                "ReliefStrength": 0.042,
+            },
+            "vectors": {
+                "BaseDeepColor": [0.02, 0.075, 0.062, 1.0],
+                "BaseMidColor": [0.42, 0.21, 0.075, 1.0],
+                "EdgeWearColor": [0.95, 0.72, 0.38, 1.0],
+                "AccentLineColor": [0.0, 0.42, 0.34, 1.0],
+                "EmissiveTint": [0.0, 0.035, 0.028, 1.0],
+            },
+        },
+        "opal-ceramic": {
+            "scalars": {
+                "MacroScale": 4.8,
+                "MicroDetailScale": 64.0,
+                "AccentStripeScale": 15.0,
+                "MicroPittingContrast": 3.6,
+                "EdgeWearContrast": 3.2,
+                "OutputBaseColorGain": 1.2,
+                "OutputEmissiveGain": 0.45,
+                "OutputReliefGain": 0.45,
+            },
+            "vectors": {},
+        },
+    }
+    return overrides.get(normalized, overrides["hero-sci-fi-panel"])
+
+def _create_production_preview_instance(material, material_path, style, replace_existing, report):
+    preview_path = _production_material_preview_instance_path(material_path)
+    folder, name = _asset_folder_and_name(preview_path)
+    if unreal.EditorAssetLibrary.does_asset_exist(preview_path):
+        if not replace_existing:
+            raise RuntimeError("preview material instance already exists: {0}".format(preview_path))
+        if not unreal.EditorAssetLibrary.delete_asset(preview_path):
+            raise RuntimeError("failed to delete existing preview material instance: {0}".format(preview_path))
+
+    tools = unreal.AssetToolsHelpers.get_asset_tools()
+    instance = tools.create_asset(name, folder, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
+    if instance is None:
+        raise RuntimeError("failed to create preview material instance: {0}".format(preview_path))
+
+    try:
+        unreal.MaterialEditingLibrary.set_material_instance_parent(instance, material)
+    except Exception:
+        _set_editor_property_any(instance, ["parent"], material)
+
+    overrides = _production_material_preview_overrides(style)
+    scalar_overrides = overrides.get("scalars") or {}
+    vector_overrides = overrides.get("vectors") or {}
+    for key, value in scalar_overrides.items():
+        unreal.MaterialEditingLibrary.set_material_instance_scalar_parameter_value(instance, key, float(value))
+    for key, value in vector_overrides.items():
+        unreal.MaterialEditingLibrary.set_material_instance_vector_parameter_value(instance, key, _linear_color(value))
+
+    try:
+        instance.post_edit_change()
+    except Exception:
+        pass
+    _save_asset(preview_path, instance)
+    report["previewMaterialPath"] = preview_path
+    report["previewMaterialInstance"] = {
+        "assetPath": preview_path,
+        "parent": material_path,
+        "className": _asset_class_name(instance),
+        "scalarParameterOverrideCount": len(scalar_overrides),
+        "vectorParameterOverrideCount": len(vector_overrides),
+        "scalarParameterOverrides": scalar_overrides,
+        "vectorParameterOverrides": vector_overrides,
+        "purpose": "persistent artist-review instance used for rendered quality validation and level preview",
+    }
+    return preview_path, instance
+
+def _create_production_material_graph(material, style, report):
+    palette = _production_material_palette(style)
+    nodes = []
+    node_lookup = {}
+    edges = []
+
+    _create_material_comment(material, -1900, -560, 340, 2620, "01 Artist Controls", nodes, node_lookup, report)
+    _create_material_comment(material, -1460, -560, 340, 2620, "02 UV Wave Coordinates", nodes, node_lookup, report)
+    _create_material_comment(material, -1040, -560, 340, 2900, "03 Procedural Masks", nodes, node_lookup, report)
+    _create_material_comment(material, -620, -560, 350, 2360, "04 Surface Composition", nodes, node_lookup, report)
+    _create_material_comment(material, -190, -560, 300, 2360, "05 Material Outputs", nodes, node_lookup, report)
+
+    base_deep = _vector_parameter(material, -1820, -440, "BaseDeepColor", palette["base_deep"], "01_controls", nodes, node_lookup, report)
+    base_mid = _vector_parameter(material, -1820, -300, "BaseMidColor", palette["base_mid"], "01_controls", nodes, node_lookup, report)
+    edge_color = _vector_parameter(material, -1820, -160, "EdgeWearColor", palette["edge"], "01_controls", nodes, node_lookup, report)
+    accent_color = _vector_parameter(material, -1820, -20, "AccentLineColor", palette["accent"], "01_controls", nodes, node_lookup, report)
+    emissive_tint = _vector_parameter(material, -1820, 120, "EmissiveTint", palette["emissive"], "01_controls", nodes, node_lookup, report)
+    macro_scale = _scalar_parameter(material, -1820, 260, "MacroScale", 7.5, "01_controls", nodes, node_lookup, report)
+    detail_scale = _scalar_parameter(material, -1820, 400, "MicroDetailScale", 96.0, "01_controls", nodes, node_lookup, report)
+    stripe_scale = _scalar_parameter(material, -1820, 540, "AccentStripeScale", 41.0, "01_controls", nodes, node_lookup, report)
+    rough_low = _scalar_parameter(material, -1820, 680, "RoughnessLow", palette["rough_low"], "01_controls", nodes, node_lookup, report)
+    rough_high = _scalar_parameter(material, -1820, 820, "RoughnessHigh", palette["rough_high"], "01_controls", nodes, node_lookup, report)
+    metallic = _scalar_parameter(material, -1820, 960, "Metallic", palette["metallic"], "01_controls", nodes, node_lookup, report)
+    specular = _scalar_parameter(material, -1820, 1100, "Specular", palette["specular"], "01_controls", nodes, node_lookup, report)
+    relief = _scalar_parameter(material, -1820, 1240, "ReliefStrength", palette["relief"], "01_controls", nodes, node_lookup, report)
+    emissive_strength = _scalar_parameter(material, -1820, 1380, "EmissiveStrength", palette["emissive_strength"], "01_controls", nodes, node_lookup, report)
+    macro_contrast = _scalar_parameter(material, -1820, 1520, "MacroContrast", 1.35, "01_controls", nodes, node_lookup, report)
+    detail_contrast = _scalar_parameter(material, -1820, 1660, "MicroPittingContrast", 7.5, "01_controls", nodes, node_lookup, report)
+    edge_contrast = _scalar_parameter(material, -1820, 1800, "EdgeWearContrast", 5.8, "01_controls", nodes, node_lookup, report)
+
+    texcoord = _create_material_expression(material, "MaterialExpressionTextureCoordinate", -1400, -420, "SurfaceUVs", "02_coordinates", nodes, node_lookup, report)
+    u_mask = _component_mask_expression(material, -1400, -260, "UCoordinate", True, False, False, False, "02_coordinates", nodes, node_lookup, report)
+    v_mask = _component_mask_expression(material, -1400, -100, "VCoordinate", False, True, False, False, "02_coordinates", nodes, node_lookup, report)
+    macro_u_scaled = _create_material_expression(material, "MaterialExpressionMultiply", -1400, 80, "MacroUWaveScale", "02_coordinates", nodes, node_lookup, report)
+    macro_v_scaled = _create_material_expression(material, "MaterialExpressionMultiply", -1400, 240, "MacroVWaveScale", "02_coordinates", nodes, node_lookup, report)
+    macro_u_wave = _sine_expression(material, -1400, 400, "MacroUWave", "02_coordinates", nodes, node_lookup, report)
+    macro_v_wave = _sine_expression(material, -1400, 560, "MacroVWave", "02_coordinates", nodes, node_lookup, report)
+    detail_u_scaled = _create_material_expression(material, "MaterialExpressionMultiply", -1400, 740, "MicroUWaveScale", "02_coordinates", nodes, node_lookup, report)
+    detail_v_scaled = _create_material_expression(material, "MaterialExpressionMultiply", -1400, 900, "MicroVWaveScale", "02_coordinates", nodes, node_lookup, report)
+    detail_u_wave = _sine_expression(material, -1400, 1060, "MicroUWave", "02_coordinates", nodes, node_lookup, report)
+    detail_v_wave = _sine_expression(material, -1400, 1220, "MicroVWave", "02_coordinates", nodes, node_lookup, report)
+    stripe_u_scaled = _create_material_expression(material, "MaterialExpressionMultiply", -1400, 1400, "StripeUDirectionScale", "02_coordinates", nodes, node_lookup, report)
+    stripe_v_scaled = _create_material_expression(material, "MaterialExpressionMultiply", -1400, 1560, "StripeVDirectionScale", "02_coordinates", nodes, node_lookup, report)
+    stripe_axis = _create_material_expression(material, "MaterialExpressionAdd", -1400, 1720, "DiagonalStripeAxis", "02_coordinates", nodes, node_lookup, report)
+    stripe_wave = _sine_expression(material, -1400, 1880, "AccentStripeWave", "02_coordinates", nodes, node_lookup, report)
+    stripe_abs = _abs_expression(material, -1400, 2040, "AbsoluteStripeWave", "02_coordinates", nodes, node_lookup, report)
+
+    _connect_expr(texcoord, "", u_mask, "Input", edges, node_lookup, report)
+    _connect_expr(texcoord, "", v_mask, "Input", edges, node_lookup, report)
+    _connect_expr(u_mask, "", macro_u_scaled, "A", edges, node_lookup, report)
+    _connect_expr(macro_scale, "", macro_u_scaled, "B", edges, node_lookup, report)
+    _connect_expr(v_mask, "", macro_v_scaled, "A", edges, node_lookup, report)
+    _connect_expr(stripe_scale, "", macro_v_scaled, "B", edges, node_lookup, report)
+    _connect_expr(macro_u_scaled, "", macro_u_wave, "Input", edges, node_lookup, report)
+    _connect_expr(macro_v_scaled, "", macro_v_wave, "Input", edges, node_lookup, report)
+    _connect_expr(u_mask, "", detail_u_scaled, "A", edges, node_lookup, report)
+    _connect_expr(detail_scale, "", detail_u_scaled, "B", edges, node_lookup, report)
+    _connect_expr(v_mask, "", detail_v_scaled, "A", edges, node_lookup, report)
+    _connect_expr(detail_scale, "", detail_v_scaled, "B", edges, node_lookup, report)
+    _connect_expr(detail_u_scaled, "", detail_u_wave, "Input", edges, node_lookup, report)
+    _connect_expr(detail_v_scaled, "", detail_v_wave, "Input", edges, node_lookup, report)
+    _connect_expr(u_mask, "", stripe_u_scaled, "A", edges, node_lookup, report)
+    _connect_expr(stripe_scale, "", stripe_u_scaled, "B", edges, node_lookup, report)
+    _connect_expr(v_mask, "", stripe_v_scaled, "A", edges, node_lookup, report)
+    _connect_expr(detail_scale, "", stripe_v_scaled, "B", edges, node_lookup, report)
+    _connect_expr(stripe_u_scaled, "", stripe_axis, "A", edges, node_lookup, report)
+    _connect_expr(stripe_v_scaled, "", stripe_axis, "B", edges, node_lookup, report)
+    _connect_expr(stripe_axis, "", stripe_wave, "Input", edges, node_lookup, report)
+    _connect_expr(stripe_wave, "", stripe_abs, "Input", edges, node_lookup, report)
+
+    wave_bias = _constant_expression(material, -980, -520, "WavePositiveBias", 2.0, "03_procedural_masks", nodes, node_lookup, report)
+    wave_quarter = _constant_expression(material, -980, -380, "WaveNormalizeQuarter", 0.25, "03_procedural_masks", nodes, node_lookup, report)
+    edge_gain = _constant_expression(material, -980, 1180, "EdgeWearMaskGain", 0.62, "03_procedural_masks", nodes, node_lookup, report)
+    macro_sum = _create_material_expression(material, "MaterialExpressionAdd", -980, -220, "MacroWaveSum", "03_procedural_masks", nodes, node_lookup, report)
+    macro_biased = _create_material_expression(material, "MaterialExpressionAdd", -980, -60, "MacroWaveBiasedPositive", "03_procedural_masks", nodes, node_lookup, report)
+    macro_normalized = _create_material_expression(material, "MaterialExpressionMultiply", -980, 100, "MacroWaveNormalized", "03_procedural_masks", nodes, node_lookup, report)
+    macro_power = _create_material_expression(material, "MaterialExpressionPower", -980, 260, "MacroContrastPower", "03_procedural_masks", nodes, node_lookup, report)
+    macro_mask = _create_material_expression(material, "MaterialExpressionClamp", -980, 420, "MacroPatinaMask", "03_procedural_masks", nodes, node_lookup, report)
+    detail_multiply = _create_material_expression(material, "MaterialExpressionMultiply", -980, 600, "MicroCrossWaveMultiply", "03_procedural_masks", nodes, node_lookup, report)
+    detail_abs = _abs_expression(material, -980, 760, "MicroPittingAbsolute", "03_procedural_masks", nodes, node_lookup, report)
+    detail_power = _create_material_expression(material, "MaterialExpressionPower", -980, 920, "MicroPittingPower", "03_procedural_masks", nodes, node_lookup, report)
+    detail_mask = _create_material_expression(material, "MaterialExpressionClamp", -980, 1080, "MicroDetailMask", "03_procedural_masks", nodes, node_lookup, report)
+    edge_raw = _create_material_expression(material, "MaterialExpressionAdd", -980, 1320, "CombinedEdgeWearRaw", "03_procedural_masks", nodes, node_lookup, report)
+    edge_scaled = _create_material_expression(material, "MaterialExpressionMultiply", -980, 1480, "CombinedEdgeWearScaled", "03_procedural_masks", nodes, node_lookup, report)
+    edge_power = _create_material_expression(material, "MaterialExpressionPower", -980, 1640, "EdgeWearPower", "03_procedural_masks", nodes, node_lookup, report)
+    edge_mask = _create_material_expression(material, "MaterialExpressionClamp", -980, 1800, "EdgeWearMask", "03_procedural_masks", nodes, node_lookup, report)
+    stripe_power = _create_material_expression(material, "MaterialExpressionPower", -980, 1960, "AccentStripePower", "03_procedural_masks", nodes, node_lookup, report)
+    stripe_mask = _create_material_expression(material, "MaterialExpressionClamp", -980, 2120, "AccentStripeMask", "03_procedural_masks", nodes, node_lookup, report)
+    edge_inverse = _create_material_expression(material, "MaterialExpressionOneMinus", -980, 2280, "MetalExposedInverse", "03_procedural_masks", nodes, node_lookup, report)
+
+    _connect_expr(macro_u_wave, "", macro_sum, "A", edges, node_lookup, report)
+    _connect_expr(macro_v_wave, "", macro_sum, "B", edges, node_lookup, report)
+    _connect_expr(macro_sum, "", macro_biased, "A", edges, node_lookup, report)
+    _connect_expr(wave_bias, "", macro_biased, "B", edges, node_lookup, report)
+    _connect_expr(macro_biased, "", macro_normalized, "A", edges, node_lookup, report)
+    _connect_expr(wave_quarter, "", macro_normalized, "B", edges, node_lookup, report)
+    _connect_expr(macro_normalized, "", macro_power, "Base", edges, node_lookup, report)
+    _connect_expr(macro_contrast, "", macro_power, "Exp", edges, node_lookup, report)
+    _connect_expr(macro_power, "", macro_mask, "Input", edges, node_lookup, report)
+    _connect_expr(detail_u_wave, "", detail_multiply, "A", edges, node_lookup, report)
+    _connect_expr(detail_v_wave, "", detail_multiply, "B", edges, node_lookup, report)
+    _connect_expr(detail_multiply, "", detail_abs, "Input", edges, node_lookup, report)
+    _connect_expr(detail_abs, "", detail_power, "Base", edges, node_lookup, report)
+    _connect_expr(detail_contrast, "", detail_power, "Exp", edges, node_lookup, report)
+    _connect_expr(detail_power, "", detail_mask, "Input", edges, node_lookup, report)
+    _connect_expr(macro_mask, "", edge_raw, "A", edges, node_lookup, report)
+    _connect_expr(detail_mask, "", edge_raw, "B", edges, node_lookup, report)
+    _connect_expr(edge_raw, "", edge_scaled, "A", edges, node_lookup, report)
+    _connect_expr(edge_gain, "", edge_scaled, "B", edges, node_lookup, report)
+    _connect_expr(edge_scaled, "", edge_power, "Base", edges, node_lookup, report)
+    _connect_expr(edge_contrast, "", edge_power, "Exp", edges, node_lookup, report)
+    _connect_expr(edge_power, "", edge_mask, "Input", edges, node_lookup, report)
+    _connect_expr(stripe_abs, "", stripe_power, "Base", edges, node_lookup, report)
+    _connect_expr(edge_contrast, "", stripe_power, "Exp", edges, node_lookup, report)
+    _connect_expr(stripe_power, "", stripe_mask, "Input", edges, node_lookup, report)
+    _connect_expr(edge_mask, "", edge_inverse, "Input", edges, node_lookup, report)
+
+    base_blend = _create_material_expression(material, "MaterialExpressionLinearInterpolate", -560, -420, "BlendDeepAndMidBase", "04_surface_composition", nodes, node_lookup, report)
+    edge_blend = _create_material_expression(material, "MaterialExpressionLinearInterpolate", -560, -250, "ApplyWornHighlightedEdges", "04_surface_composition", nodes, node_lookup, report)
+    accent_mul = _create_material_expression(material, "MaterialExpressionMultiply", -560, -70, "AccentColorTimesMask", "04_surface_composition", nodes, node_lookup, report)
+    final_color = _create_material_expression(material, "MaterialExpressionAdd", -560, 90, "LayeredFinalBaseColor", "04_surface_composition", nodes, node_lookup, report)
+    roughness_lerp = _create_material_expression(material, "MaterialExpressionLinearInterpolate", -560, 270, "DetailDrivenRoughness", "04_surface_composition", nodes, node_lookup, report)
+    metallic_mul = _create_material_expression(material, "MaterialExpressionMultiply", -560, 450, "MetallicReducedByWear", "04_surface_composition", nodes, node_lookup, report)
+    ao_low = _scalar_parameter(material, -560, 610, "OccludedCreviceAO", 0.58, "04_surface_composition", nodes, node_lookup, report)
+    ao_high = _scalar_parameter(material, -560, 750, "OpenSurfaceAO", 1.0, "04_surface_composition", nodes, node_lookup, report)
+    ao_lerp = _create_material_expression(material, "MaterialExpressionLinearInterpolate", -560, 900, "DetailAmbientOcclusion", "04_surface_composition", nodes, node_lookup, report)
+    emissive_color_mul = _create_material_expression(material, "MaterialExpressionMultiply", -560, 1080, "EmissiveTintTimesAccentMask", "04_surface_composition", nodes, node_lookup, report)
+    emissive_final = _create_material_expression(material, "MaterialExpressionMultiply", -560, 1240, "ScaledEmissiveAccents", "04_surface_composition", nodes, node_lookup, report)
+    relief_height = _create_material_expression(material, "MaterialExpressionMultiply", -560, 1420, "ReliefHeightFromDetail", "04_surface_composition", nodes, node_lookup, report)
+    vertex_normal = _create_material_expression(material, "MaterialExpressionVertexNormalWS", -560, 1600, "WorldVertexNormal", "04_surface_composition", nodes, node_lookup, report)
+    wpo_vector = _create_material_expression(material, "MaterialExpressionMultiply", -560, 1760, "NormalDirectedWorldOffset", "04_surface_composition", nodes, node_lookup, report)
+    base_color_gain = _scalar_parameter(material, -340, -560, "OutputBaseColorGain", 1.35, "05_outputs", nodes, node_lookup, report)
+    emissive_output_gain = _scalar_parameter(material, -340, 1120, "OutputEmissiveGain", 1.0, "05_outputs", nodes, node_lookup, report)
+    relief_output_gain = _scalar_parameter(material, -340, 1640, "OutputReliefGain", 1.0, "05_outputs", nodes, node_lookup, report)
+    base_color_output = _create_material_expression(material, "MaterialExpressionMultiply", -160, -420, "OutputBaseColorVectorGain", "05_outputs", nodes, node_lookup, report)
+    roughness_output = _create_material_expression(material, "MaterialExpressionClamp", -160, 270, "OutputRoughnessClamp", "05_outputs", nodes, node_lookup, report)
+    metallic_output = _create_material_expression(material, "MaterialExpressionClamp", -160, 450, "OutputMetallicClamp", "05_outputs", nodes, node_lookup, report)
+    specular_output = _create_material_expression(material, "MaterialExpressionClamp", -160, 610, "OutputSpecularClamp", "05_outputs", nodes, node_lookup, report)
+    ao_output = _create_material_expression(material, "MaterialExpressionClamp", -160, 900, "OutputAmbientOcclusionClamp", "05_outputs", nodes, node_lookup, report)
+    emissive_output = _create_material_expression(material, "MaterialExpressionMultiply", -160, 1240, "OutputEmissive", "05_outputs", nodes, node_lookup, report)
+    wpo_output = _create_material_expression(material, "MaterialExpressionMultiply", -160, 1760, "OutputWorldPositionOffset", "05_outputs", nodes, node_lookup, report)
+
+    _connect_expr(base_deep, "", base_blend, "A", edges, node_lookup, report)
+    _connect_expr(base_mid, "", base_blend, "B", edges, node_lookup, report)
+    _connect_expr(macro_mask, "", base_blend, "Alpha", edges, node_lookup, report)
+    _connect_expr(base_blend, "", edge_blend, "A", edges, node_lookup, report)
+    _connect_expr(edge_color, "", edge_blend, "B", edges, node_lookup, report)
+    _connect_expr(edge_mask, "", edge_blend, "Alpha", edges, node_lookup, report)
+    _connect_expr(accent_color, "", accent_mul, "A", edges, node_lookup, report)
+    _connect_expr(stripe_mask, "", accent_mul, "B", edges, node_lookup, report)
+    _connect_expr(edge_blend, "", final_color, "A", edges, node_lookup, report)
+    _connect_expr(accent_mul, "", final_color, "B", edges, node_lookup, report)
+    _connect_expr(rough_low, "", roughness_lerp, "A", edges, node_lookup, report)
+    _connect_expr(rough_high, "", roughness_lerp, "B", edges, node_lookup, report)
+    _connect_expr(detail_mask, "", roughness_lerp, "Alpha", edges, node_lookup, report)
+    _connect_expr(metallic, "", metallic_mul, "A", edges, node_lookup, report)
+    _connect_expr(edge_inverse, "", metallic_mul, "B", edges, node_lookup, report)
+    _connect_expr(ao_high, "", ao_lerp, "A", edges, node_lookup, report)
+    _connect_expr(ao_low, "", ao_lerp, "B", edges, node_lookup, report)
+    _connect_expr(detail_mask, "", ao_lerp, "Alpha", edges, node_lookup, report)
+    _connect_expr(emissive_tint, "", emissive_color_mul, "A", edges, node_lookup, report)
+    _connect_expr(stripe_mask, "", emissive_color_mul, "B", edges, node_lookup, report)
+    _connect_expr(emissive_color_mul, "", emissive_final, "A", edges, node_lookup, report)
+    _connect_expr(emissive_strength, "", emissive_final, "B", edges, node_lookup, report)
+    _connect_expr(detail_mask, "", relief_height, "A", edges, node_lookup, report)
+    _connect_expr(relief, "", relief_height, "B", edges, node_lookup, report)
+    _connect_expr(vertex_normal, "", wpo_vector, "A", edges, node_lookup, report)
+    _connect_expr(relief_height, "", wpo_vector, "B", edges, node_lookup, report)
+    _connect_expr(final_color, "", base_color_output, "A", edges, node_lookup, report)
+    _connect_expr(base_color_gain, "", base_color_output, "B", edges, node_lookup, report)
+    _connect_expr(roughness_lerp, "", roughness_output, "Input", edges, node_lookup, report)
+    _connect_expr(metallic_mul, "", metallic_output, "Input", edges, node_lookup, report)
+    _connect_expr(specular, "", specular_output, "Input", edges, node_lookup, report)
+    _connect_expr(ao_lerp, "", ao_output, "Input", edges, node_lookup, report)
+    _connect_expr(emissive_final, "", emissive_output, "A", edges, node_lookup, report)
+    _connect_expr(emissive_output_gain, "", emissive_output, "B", edges, node_lookup, report)
+    _connect_expr(wpo_vector, "", wpo_output, "A", edges, node_lookup, report)
+    _connect_expr(relief_output_gain, "", wpo_output, "B", edges, node_lookup, report)
+
+    _connect_property(base_color_output, "", "MP_BASE_COLOR", edges, node_lookup, report)
+    _connect_property(roughness_output, "", "MP_ROUGHNESS", edges, node_lookup, report)
+    _connect_property(metallic_output, "", "MP_METALLIC", edges, node_lookup, report)
+    _connect_property(specular_output, "", "MP_SPECULAR", edges, node_lookup, report)
+    _connect_property(ao_output, "", "MP_AMBIENT_OCCLUSION", edges, node_lookup, report, required=False)
+    _connect_property(emissive_output, "", "MP_EMISSIVE_COLOR", edges, node_lookup, report)
+    _connect_property(wpo_output, "", "MP_WORLD_POSITION_OFFSET", edges, node_lookup, report, required=False)
+
+    return {
+        "style": style,
+        "style_display_name": palette["display_name"],
+        "nodes": nodes,
+        "edges": edges,
+        "layout": _evaluate_production_material_layout(nodes, edges),
+    }
+
+def _float_list(values, fallback):
+    if not isinstance(values, list) or len(values) != 3:
+        return list(fallback)
+    result = []
+    for index in range(3):
+        try:
+            result.append(float(values[index]))
+        except Exception:
+            result.append(float(fallback[index]))
+    return result
+
+def _make_translation_transform(values):
+    x, y, z = _float_list(values, [0.0, 0.0, 0.0])
+    return unreal.Transform(unreal.Vector(x, y, z), unreal.Rotator(0.0, 0.0, 0.0), unreal.Vector(1.0, 1.0, 1.0))
+
+def _vector_to_list(value):
+    if value is None:
+        return [0.0, 0.0, 0.0]
+    result = []
+    for attr in ("x", "y", "z"):
+        try:
+            result.append(float(getattr(value, attr)))
+        except Exception:
+            result.append(0.0)
+    return result
+
+def _transform_translation(transform):
+    for name in ("translation", "location"):
+        try:
+            value = getattr(transform, name)
+            return _vector_to_list(value)
+        except Exception:
+            pass
+    for property_name in ("translation", "location"):
+        try:
+            return _vector_to_list(transform.get_editor_property(property_name))
+        except Exception:
+            pass
+    return [0.0, 0.0, 0.0]
+
+def _distance(values):
+    try:
+        return math.sqrt(sum(float(value) * float(value) for value in values))
+    except Exception:
+        return 0.0
+
+def _choose_existing_bone(bone_names, requested):
+    if requested:
+        for bone_name in bone_names:
+            if str(bone_name).lower() == str(requested).lower():
+                return str(bone_name)
+    preferred = ["Head", "head", "root", "Root", "pelvis", "Hips", "Hips1"]
+    for candidate in preferred:
+        for bone_name in bone_names:
+            if str(bone_name).lower() == candidate.lower():
+                return str(bone_name)
+    return str(bone_names[0]) if bone_names else ""
+
+def _safe_delete_asset(asset_path, report):
+    if unreal.EditorAssetLibrary.does_asset_exist(asset_path):
+        if not unreal.EditorAssetLibrary.delete_asset(asset_path):
+            _add_issue(report, "error", "skeleton_edit.delete_failed", "Existing target asset could not be deleted.", assetPath=asset_path)
+            return False
+    return True
+
+def _run_author_skeleton_edit(request_path, request):
+    report_path = request["reportPath"]
+    observation_dir = request["observationDir"]
+    source_path = request["sourceAssetPath"]
+    target_path = request["targetAssetPath"]
+    report = {
+        "schemaVersion": "1.0.0",
+        "mode": "ue5_author_skeleton_edit",
+        "status": "failed",
+        "createdUtc": _utc_now(),
+        "requestPath": request_path,
+        "projectDir": unreal.Paths.project_dir(),
+        "observationDir": observation_dir,
+        "sourceAssetPath": source_path,
+        "targetAssetPath": target_path,
+        "issues": [],
+        "measurements": {},
+        "operations": [],
+    }
+    try:
+        source_asset = _load_asset(source_path)
+        if source_asset is None or "SkeletalMesh" not in _asset_class_name(source_asset):
+            raise RuntimeError("source asset is not a loadable SkeletalMesh: {0}".format(source_path))
+
+        replace_existing = bool(request.get("replaceExisting", False))
+        if unreal.EditorAssetLibrary.does_asset_exist(target_path):
+            if not replace_existing:
+                raise RuntimeError("target asset already exists: {0}".format(target_path))
+            if not _safe_delete_asset(target_path, report):
+                raise RuntimeError("failed to delete existing target asset: {0}".format(target_path))
+
+        duplicated = unreal.EditorAssetLibrary.duplicate_asset(source_path, target_path)
+        if duplicated is None:
+            raise RuntimeError("failed to duplicate skeletal mesh from {0} to {1}".format(source_path, target_path))
+        target_asset = _load_asset(target_path)
+        if target_asset is None:
+            raise RuntimeError("duplicated target asset could not be loaded: {0}".format(target_path))
+
+        modifier_type = getattr(unreal, "SkeletonModifier", None)
+        if modifier_type is None:
+            raise RuntimeError("unreal.SkeletonModifier is unavailable; enable the MeshModelingToolset/SkeletalMeshModifiers editor module.")
+        modifier = modifier_type()
+        if not modifier.set_skeletal_mesh(target_asset):
+            raise RuntimeError("SkeletonModifier.set_skeletal_mesh failed for {0}".format(target_path))
+
+        before_bones = [str(name) for name in modifier.get_all_bone_names()]
+        parent_bone = _choose_existing_bone(before_bones, request.get("parentBone"))
+        if not parent_bone:
+            raise RuntimeError("target skeletal mesh has no editable bones")
+
+        new_bone = str(request.get("newBoneName") or "CodexMeasuredBone")
+        renamed_bone = str(request.get("renamedBoneName") or (new_bone + "_Edited"))
+        tip_bone = str(request.get("tipBoneName") or (renamed_bone + "_Tip"))
+        initial_translation = _float_list(request.get("initialTranslation"), [0.0, 0.0, 18.0])
+        modified_translation = _float_list(request.get("modifiedTranslation"), [0.0, 0.0, 32.0])
+        tip_translation = _float_list(request.get("tipTranslation"), [0.0, 0.0, 12.0])
+
+        add_ok = modifier.add_bone(new_bone, parent_bone, _make_translation_transform(initial_translation))
+        report["operations"].append({
+            "operation": "add_bone",
+            "bone": new_bone,
+            "parent": parent_bone,
+            "local_translation": initial_translation,
+            "passed": bool(add_ok),
+        })
+        if not add_ok:
+            raise RuntimeError("SkeletonModifier.add_bone failed for {0}".format(new_bone))
+
+        initial_local = _transform_translation(modifier.get_bone_transform(new_bone, False))
+        set_ok = modifier.set_bone_transform(new_bone, _make_translation_transform(modified_translation), True)
+        report["operations"].append({
+            "operation": "set_bone_transform",
+            "bone": new_bone,
+            "move_children": True,
+            "local_translation": modified_translation,
+            "passed": bool(set_ok),
+        })
+        if not set_ok:
+            raise RuntimeError("SkeletonModifier.set_bone_transform failed for {0}".format(new_bone))
+
+        rename_ok = modifier.rename_bone(new_bone, renamed_bone)
+        report["operations"].append({
+            "operation": "rename_bone",
+            "old_bone": new_bone,
+            "new_bone": renamed_bone,
+            "passed": bool(rename_ok),
+        })
+        if not rename_ok:
+            raise RuntimeError("SkeletonModifier.rename_bone failed for {0}".format(new_bone))
+
+        tip_add_ok = modifier.add_bone(tip_bone, parent_bone, _make_translation_transform([0.0, 0.0, 1.0]))
+        report["operations"].append({
+            "operation": "add_bone",
+            "bone": tip_bone,
+            "parent": parent_bone,
+            "local_translation": [0.0, 0.0, 1.0],
+            "passed": bool(tip_add_ok),
+        })
+        if not tip_add_ok:
+            raise RuntimeError("SkeletonModifier.add_bone failed for {0}".format(tip_bone))
+
+        parent_ok = modifier.parent_bone(tip_bone, renamed_bone)
+        set_tip_ok = modifier.set_bone_transform(tip_bone, _make_translation_transform(tip_translation), False)
+        report["operations"].append({
+            "operation": "parent_bone",
+            "bone": tip_bone,
+            "parent": renamed_bone,
+            "passed": bool(parent_ok),
+        })
+        report["operations"].append({
+            "operation": "set_bone_transform",
+            "bone": tip_bone,
+            "move_children": False,
+            "local_translation": tip_translation,
+            "passed": bool(set_tip_ok),
+        })
+        if not parent_ok or not set_tip_ok:
+            raise RuntimeError("SkeletonModifier parent/set transform failed for child bone {0}".format(tip_bone))
+
+        edited_local = _transform_translation(modifier.get_bone_transform(renamed_bone, False))
+        tip_local = _transform_translation(modifier.get_bone_transform(tip_bone, False))
+        commit_ok = modifier.commit_skeleton_to_skeletal_mesh()
+        report["operations"].append({
+            "operation": "commit_skeleton_to_skeletal_mesh",
+            "passed": bool(commit_ok),
+        })
+        if not commit_ok:
+            raise RuntimeError("SkeletonModifier.commit_skeleton_to_skeletal_mesh failed for {0}".format(target_path))
+
+        material_path = request.get("materialPath")
+        if material_path:
+            material_asset = _load_asset(material_path)
+            if material_asset is None or "Material" not in _asset_class_name(material_asset):
+                raise RuntimeError("materialPath is not a loadable MaterialInterface asset: {0}".format(material_path))
+            material_slot_index = int(request.get("materialSlotIndex", 0))
+            skeletal_materials = list(target_asset.get_editor_property("materials"))
+            if material_slot_index < 0 or material_slot_index >= len(skeletal_materials):
+                raise RuntimeError("material slot index {0} is outside skeletal material slot count {1}".format(material_slot_index, len(skeletal_materials)))
+            previous_material = str(skeletal_materials[material_slot_index].material_interface)
+            skeletal_materials[material_slot_index].material_interface = material_asset
+            target_asset.set_editor_property("materials", skeletal_materials)
+            assigned_materials = list(target_asset.get_editor_property("materials"))
+            report["operations"].append({
+                "operation": "assign_material_slot",
+                "slot_index": material_slot_index,
+                "material": material_path,
+                "previous_material": previous_material,
+                "assigned_material": str(assigned_materials[material_slot_index].material_interface),
+                "passed": material_path in str(assigned_materials[material_slot_index].material_interface),
+            })
+            if material_path not in str(assigned_materials[material_slot_index].material_interface):
+                raise RuntimeError("material assignment did not persist in-memory for slot {0}: {1}".format(material_slot_index, material_path))
+
+        _save_asset(target_path, target_asset)
+        post_modifier = modifier_type()
+        post_modifier.set_skeletal_mesh(target_asset)
+        after_bones = [str(name) for name in post_modifier.get_all_bone_names()]
+        edited_parent = str(post_modifier.get_parent_name(renamed_bone))
+        tip_parent = str(post_modifier.get_parent_name(tip_bone))
+        post_edited_local = _transform_translation(post_modifier.get_bone_transform(renamed_bone, False))
+        post_tip_local = _transform_translation(post_modifier.get_bone_transform(tip_bone, False))
+
+        edited_error = [post_edited_local[i] - modified_translation[i] for i in range(3)]
+        tip_error = [post_tip_local[i] - tip_translation[i] for i in range(3)]
+        report["measurements"] = {
+            "source_bone_count": len(before_bones),
+            "edited_bone_count": len(after_bones),
+            "expected_bone_count_delta": 2,
+            "actual_bone_count_delta": len(after_bones) - len(before_bones),
+            "parent_bone": parent_bone,
+            "created_then_renamed_bone": renamed_bone,
+            "tip_bone": tip_bone,
+            "initial_created_local_translation_cm": initial_local,
+            "precommit_edited_local_translation_cm": edited_local,
+            "postcommit_edited_local_translation_cm": post_edited_local,
+            "expected_edited_local_translation_cm": modified_translation,
+            "edited_translation_error_cm": edited_error,
+            "edited_translation_error_magnitude_cm": _distance(edited_error),
+            "postcommit_tip_local_translation_cm": post_tip_local,
+            "expected_tip_local_translation_cm": tip_translation,
+            "tip_translation_error_cm": tip_error,
+            "tip_translation_error_magnitude_cm": _distance(tip_error),
+            "edited_parent": edited_parent,
+            "tip_parent": tip_parent,
+        }
+
+        if len(after_bones) - len(before_bones) != 2:
+            _add_issue(report, "error", "skeleton_edit.bone_count_delta", "Edited skeleton did not retain the two authored bones.", before=len(before_bones), after=len(after_bones))
+        if edited_parent != parent_bone:
+            _add_issue(report, "error", "skeleton_edit.parent_mismatch", "Edited bone parent did not match requested parent.", expected=parent_bone, actual=edited_parent)
+        if tip_parent != renamed_bone:
+            _add_issue(report, "error", "skeleton_edit.child_parent_mismatch", "Tip bone was not parented to the renamed edited bone.", expected=renamed_bone, actual=tip_parent)
+        if _distance(edited_error) > 0.01 or _distance(tip_error) > 0.01:
+            _add_issue(report, "error", "skeleton_edit.measurement_mismatch", "Committed bone transforms differ from requested centimeter measurements.", editedError=edited_error, tipError=tip_error)
+
+        loaded_item = {
+            "assetPath": target_path,
+            "asset": target_asset,
+            "className": _asset_class_name(target_asset),
+        }
+        if request.get("syncContentBrowser", True):
+            _sync_content_browser([target_path], [target_asset], report)
+        if request.get("arrangePreviewActors", True):
+            _arrange_preview_actors([loaded_item], report)
+        if request.get("openAssetEditor", True):
+            _open_asset_editors([target_asset], report)
+        if request.get("takeScreenshot", True):
+            _take_screenshot(observation_dir, report)
+
+        error_count = len([issue for issue in report["issues"] if issue.get("severity") == "error"])
+        warning_count = len([issue for issue in report["issues"] if issue.get("severity") == "warning"])
+        report["errorCount"] = error_count
+        report["warningCount"] = warning_count
+        report["status"] = "passed" if error_count == 0 else "failed"
+        _write_json(report_path, report)
+        return report
+    except Exception as exc:
+        report["status"] = "failed"
+        _add_issue(report, "error", "skeleton_edit.exception", str(exc), traceback=traceback.format_exc())
+        _write_json(report_path, report)
+        raise
+
+def _run_author_production_material(request_path, request):
+    report_path = request["reportPath"]
+    observation_dir = request["observationDir"]
+    material_path = request["materialPath"]
+    report = {
+        "schemaVersion": "1.0.0",
+        "mode": "ue5_author_production_material",
+        "status": "failed",
+        "createdUtc": _utc_now(),
+        "requestPath": request_path,
+        "projectDir": unreal.Paths.project_dir(),
+        "observationDir": observation_dir,
+        "materialPath": material_path,
+        "issues": [],
+        "visual_images": [],
+    }
+    try:
+        folder, name = _asset_folder_and_name(material_path)
+        replace_existing = bool(request.get("replaceExisting", False))
+        if unreal.EditorAssetLibrary.does_asset_exist(material_path):
+            if not replace_existing:
+                raise RuntimeError("asset already exists: {0}".format(material_path))
+            if not unreal.EditorAssetLibrary.delete_asset(material_path):
+                raise RuntimeError("failed to delete existing asset: {0}".format(material_path))
+
+        tools = unreal.AssetToolsHelpers.get_asset_tools()
+        material = tools.create_asset(name, folder, unreal.Material, unreal.MaterialFactoryNew())
+        if material is None:
+            raise RuntimeError("failed to create material: {0}".format(material_path))
+        _try_set_editor_property_any(material, ["blend_mode"], unreal.BlendMode.BLEND_OPAQUE)
+
+        graph_result = _create_production_material_graph(material, request.get("style"), report)
+        report["graph_authoring"] = {
+            "style": graph_result["style"],
+            "style_display_name": graph_result["style_display_name"],
+            "authored_node_count": len([node for node in graph_result["nodes"] if node.get("class") != "MaterialExpressionComment"]),
+            "authored_comment_count": len([node for node in graph_result["nodes"] if node.get("class") == "MaterialExpressionComment"]),
+            "authored_edge_count": len(graph_result["edges"]),
+            "layout": graph_result["layout"],
+            "workflow": {
+                "authoring_runtime": "visible_ue5_editor_remote_python_bridge",
+                "arrangement": "manual left-to-right columns with comment lanes; auto-layout is intentionally not used for the production example",
+                "visual_inspection_required": [
+                    "material_graph_summary PNG from the C++ bridge",
+                    "material_preview_scene_render PNG from the persistent MI_*_Preview instance",
+                    "material_instance_parent_preview_comparison PNG",
+                    "host-visible Unreal material editor screenshot",
+                ],
+            },
+        }
+
+        try:
+            unreal.MaterialEditingLibrary.recompile_material(material)
+        except Exception as exc:
+            _add_issue(report, "warning", "material.recompile_warning", str(exc))
+        try:
+            material.post_edit_change()
+        except Exception:
+            pass
+        _save_asset(material_path, material)
+
+        preview_instance_path, preview_instance = _create_production_preview_instance(
+            material,
+            material_path,
+            graph_result["style"],
+            replace_existing,
+            report)
+
+        domain_report = _build_material_domain_report(material)
+        base_visual_report = _render_material_evidence(material, observation_dir)
+        base_visual_images = base_visual_report.get("visual_images", []) if isinstance(base_visual_report, dict) else []
+        preview_visual_report = _render_material_evidence(preview_instance, observation_dir)
+        preview_visual_images = preview_visual_report.get("visual_images", []) if isinstance(preview_visual_report, dict) else []
+        base_graph_images = [image for image in base_visual_images if isinstance(image, dict) and image.get("kind") == "material_graph_summary"]
+        preview_primary_images = [image for image in preview_visual_images if isinstance(image, dict) and image.get("kind") != "material_graph_summary"]
+        visual_images = base_graph_images + preview_primary_images
+        report["validation"] = domain_report
+        report["base_visual_evidence"] = base_visual_report
+        report["preview_visual_evidence"] = preview_visual_report
+        report["visual_evidence"] = {
+            "domain": "materials",
+            "status": "assembled",
+            "baseMaterialPath": material_path,
+            "previewMaterialPath": preview_instance_path,
+            "baseGraphImageCount": len(base_graph_images),
+            "previewVisualImageCount": len(preview_primary_images),
+            "visual_images": visual_images,
+            "note": "Primary evidence combines the base material graph with the persistent preview instance renders so raw-material preview fallbacks cannot mask authored material quality.",
+        }
+        report["visual_images"] = visual_images
+
+        graph = domain_report.get("graph") if isinstance(domain_report, dict) else None
+        if domain_report.get("compile_status") != "passed":
+            _add_issue(report, "error", "material.compile_not_passed", "Production material compile status did not pass.", compileStatus=domain_report.get("compile_status"))
+        if isinstance(graph, dict) and int(graph.get("node_count") or 0) < 32:
+            _add_issue(report, "error", "material.graph_too_small", "Production material graph has fewer than 32 expression nodes after reload.", nodeCount=graph.get("node_count"))
+        if graph_result["layout"].get("status") != "passed":
+            _add_issue(report, "error", "material.graph_layout_failed", "Production material graph layout rules did not pass.", layout=graph_result["layout"])
+
+        rendered_kinds = sorted(set(image.get("kind") for image in visual_images if _is_rendered_visual(image)))
+        base_rendered_kinds = sorted(set(image.get("kind") for image in base_visual_images if _is_rendered_visual(image)))
+        preview_rendered_kinds = sorted(set(image.get("kind") for image in preview_visual_images if _is_rendered_visual(image)))
+        report["rendered_visual_kinds"] = rendered_kinds
+        report["base_rendered_visual_kinds"] = base_rendered_kinds
+        report["preview_rendered_visual_kinds"] = preview_rendered_kinds
+        if "material_graph_summary" not in base_rendered_kinds:
+            _add_issue(report, "error", "material.visual_missing", "Required base material graph evidence did not render.", visualKind="material_graph_summary")
+        if "material_preview_scene_render" not in preview_rendered_kinds:
+            _add_issue(report, "error", "material.visual_missing", "Required preview material render evidence did not render.", visualKind="material_preview_scene_render")
+        preview_scene_image = None
+        for image in preview_visual_images:
+            if isinstance(image, dict) and image.get("kind") == "material_preview_scene_render":
+                preview_scene_image = image
+                break
+        visual_quality = _production_material_visual_quality(preview_scene_image)
+        visual_quality["preview_material_path"] = preview_instance_path
+        report["visual_quality_gate"] = visual_quality
+        if not visual_quality.get("passed"):
+            _add_issue(
+                report,
+                "error",
+                "material.preview_quality_failed",
+                "Production material preview did not show enough authored color/detail to reject a gray/default-material render.",
+                visualQuality=visual_quality)
+
+        preview_loaded_item = {
+            "assetPath": preview_instance_path,
+            "asset": preview_instance,
+            "className": _asset_class_name(preview_instance),
+        }
+        if request.get("syncContentBrowser", True):
+            _sync_content_browser([material_path, preview_instance_path], [material, preview_instance], report)
+        if request.get("arrangePreviewActors", True):
+            _arrange_preview_actors([preview_loaded_item], report)
+        if request.get("openAssetEditor", True):
+            _open_asset_editors([material], report)
+        if request.get("takeScreenshot", True):
+            _take_screenshot(observation_dir, report)
+
+        error_count = len([issue for issue in report["issues"] if issue.get("severity") == "error"])
+        warning_count = len([issue for issue in report["issues"] if issue.get("severity") == "warning"])
+        report["errorCount"] = error_count
+        report["warningCount"] = warning_count
+        report["status"] = "passed" if error_count == 0 else "failed"
+        _write_json(report_path, report)
+        return report
+    except Exception as exc:
+        report["status"] = "failed"
+        _add_issue(report, "error", "material.production_authoring_exception", str(exc), traceback=traceback.format_exc())
+        _write_json(report_path, report)
+        raise
+
 def _take_screenshot(observation_dir, report):
     os.makedirs(observation_dir, exist_ok=True)
     screenshot_path = os.path.join(observation_dir, "ue5-editor-viewport.png").replace("\\", "/")
@@ -11046,6 +12610,10 @@ def _take_screenshot(observation_dir, report):
 def run_request(request_path):
     with open(request_path, "r", encoding="utf-8") as handle:
         request = json.load(handle)
+    if request.get("mode") == "ue5_author_production_material":
+        return _run_author_production_material(request_path, request)
+    if request.get("mode") == "ue5_author_skeleton_edit":
+        return _run_author_skeleton_edit(request_path, request)
     report_path = request["reportPath"]
     observation_dir = request["observationDir"]
     report = {
@@ -22967,6 +24535,10 @@ def add_policy_findings(domain_report, issues):
         skin_weights = domain_report.get("skin_weights")
         if isinstance(skin_weights, dict) and float(skin_weights.get("unweighted_vertices", 0) or 0) > 0:
             add_issue(issues, "error", "skeletal.unweighted_vertices", "Skeletal mesh has unweighted vertices")
+        if isinstance(skin_weights, dict) and float(skin_weights.get("non_normalized_weight_sum_vertices", 0) or 0) > 0:
+            add_issue(issues, "error", "skeletal.non_normalized_skin_weights", f"Skeletal mesh has {float(skin_weights.get('non_normalized_weight_sum_vertices', 0) or 0):.0f} vertices whose skin weights do not sum to the expected normalized value")
+        if isinstance(skin_weights, dict) and float(skin_weights.get("invalid_bone_map_influences", 0) or 0) > 0:
+            add_issue(issues, "error", "skeletal.invalid_bone_map_influences", f"Skeletal mesh has {float(skin_weights.get('invalid_bone_map_influences', 0) or 0):.0f} skin-weight influences that reference invalid section bone-map entries")
         material_slots = domain_report.get("material_slots")
         if isinstance(material_slots, dict) and float(material_slots.get("unknown_material_triangle_count", 0) or 0) > 0:
             add_issue(issues, "warning", "skeletal.material_slots_unresolved", f"Skeletal mesh has {float(material_slots.get('unknown_material_triangle_count', 0) or 0):.0f} LOD0 triangles whose section material could not be resolved to a material asset")

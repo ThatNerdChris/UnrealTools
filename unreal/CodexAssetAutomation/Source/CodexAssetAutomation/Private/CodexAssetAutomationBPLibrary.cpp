@@ -1644,7 +1644,10 @@ void AddSkeletalMeshWeightQuality(USkeletalMesh* SkeletalMesh, const TSharedRef<
     int32 VerticesOverEightInfluences = 0;
     int64 TotalInfluenceCount = 0;
     int64 TotalWeight = 0;
+    int32 MinWeightSum = TNumericLimits<int32>::Max();
     int32 MaxWeightSum = 0;
+    int32 NonNormalizedWeightSumVertices = 0;
+    int32 InvalidBoneMapInfluences = 0;
     TArray<TSharedPtr<FJsonValue>> SectionSummaries;
 
     for (int32 SectionIndex = 0; SectionIndex < LODModel.Sections.Num(); ++SectionIndex)
@@ -1653,6 +1656,11 @@ void AddSkeletalMeshWeightQuality(USkeletalMesh* SkeletalMesh, const TSharedRef<
         int32 SectionVertexCount = 0;
         int32 SectionMaxInfluences = 0;
         int32 SectionUnweightedVertices = 0;
+        int32 SectionMinWeightSum = TNumericLimits<int32>::Max();
+        int32 SectionMaxWeightSum = 0;
+        int32 SectionNonNormalizedWeightSumVertices = 0;
+        int32 SectionInvalidBoneMapInfluences = 0;
+        const int32 DeclaredMaxInfluenceCount = FMath::Clamp(Section.GetMaxBoneInfluences(), 0, MAX_TOTAL_INFLUENCES);
 
         for (const FSoftSkinVertex& Vertex : Section.SoftVertices)
         {
@@ -1668,6 +1676,15 @@ void AddSkeletalMeshWeightQuality(USkeletalMesh* SkeletalMesh, const TSharedRef<
                 {
                     ++VertexInfluenceCount;
                     VertexWeightSum += Weight;
+                    if (InfluenceIndex < DeclaredMaxInfluenceCount)
+                    {
+                        const int32 SectionBoneIndex = static_cast<int32>(Vertex.InfluenceBones[InfluenceIndex]);
+                        if (!Section.BoneMap.IsValidIndex(SectionBoneIndex))
+                        {
+                            ++InvalidBoneMapInfluences;
+                            ++SectionInvalidBoneMapInfluences;
+                        }
+                    }
                 }
             }
 
@@ -1676,6 +1693,13 @@ void AddSkeletalMeshWeightQuality(USkeletalMesh* SkeletalMesh, const TSharedRef<
                 ++VerticesWithWeights;
                 TotalInfluenceCount += VertexInfluenceCount;
                 TotalWeight += VertexWeightSum;
+                MinWeightSum = FMath::Min(MinWeightSum, VertexWeightSum);
+                SectionMinWeightSum = FMath::Min(SectionMinWeightSum, VertexWeightSum);
+                if (FMath::Abs(VertexWeightSum - 65535) > 1)
+                {
+                    ++NonNormalizedWeightSumVertices;
+                    ++SectionNonNormalizedWeightSumVertices;
+                }
             }
             else
             {
@@ -1686,6 +1710,7 @@ void AddSkeletalMeshWeightQuality(USkeletalMesh* SkeletalMesh, const TSharedRef<
             MaxInfluenceCount = FMath::Max(MaxInfluenceCount, VertexInfluenceCount);
             SectionMaxInfluences = FMath::Max(SectionMaxInfluences, VertexInfluenceCount);
             MaxWeightSum = FMath::Max(MaxWeightSum, VertexWeightSum);
+            SectionMaxWeightSum = FMath::Max(SectionMaxWeightSum, VertexWeightSum);
             if (VertexInfluenceCount > 4)
             {
                 ++VerticesOverFourInfluences;
@@ -1704,6 +1729,10 @@ void AddSkeletalMeshWeightQuality(USkeletalMesh* SkeletalMesh, const TSharedRef<
         SectionObject->SetNumberField(TEXT("max_influences"), SectionMaxInfluences);
         SectionObject->SetNumberField(TEXT("declared_max_bone_influences"), Section.MaxBoneInfluences);
         SectionObject->SetNumberField(TEXT("unweighted_vertices"), SectionUnweightedVertices);
+        SectionObject->SetNumberField(TEXT("min_weight_sum"), SectionMinWeightSum == TNumericLimits<int32>::Max() ? 0 : SectionMinWeightSum);
+        SectionObject->SetNumberField(TEXT("max_weight_sum"), SectionMaxWeightSum);
+        SectionObject->SetNumberField(TEXT("non_normalized_weight_sum_vertices"), SectionNonNormalizedWeightSumVertices);
+        SectionObject->SetNumberField(TEXT("invalid_bone_map_influences"), SectionInvalidBoneMapInfluences);
         SectionObject->SetNumberField(TEXT("bone_map_count"), Section.BoneMap.Num());
         SectionSummaries.Add(ObjectValue(SectionObject));
     }
@@ -1717,26 +1746,32 @@ void AddSkeletalMeshWeightQuality(USkeletalMesh* SkeletalMesh, const TSharedRef<
 
     const double AverageInfluenceCount = VerticesWithWeights > 0 ? static_cast<double>(TotalInfluenceCount) / static_cast<double>(VerticesWithWeights) : 0.0;
     const double AverageWeightSum = VerticesWithWeights > 0 ? static_cast<double>(TotalWeight) / static_cast<double>(VerticesWithWeights) : 0.0;
+    const bool bSkinWeightsPassed = UnweightedVertices == 0 && NonNormalizedWeightSumVertices == 0 && InvalidBoneMapInfluences == 0;
 
     TSharedRef<FJsonObject> SkinWeights = MakeShared<FJsonObject>();
-    SkinWeights->SetStringField(TEXT("status"), UnweightedVertices == 0 ? TEXT("checked") : TEXT("failed"));
+    SkinWeights->SetStringField(TEXT("status"), bSkinWeightsPassed ? TEXT("checked") : TEXT("failed"));
     SkinWeights->SetStringField(TEXT("source"), TEXT("FSkeletalMeshModel.LODModels[0].Sections.SoftVertices"));
     SkinWeights->SetNumberField(TEXT("lod_index"), 0);
     SkinWeights->SetNumberField(TEXT("vertex_count"), VertexCount);
     SkinWeights->SetNumberField(TEXT("weighted_vertices"), VerticesWithWeights);
     SkinWeights->SetNumberField(TEXT("unweighted_vertices"), UnweightedVertices);
+    SkinWeights->SetNumberField(TEXT("expected_weight_sum"), 65535);
+    SkinWeights->SetNumberField(TEXT("min_weight_sum"), MinWeightSum == TNumericLimits<int32>::Max() ? 0 : MinWeightSum);
     SkinWeights->SetNumberField(TEXT("average_weight_sum"), AverageWeightSum);
     SkinWeights->SetNumberField(TEXT("max_weight_sum"), MaxWeightSum);
+    SkinWeights->SetNumberField(TEXT("non_normalized_weight_sum_vertices"), NonNormalizedWeightSumVertices);
+    SkinWeights->SetNumberField(TEXT("invalid_bone_map_influences"), InvalidBoneMapInfluences);
     SkinWeights->SetArrayField(TEXT("sections"), SectionSummaries);
     Object->SetObjectField(TEXT("skin_weights"), SkinWeights);
 
     TSharedRef<FJsonObject> Influences = MakeShared<FJsonObject>();
-    Influences->SetStringField(TEXT("status"), UnweightedVertices == 0 ? TEXT("checked") : TEXT("failed"));
+    Influences->SetStringField(TEXT("status"), bSkinWeightsPassed ? TEXT("checked") : TEXT("failed"));
     Influences->SetStringField(TEXT("source"), TEXT("FSkeletalMeshModel.LODModels[0].Sections.SoftVertices.InfluenceWeights"));
     Influences->SetNumberField(TEXT("max_influences"), MaxInfluenceCount);
     Influences->SetNumberField(TEXT("average_influences"), AverageInfluenceCount);
     Influences->SetNumberField(TEXT("vertices_over_4_influences"), VerticesOverFourInfluences);
     Influences->SetNumberField(TEXT("vertices_over_8_influences"), VerticesOverEightInfluences);
+    Influences->SetNumberField(TEXT("invalid_bone_map_influences"), InvalidBoneMapInfluences);
     Influences->SetNumberField(TEXT("max_supported_influences"), MAX_TOTAL_INFLUENCES);
     Object->SetObjectField(TEXT("influences"), Influences);
 }
