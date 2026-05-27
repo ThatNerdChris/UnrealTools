@@ -814,7 +814,7 @@ Commands:
                     Evidence("src/CodexUefnTools.Cli/Program.cs"),
                     Evidence("unreal/CodexAssetAutomation/CodexAssetAutomation.uplugin"),
                     Evidence("unreal/CodexAssetAutomation/Source/CodexAssetAutomation/Private/CodexAssetAutomationCommandlet.cpp"),
-                    Evidence(".codexuefn/reports/Capability-20260526191736-bf5130460.json")
+                    Evidence("latest-report:Capability")
                 ]),
             new(
                 "ue5_imports_quarantine",
@@ -827,14 +827,15 @@ Commands:
                 [
                     Evidence(".codexuefn/quarantine/be8c9549d0c466a45e54c0c4c26eaea4d44222704706f2bd3ca3225eba82b0ca/metadata.json"),
                     Evidence(".codexuefn/quarantine/362d9bf2c24d386b35f7e1e10592d1861d55bd2f3f3037d40356131ce01b67e5/metadata.json"),
-                    Evidence(".codexuefn/reports/ImportAssets-20260526190845-1a298eeb8.json", "completed"),
-                    Evidence(".codexuefn/reports/Validate-20260526190953-c7f59bbba.json", "passed"),
-                    Evidence(".codexuefn/reports/Observe-20260526190854-fdd755d9f.json", "observation_bundle_ready"),
-                    Evidence(".codexuefn/reports/ImportAssets-20260526191009-9743a91dd.json", "completed"),
-                    Evidence(".codexuefn/reports/RepairAssets-20260526191019-770738e35.json", "completed"),
-                    Evidence(".codexuefn/reports/Validate-20260526191027-2c97f01e0.json", "passed"),
-                    Evidence(".codexuefn/reports/Observe-20260526191038-e5ef90bf4.json", "observation_bundle_ready"),
-                    Evidence(".codexuefn/reports/LiveEditorObserve-20260526191135-195c3e520.json", "observation_bundle_ready"),
+                    Evidence("latest-report:ImportAssets;status=completed;mode=import_assets;contains=static_meshes", "completed"),
+                    Evidence("latest-report:ImportAssets;status=completed;mode=import_assets;contains=skeletal_meshes", "completed"),
+                    Evidence("latest-report:ImportAssets;status=completed;mode=import_assets;contains=animations", "completed"),
+                    Evidence("latest-report:ImportAssets;status=completed;mode=import_assets;contains=textures", "completed"),
+                    Evidence("latest-report:ImportAssets;status=completed;mode=import_assets;contains=audio", "completed"),
+                    Evidence("latest-report:ImportAssetsPreflight;status=failed", "failed"),
+                    Evidence("latest-report:Validate;status=passed;mode=validate;contains=static_meshes", "passed"),
+                    Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=static_mesh_material_slot_projection", "observation_bundle_ready"),
+                    Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=skeletal_reference_skeleton_projection", "observation_bundle_ready"),
                     Evidence("skills/downloaded_assets_quarantine/SKILL.md")
                 ]),
             new(
@@ -846,13 +847,13 @@ Commands:
                     "Validation and observation stay paired so a numerically valid asset also has inspectable rendered output."
                 ],
                 [
-                    Evidence(".codexuefn/reports/AuthorAssets-20260526190452-3ebf7f824.json", "completed"),
-                    Evidence(".codexuefn/reports/RepairAssets-20260526190518-2de5c5528.json", "completed"),
-                    Evidence(".codexuefn/reports/Validate-20260526190527-a77866e8f.json", "passed"),
-                    Evidence(".codexuefn/reports/Observe-20260526190538-17eb0dfcf.json", "observation_bundle_ready"),
-                    Evidence(".codexuefn/reports/RepairAssets-20260526191019-770738e35.json", "completed"),
-                    Evidence(".codexuefn/reports/Validate-20260526191027-2c97f01e0.json", "passed"),
-                    Evidence(".codexuefn/reports/Observe-20260526191038-e5ef90bf4.json", "observation_bundle_ready"),
+                    Evidence("latest-report:AuthorAssets;status=completed;mode=author_assets;contains=static_meshes", "completed"),
+                    Evidence("latest-report:RepairAssets;status=completed;mode=repair_assets;contains=static_meshes", "completed"),
+                    Evidence("latest-report:Validate;status=passed;mode=validate;contains=static_meshes", "passed"),
+                    Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=static_mesh_material_slot_projection", "observation_bundle_ready"),
+                    Evidence("latest-report:RepairAssets;status=completed;mode=repair_assets;contains=audio", "completed"),
+                    Evidence("latest-report:Validate;status=passed;mode=validate;contains=audio", "passed"),
+                    Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=sound_waveform_preview", "observation_bundle_ready"),
                     Evidence("skills/static_meshes/SKILL.md"),
                     Evidence("skills/collision/SKILL.md"),
                     Evidence("skills/lods/SKILL.md"),
@@ -869,13 +870,13 @@ Commands:
                     "Material outputs are visibly inspected through rendered previews, not only package metadata."
                 ],
                 [
-                    Evidence(".codexuefn/reports/LiveEditorAuthor-20260526190319-9ff2f24e2.json", "completed"),
-                    Evidence(".codexuefn/reports/LiveEditorValidate-20260526190333-5b7ea0261.json", "passed"),
-                    Evidence(".codexuefn/reports/LiveEditorAuthor-20260526190354-b2f6787af.json", "completed"),
-                    Evidence(".codexuefn/reports/LiveEditorValidate-20260526190407-ff03a9eae.json", "passed"),
-                    Evidence(".codexuefn/reports/LiveEditorAuthor-20260526190422-c9df44010.json", "completed"),
-                    Evidence(".codexuefn/reports/LiveEditorValidate-20260526190434-13ef01af4.json", "passed"),
-                    Evidence(".codexuefn/reports/LiveEditorObserve-20260526190635-cbddeebae.json", "observation_bundle_ready"),
+                    Evidence("latest-report:LiveEditorAuthor;status=completed;contains=material", "completed"),
+                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;contains=material", "passed"),
+                    Evidence("latest-report:LiveEditorAuthor;status=completed;contains=create_material_instance", "completed"),
+                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;contains=material_instances", "passed"),
+                    Evidence("latest-report:LiveEditorAuthor;status=completed;contains=create_material_function", "completed"),
+                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;contains=material_functions", "passed"),
+                    Evidence("latest-report:LiveEditorObserve;status=observation_bundle_ready;mode=observe;contains=material_preview_scene_render", "observation_bundle_ready"),
                     Evidence("docs/material-authoring-ue57-commandlet-blocker.md"),
                     Evidence("docs/material-function-authoring-ue57-blocker.md"),
                     Evidence("skills/materials/SKILL.md"),
@@ -890,15 +891,15 @@ Commands:
                     "Control Rig output is validated through package metadata and visible pose/forward-solve evidence."
                 ],
                 [
-                    Evidence(".codexuefn/reports/AuthorAssets-20260526191153-8434a14a5.json", "completed"),
-                    Evidence(".codexuefn/reports/Validate-20260526191201-e1ad31eae.json", "passed"),
-                    Evidence(".codexuefn/reports/Observe-20260526191213-f9a87c72e.json", "observation_bundle_ready"),
-                    Evidence(".codexuefn/reports/AuthorAssets-20260526191313-54d4263ca.json", "completed"),
-                    Evidence(".codexuefn/reports/Validate-20260526191320-b392d988f.json", "passed"),
-                    Evidence(".codexuefn/reports/Observe-20260526191332-2ac4ee3f9.json", "observation_bundle_ready"),
-                    Evidence(".codexuefn/reports/AuthorAssets-20260526191428-67dd4c082.json", "completed"),
-                    Evidence(".codexuefn/reports/Validate-20260526191438-baf61ab35.json", "passed"),
-                    Evidence(".codexuefn/reports/Observe-20260526191450-2f317fb7a.json", "observation_bundle_ready"),
+                    Evidence("latest-report:AuthorAssets;status=completed;mode=author_assets;contains=control_rig", "completed"),
+                    Evidence("latest-report:Validate;status=passed;mode=validate;contains=control_rig", "passed"),
+                    Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=control_rig_runtime_pose_projection", "observation_bundle_ready"),
+                    Evidence("latest-report:AuthorAssets;status=completed;mode=author_assets;contains=source_fk_control", "completed"),
+                    Evidence("latest-report:Validate;status=passed;mode=validate;contains=source_fk_control", "passed"),
+                    Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=source_fk_control", "observation_bundle_ready"),
+                    Evidence("latest-report:AuthorAssets;status=completed;mode=author_assets;contains=modular", "completed"),
+                    Evidence("latest-report:Validate;status=passed;mode=validate;contains=modular", "passed"),
+                    Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=modular", "observation_bundle_ready"),
                     Evidence("skills/control_rig/SKILL.md")
                 ]),
             new(
@@ -910,9 +911,9 @@ Commands:
                     "VFX readiness requires a non-empty rendered observation, not just an empty package."
                 ],
                 [
-                    Evidence(".codexuefn/reports/LiveEditorAuthor-20260526191548-25749cbe6.json", "completed"),
-                    Evidence(".codexuefn/reports/LiveEditorValidate-20260526191600-8722326ed.json", "passed"),
-                    Evidence(".codexuefn/reports/LiveEditorObserve-20260526191615-1c425081d.json", "observation_bundle_ready"),
+                    Evidence("latest-report:LiveEditorAuthor;status=completed;contains=niagara", "completed"),
+                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;contains=niagara_vfx", "passed"),
+                    Evidence("latest-report:LiveEditorObserve;status=observation_bundle_ready;mode=observe;contains=niagara_system_summary", "observation_bundle_ready"),
                     Evidence("docs/niagara-non-empty-authoring-ue57-commandlet-blocker.md"),
                     Evidence("skills/niagara_vfx/SKILL.md")
                 ]),
@@ -925,15 +926,14 @@ Commands:
                     "Observation bundles remain deterministic artifacts under .codexuefn/observations for later review."
                 ],
                 [
-                    Evidence(".codexuefn/reports/Observe-20260526190538-17eb0dfcf.json", "observation_bundle_ready"),
-                    Evidence(".codexuefn/reports/Observe-20260526190854-fdd755d9f.json", "observation_bundle_ready"),
-                    Evidence(".codexuefn/reports/LiveEditorObserve-20260526190635-cbddeebae.json", "observation_bundle_ready"),
-                    Evidence(".codexuefn/reports/Observe-20260526191038-e5ef90bf4.json", "observation_bundle_ready"),
-                    Evidence(".codexuefn/reports/LiveEditorObserve-20260526191135-195c3e520.json", "observation_bundle_ready"),
-                    Evidence(".codexuefn/reports/Observe-20260526191213-f9a87c72e.json", "observation_bundle_ready"),
-                    Evidence(".codexuefn/reports/Observe-20260526191332-2ac4ee3f9.json", "observation_bundle_ready"),
-                    Evidence(".codexuefn/reports/Observe-20260526191450-2f317fb7a.json", "observation_bundle_ready"),
-                    Evidence(".codexuefn/reports/LiveEditorObserve-20260526191615-1c425081d.json", "observation_bundle_ready"),
+                    Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=static_mesh_material_slot_projection", "observation_bundle_ready"),
+                    Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=skeletal_reference_skeleton_projection", "observation_bundle_ready"),
+                    Evidence("latest-report:LiveEditorObserve;status=observation_bundle_ready;mode=observe;contains=material_preview_scene_render", "observation_bundle_ready"),
+                    Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=texture_source_preview", "observation_bundle_ready"),
+                    Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=sound_waveform_preview", "observation_bundle_ready"),
+                    Evidence("latest-report:LiveEditorObserve;status=observation_bundle_ready;mode=observe;contains=animation_lit_preview_scene_frame", "observation_bundle_ready"),
+                    Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=control_rig_runtime_pose_projection", "observation_bundle_ready"),
+                    Evidence("latest-report:LiveEditorObserve;status=observation_bundle_ready;mode=observe;contains=niagara_system_summary", "observation_bundle_ready"),
                     Evidence("skills/observation_bundles/SKILL.md")
                 ]),
             new(
@@ -945,15 +945,14 @@ Commands:
                     "Known commandlet limitations are represented as runtime gates and documented unavailable paths, not as green commandlet results."
                 ],
                 [
-                    Evidence(".codexuefn/reports/Validate-20260526190527-a77866e8f.json", "passed"),
-                    Evidence(".codexuefn/reports/Validate-20260526190953-c7f59bbba.json", "passed"),
-                    Evidence(".codexuefn/reports/Validate-20260526191027-2c97f01e0.json", "passed"),
-                    Evidence(".codexuefn/reports/LiveEditorValidate-20260526190434-13ef01af4.json", "passed"),
-                    Evidence(".codexuefn/reports/Validate-20260526191201-e1ad31eae.json", "passed"),
-                    Evidence(".codexuefn/reports/Validate-20260526191320-b392d988f.json", "passed"),
-                    Evidence(".codexuefn/reports/Validate-20260526191438-baf61ab35.json", "passed"),
-                    Evidence(".codexuefn/reports/LiveEditorValidate-20260526191600-8722326ed.json", "passed"),
-                    Evidence(".codexuefn/reports/Validate-20260524105543-a242ddfd6.json", "failed"),
+                    Evidence("latest-report:Validate;status=passed;mode=validate;contains=static_meshes", "passed"),
+                    Evidence("latest-report:Validate;status=passed;mode=validate;contains=skeletal_meshes", "passed"),
+                    Evidence("latest-report:Validate;status=passed;mode=validate;contains=audio", "passed"),
+                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;contains=material", "passed"),
+                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;contains=material_functions", "passed"),
+                    Evidence("latest-report:Validate;status=passed;mode=validate;contains=control_rig", "passed"),
+                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;contains=niagara_vfx", "passed"),
+                    Evidence("latest-report:Validate;status=failed;mode=validate", "failed"),
                     Evidence("skills/validation_repair/SKILL.md")
                 ]),
             new(
@@ -965,20 +964,13 @@ Commands:
                     "Historical crash backlog stays visible, but this gate requires no new crash evidence from the current production smoke runs."
                 ],
                 [
-                    Evidence(".codexuefn/reports/AuthorAssets-20260526190452-3ebf7f824.json", "completed"),
-                    Evidence(".codexuefn/reports/LiveEditorAuthor-20260526190354-b2f6787af.json", "completed"),
-                    Evidence(".codexuefn/reports/AuthorAssets-20260526191153-8434a14a5.json", "completed"),
-                    Evidence(".codexuefn/reports/AuthorAssets-20260526191313-54d4263ca.json", "completed"),
-                    Evidence(".codexuefn/reports/AuthorAssets-20260526191428-67dd4c082.json", "completed"),
-                    Evidence(".codexuefn/reports/LiveEditorAuthor-20260526191548-25749cbe6.json", "completed"),
-                    Evidence(".codexuefn/reports/LiveEditorObserve-20260526191135-195c3e520.json", "observation_bundle_ready"),
-                    Evidence(".codexuefn/reports/RealSmokeCrashAudit-20260526125929.json", "passed"),
-                    Evidence(".codexuefn/reports/RealSmokeCrashAudit-20260526132419.json", "passed"),
-                    Evidence(".codexuefn/reports/RealSmokeCrashAudit-20260526132538.json", "passed"),
-                    Evidence(".codexuefn/reports/RealSmokeCrashAudit-20260526132736.json", "passed"),
-                    Evidence(".codexuefn/reports/RealSmokeCrashAudit-20260526132905.json", "passed"),
-                    Evidence(".codexuefn/reports/RealSmokeCrashAudit-20260526133039.json", "passed"),
-                    Evidence(".codexuefn/reports/CrashStatus-20260526191644-a47b4714c.json"),
+                    Evidence("latest-report:AuthorAssets;status=completed;mode=author_assets;contains=static_meshes", "completed"),
+                    Evidence("latest-report:LiveEditorAuthor;status=completed;contains=material", "completed"),
+                    Evidence("latest-report:AuthorAssets;status=completed;mode=author_assets;contains=control_rig", "completed"),
+                    Evidence("latest-report:LiveEditorAuthor;status=completed;contains=niagara", "completed"),
+                    Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=skeletal_reference_skeleton_projection", "observation_bundle_ready"),
+                    Evidence("latest-report:RealSmokeCrashAudit;status=passed", "passed"),
+                    Evidence("latest-report:CrashStatus", "passed", "attention"),
                     Evidence("scripts/run-real-smoke.ps1"),
                     Evidence("skills/sandbox_project_safety/SKILL.md")
                 ])
@@ -1240,13 +1232,70 @@ Commands:
         return Path.GetFullPath(Path.Combine(WorkspaceRoot(), normalized));
     }
 
-    private static string? ResolveLatestReportSelector(string reportPrefix)
+    private static string? ResolveLatestReportSelector(string reportSelector)
     {
-        var prefix = reportPrefix.Trim();
+        var parts = reportSelector.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0)
+        {
+            return null;
+        }
+
+        var prefix = parts[0].Trim();
         if (string.IsNullOrWhiteSpace(prefix)
             || prefix.Any(c => c == '*' || c == '?' || c == Path.DirectorySeparatorChar || c == Path.AltDirectorySeparatorChar))
         {
             return null;
+        }
+
+        var statusFilters = new List<string>();
+        var modeFilters = new List<string>();
+        var containsFilters = new List<string>();
+        var notContainsFilters = new List<string>();
+        foreach (var part in parts.Skip(1))
+        {
+            var equalsIndex = part.IndexOf('=');
+            if (equalsIndex <= 0)
+            {
+                return null;
+            }
+
+            var key = part[..equalsIndex].Trim();
+            var value = part[(equalsIndex + 1)..].Trim();
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return null;
+            }
+
+            var values = value
+                .Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(v => !string.IsNullOrWhiteSpace(v))
+                .ToArray();
+            if (values.Length == 0)
+            {
+                return null;
+            }
+
+            if (key.Equals("status", StringComparison.OrdinalIgnoreCase))
+            {
+                statusFilters.AddRange(values);
+            }
+            else if (key.Equals("mode", StringComparison.OrdinalIgnoreCase))
+            {
+                modeFilters.AddRange(values);
+            }
+            else if (key.Equals("contains", StringComparison.OrdinalIgnoreCase))
+            {
+                containsFilters.AddRange(values);
+            }
+            else if (key.Equals("not_contains", StringComparison.OrdinalIgnoreCase)
+                     || key.Equals("notContains", StringComparison.OrdinalIgnoreCase))
+            {
+                notContainsFilters.AddRange(values);
+            }
+            else
+            {
+                return null;
+            }
         }
 
         var reportsDir = Path.Combine(StateRoot(), "reports");
@@ -1257,7 +1306,77 @@ Commands:
 
         return Directory.EnumerateFiles(reportsDir, $"{prefix}-*.json")
             .OrderByDescending(File.GetLastWriteTimeUtc)
+            .Where(path => LatestReportMatches(path, statusFilters, modeFilters, containsFilters, notContainsFilters))
             .FirstOrDefault();
+    }
+
+    private static bool LatestReportMatches(
+        string path,
+        IReadOnlyList<string> statusFilters,
+        IReadOnlyList<string> modeFilters,
+        IReadOnlyList<string> containsFilters,
+        IReadOnlyList<string> notContainsFilters)
+    {
+        JsonObject? parsed = null;
+        if (statusFilters.Count > 0 || modeFilters.Count > 0)
+        {
+            parsed = TryLoadJsonObject(path);
+            if (parsed is null)
+            {
+                return false;
+            }
+        }
+
+        if (statusFilters.Count > 0)
+        {
+            var status = (string?)parsed?["status"] ?? "";
+            if (!statusFilters.Any(filter => filter.Equals(status, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+        }
+
+        if (modeFilters.Count > 0)
+        {
+            var mode = (string?)parsed?["mode"] ?? "";
+            if (!modeFilters.Any(filter => filter.Equals(mode, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+        }
+
+        if (containsFilters.Count == 0 && notContainsFilters.Count == 0)
+        {
+            return true;
+        }
+
+        string raw;
+        try
+        {
+            raw = File.ReadAllText(path);
+        }
+        catch
+        {
+            return false;
+        }
+
+        foreach (var filter in containsFilters)
+        {
+            if (!raw.Contains(filter, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        foreach (var filter in notContainsFilters)
+        {
+            if (raw.Contains(filter, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static void IncrementJsonCount(JsonObject counts, string key)
@@ -10651,12 +10770,38 @@ Commands:
 
     private static string WriteUe5EditorInspectionPendingRequest(string project, string requestPath)
     {
-        var projectRoot = Path.GetDirectoryName(Path.GetFullPath(project)) ?? throw new InvalidOperationException("UE5 project path has no directory.");
-        var pendingDir = Path.Combine(projectRoot, "Saved", "CodexUe5EditorBridge");
+        var pendingPath = GetUe5EditorInspectionPendingRequestPath(project);
+        var pendingDir = Path.GetDirectoryName(pendingPath) ?? throw new InvalidOperationException("UE5 pending request path has no directory.");
         Directory.CreateDirectory(pendingDir);
-        var pendingPath = Path.Combine(pendingDir, "pending_request.txt");
         File.WriteAllText(pendingPath, Path.GetFullPath(requestPath), Utf8NoBom);
         return pendingPath;
+    }
+
+    private static string GetUe5EditorInspectionPendingRequestPath(string project)
+    {
+        var projectRoot = Path.GetDirectoryName(Path.GetFullPath(project)) ?? throw new InvalidOperationException("UE5 project path has no directory.");
+        return Path.Combine(projectRoot, "Saved", "CodexUe5EditorBridge", "pending_request.txt");
+    }
+
+    private static bool TryClearUe5EditorInspectionPendingRequest(string project, out string? error)
+    {
+        error = null;
+        var pendingPath = GetUe5EditorInspectionPendingRequestPath(project);
+        if (!File.Exists(pendingPath))
+        {
+            return true;
+        }
+
+        try
+        {
+            File.Delete(pendingPath);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            error = $"Failed to clear stale UE5 editor pending request '{pendingPath}': {ex.Message}";
+            return false;
+        }
     }
 
     private static string WriteUe5VisibleEditorBootstrap(string id, JsonObject bridgeConfig, string requestPath, string reportPath)
@@ -11137,6 +11282,15 @@ import unreal
 BRIDGE_DIR = os.path.join(unreal.Paths.project_saved_dir(), "CodexUe5EditorBridge")
 PENDING_REQUEST_PATH = os.path.join(BRIDGE_DIR, "pending_request.txt")
 
+def _is_commandlet_process():
+    if os.environ.get("CODEX_UE5_COMMANDLET") == "1":
+        return True
+    try:
+        command_line = str(unreal.SystemLibrary.get_command_line()).lower()
+    except Exception:
+        command_line = ""
+    return "-run=" in command_line or "pythonscriptcommandlet" in command_line or "-allowcommandletrendering" in command_line
+
 def _utc_now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -11428,6 +11582,12 @@ def _open_asset_editors(assets, report):
 
 def _sync_content_browser(asset_paths, assets, report):
     if not asset_paths:
+        return
+    if _is_commandlet_process():
+        report["contentBrowserSync"] = {
+            "status": "skipped_commandlet_no_slate",
+            "assetPaths": asset_paths,
+        }
         return
     try:
         unreal.EditorAssetLibrary.sync_browser_to_objects(asset_paths)
@@ -12683,6 +12843,8 @@ def run_request(request_path):
         raise
 
 def _main():
+    if _is_commandlet_process():
+        return
     request_path = None
     if os.path.exists(PENDING_REQUEST_PATH):
         with open(PENDING_REQUEST_PATH, "r", encoding="utf-8-sig") as handle:
@@ -23390,6 +23552,7 @@ def bootstrap(activation_source=None):
     {
         var editor = (string?)config["unrealEditorCmd"] ?? throw new InvalidOperationException("config.unrealEditorCmd is missing");
         var project = (string?)config["sandboxProject"] ?? throw new InvalidOperationException("config.sandboxProject is missing");
+        EnsureUe5EditorInspectionBridge(project);
         var args = new List<string>
         {
             project,
@@ -23421,7 +23584,16 @@ def bootstrap(activation_source=None):
         {
             args.Add($"-EnablePlugins={string.Join(",", extraPlugins)}");
         }
-        return RunProcess(editor, args, Path.GetDirectoryName(project)!, timeoutSeconds);
+        return RunProcess(
+            editor,
+            args,
+            Path.GetDirectoryName(project)!,
+            timeoutSeconds,
+            new Dictionary<string, string>
+            {
+                ["CODEX_UE5_COMMANDLET"] = "1",
+                ["CODEX_UE5_COMMANDLET_MODE"] = mode
+            });
     }
 
     private static IReadOnlyList<string> CommandletExtraPluginsForRequest(string mode, string? requestPath)
@@ -23473,6 +23645,12 @@ def bootstrap(activation_source=None):
             ? (string?)config["uefnProject"] ?? throw new InvalidOperationException("config.uefnProject is missing")
             : (string?)config["sandboxProject"] ?? throw new InvalidOperationException("config.sandboxProject is missing");
         var executable = isUefn ? ResolveUefnEditorExe(config) : ResolveUnrealEditorExe(config);
+        if (!isUefn && !TryClearUe5EditorInspectionPendingRequest(project, out var pendingClearError))
+        {
+            Console.Error.WriteLine(pendingClearError);
+            return 1;
+        }
+
         var args = new List<string>
         {
             project,
@@ -25589,7 +25767,12 @@ main()
             .Replace("__REPORT_PATH__", JsonSerializer.Serialize(reportPath));
     }
 
-    private static int RunProcess(string executable, IReadOnlyList<string> args, string workingDirectory, int timeoutSeconds = 0)
+    private static int RunProcess(
+        string executable,
+        IReadOnlyList<string> args,
+        string workingDirectory,
+        int timeoutSeconds = 0,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         var logPath = Path.Combine(StateRoot(), "logs", $"{Path.GetFileNameWithoutExtension(executable)}-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}.log");
         var psi = new ProcessStartInfo(executable)
@@ -25602,6 +25785,13 @@ main()
         foreach (var arg in args)
         {
             psi.ArgumentList.Add(arg);
+        }
+        if (environment is not null)
+        {
+            foreach (var (key, value) in environment)
+            {
+                psi.Environment[key] = value;
+            }
         }
 
         using var process = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start {executable}");
