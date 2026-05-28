@@ -688,6 +688,19 @@ internal static class GoldenCliCharacterization
             {
                 File.Copy(file, Path.Combine(toolDir, Path.GetFileName(file)), overwrite: true);
             }
+            var pythonSourceDir = Path.Combine(sourceDir, "Python");
+            if (Directory.Exists(pythonSourceDir))
+            {
+                var pythonToolDir = Path.Combine(toolDir, "Python");
+                Directory.CreateDirectory(pythonToolDir);
+                foreach (var file in Directory.EnumerateFiles(pythonSourceDir, "*.py", SearchOption.AllDirectories))
+                {
+                    var relativePath = Path.GetRelativePath(pythonSourceDir, file);
+                    var destination = Path.Combine(pythonToolDir, relativePath);
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    File.Copy(file, destination, overwrite: true);
+                }
+            }
 
             var exe = Path.Combine(toolDir, "CodexUefnTools.Cli.exe");
             if (File.Exists(exe))
