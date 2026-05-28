@@ -1,6 +1,6 @@
 # UE 5.7 Material Function Runtime Boundary
 
-Status: live-editor authoring, live-editor reload validation, and direct host export into the configured UEFN Content directory are production-capable as of 2026-05-24. Commandlet material-function graph validation is unavailable/blocked in UE 5.7. In-UEFN Python ingestion verification for generated material functions is still pending, so `material_function_export_ready` remains false.
+Status: live-editor authoring, live-editor reload validation, and direct host export into the configured UEFN Content directory are production-capable. Commandlet material-function graph validation is unavailable/blocked in UE 5.7 and remains a diagnostic blind spot. The current UEFN scope is export-only, so in-UEFN Python ingestion is no longer a production gate for material-function export readiness.
 
 ## Capability
 
@@ -62,7 +62,7 @@ Direct UEFN host-export evidence:
 - Material-function pending status report: `.codexuefn/reports/VerifyUefnPendingStatus-20260524194303-bacc2a35e.json`
 - Current bridge prep/readiness/pending-status evidence for the same UEFN process state: `.codexuefn/reports/PrepareUefnBridge-20260525005548-bc8bf587f.json`, `.codexuefn/reports/UefnReadiness-20260525005549-50cb90f6a.json`, `.codexuefn/reports/RealSmokeCrashAudit-20260524205540.json`, and `.codexuefn/reports/VerifyUefnPendingStatus-20260525005550-695f4575f.json`
 
-The verifier remains failed, correctly, because the running UEFN process `19580` started at `2026-05-23T23:46:41Z`, before the bridge config and startup bridge were written. The readiness report confirms UEFN paths, project Python enablement, config read-back, startup files, and syntax checks pass, but fails with `uefn.readiness_requires_editor_restart`. The verifier report has `uefn.remote_node_not_found`, `uefn.running_editor_precedes_bridge_config`, and `uefn.pending_startup_verification_queued`; this proves host staging, not in-UEFN package load.
+The older verifier remains failed, correctly, because the running UEFN process `19580` started at `2026-05-23T23:46:41Z`, before the bridge config and startup bridge were written. Under the current clarified scope, that is optional diagnostic history. The production claim is the direct host export evidence: the `.uasset` exists under the configured UEFN Content directory and matches recorded size/SHA-256 evidence.
 
 Capability evidence after this gate:
 
@@ -70,8 +70,8 @@ Capability evidence after this gate:
 - Top-level `material_function_authoring = true`
 - Top-level `material_function_authoring_commandlet = false`
 - Top-level `material_function_authoring_live_editor = true`
-- Top-level `material_function_export_ready = false`
-- Top-level `material_function_authoring_status` records that direct host export to UEFN Content is proven and export-ready remains false until UEFN Python ingestion loads generated material-function packages.
+- Older capability reports may still show `material_function_export_ready = false` because they were written against the former UEFN-ingestion gate.
+- Current production interpretation: direct host export to UEFN Content is export-ready after live-editor validation and `uefn-export-audit` evidence; UEFN Python ingestion is optional diagnostics.
 - Nested `live_editor_material_function_authoring = true`
 - Nested `live_editor_material_function_fresh_reload_validation = true`
 - Nested `commandlet_material_function_graph_validation = false`
@@ -106,13 +106,13 @@ UE 5.7 material function graphs are stored in optional/editor-only data under `U
 - `material_function_authoring`, `material_layer_function_authoring`, and `material_layer_blend_function_authoring` are reported as supported through the live editor runtime.
 - `material_function_authoring_commandlet` and `commandlet_material_function_graph_validation` are reported as `false`.
 - `live_editor_material_function_authoring` and `live_editor_material_function_fresh_reload_validation` are reported as `true`.
-- `material_function_export_ready` and `material_function_fresh_commandlet_reload_persistence` are reported as `false`; host export is proven, but in-UEFN ingestion has not run.
+- Older `material_function_export_ready` fields can be `false` when they include the retired UEFN-ingestion requirement. Host export is production-ready after live-editor validation plus export-only audit evidence.
 - Commandlet validators fail `material_function.graph_empty` and `material_function.output_missing`; unknown does not become pass.
-- `plan --runtime editor` uses live-editor validation for generated material functions and records the commandlet blind spot as explicit override evidence. In-UEFN ingestion verification is still required before generated material functions can be marked export-ready.
+- `plan --runtime editor` uses live-editor validation for generated material functions and records the commandlet blind spot as explicit override evidence. Post-export readiness is now proven with `uefn-export-audit`, not in-UEFN ingestion.
 
 ## Manual Or Future Work
 
-- Restart/open the configured UEFN project after bridge prep so the pending startup verifier can run inside UEFN and prove the generated material-function package loads in the target project.
+- Optional diagnostic only: run `verify-uefn` if a future task requires UEFN runtime package-load evidence. It is not required for the current export-only production scope.
 - Test whether a fully interactive Material Function Editor UI save changes commandlet visibility; this is diagnostic only and should not replace the live-editor gate unless it changes stock-engine behavior too.
 - Investigate an engine-side, source-package equivalent of optional realm serialization if Epic exposes one for non-cook editor saves in a future UE version.
 - Keep using manually authored material functions as dependencies only after they pass live-editor validation, with commandlet material-function graph failures documented as runtime blind spots rather than silent passes.

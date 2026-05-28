@@ -2,20 +2,22 @@
 
 ## Finding
 
-Direct UE-side migration into the configured UEFN `Content` directory is implemented and tested, but that is not the same as proving that the UEFN project can see and load the staged assets.
+Current clarified scope: direct UE-side migration into the configured UEFN `Content` directory is the only in-scope UEFN requirement. Production readiness does not require proving UEFN runtime package loading, Python activation, live project ingestion, memory calculation, moderation, Creator Portal readiness, or publishing.
 
-Fortnite publishing is not required for this project. Memory calculation, Creator Portal readiness, moderation, and publish validation are explicitly out of scope. New export packets therefore carry two separate UEFN boundaries:
+Fortnite publishing is not required for this project. Memory calculation, Creator Portal readiness, moderation, live UEFN package loading, and publish validation are explicitly out of scope. New export packets therefore carry two separate UEFN boundaries:
 
 - `plan.uefn_publish_validation.status = out_of_scope`
 - `plan.uefn_publish_validation.automatedHeadlessValidationAvailable = false`
 - `plan.uefn_publish_validation.publishReady = false`
 - `plan.uefn_publish_validation.blocksPublishReady = false`
 - `plan.uefn_publish_validation.blocksMigrationExport = false`
-- `plan.uefn_project_verification.status = required_after_export`
-- `plan.uefn_project_verification.runtime = uefn_python_bridge_auto`
-- `plan.uefn_project_verification.blocksProductionReady = true`
+- `plan.uefn_project_verification.status = export_only_host_verified_after_export`
+- `plan.uefn_project_verification.runtime = ue_side_migration_host_file_evidence`
+- `plan.uefn_project_verification.blocksProductionReady = false`
 
 `approve` no longer requires a publish-validation acknowledgement for current packets because publishing is outside the project scope. Old packets with `uefn_publish_validation.status = manual_required` still require `--acknowledge-uefn-validation-required` for backward compatibility.
+
+The completion command for this boundary is `uefn-export-audit --packet <packet-id-or-path>`. It verifies configured real project paths, approval hash, completed export report, rollback manifest, skipped-conflict state, and current destination file SHA-256/size evidence under the configured UEFN Content root. `verify-uefn` remains available only as optional diagnostic evidence.
 
 ## Official Evidence
 
@@ -45,16 +47,17 @@ Fortnite publishing is not required for this project. Memory calculation, Creato
 
 ## Implemented Tool Behavior
 
-- `plan` augments commandlet plan reports with `uefn_publish_validation.status = out_of_scope`, `uefn_project_verification.status = required_after_export`, `publish_ready = false`, and `publish_status = out_of_scope`.
+- `plan` augments commandlet plan reports with `uefn_publish_validation.status = out_of_scope`, `uefn_project_verification.status = export_only_host_verified_after_export`, `publish_ready = false`, and `publish_status = out_of_scope`.
 - `approve` fails old packets that lack UEFN publish-validation boundary metadata.
 - `approve` fails legacy manual-required packets unless the operator supplies `--acknowledge-uefn-validation-required`; current out-of-scope packets do not need that flag.
 - `export` fails old approved packets that lack the boundary metadata, and still enforces legacy acknowledgement when a packet explicitly says `manual_required`.
 - `export` copies the same boundary into the export report after the UE migration commandlet completes.
 - Host evidence now fails approval if any source package file is missing or any destination file is outside the configured UEFN `Content` directory.
+- `uefn-export-audit` is the production UEFN-scope gate. It checks the configured real UE5 project, real UEFN project, UEFN Content directory, approval hash, completed export report, rollback manifest, skipped conflicts, and every expected file's current existence, containment, SHA-256, and size under UEFN Content.
 - `prepare-uefn-bridge` writes the verification-only UEFN Python bridge, project/user Python remote-execution settings, `+AdditionalPaths` for `Content/Python`, `+StartupScripts=import codex_uefn_verify_startup`, `codex_uefn_verify_startup.py`, `init_unreal.py`, `codex_uefn_verify_manual.py`, and manual activation commands for both UEFN's Python console and UE's console command box. It does not author assets, publish, edit maps, or write approved export content.
 - `uefn-bridge-command` is the direct operator-facing command for the same manual bridge path. It verifies/writes the bridge files and config, reports `manualBridgePythonConsoleCommand`, `manualBridgeUnrealConsoleCommand`, the pending JSON path, the bridge heartbeat path, and does not launch UEFN.
 - `export` now augments successful UE migration reports with `post_export_file_checks` and per-file `post_export_sha256`, `post_export_size_bytes`, and `post_export_last_write_utc` fields for the exact destination files created under UEFN `Content`.
-- `verify-uefn --runtime auto` writes a JSON report that checks expected files against those post-export SHA-256/size values, candidate UEFN mount paths, the running UEFN project identity, `EditorAssetLibrary.does_asset_exist`, `unreal.load_asset`, and every migrated package/dependency listed in the packet.
+- `verify-uefn --runtime auto` writes a diagnostic JSON report that checks expected files against those post-export SHA-256/size values, candidate UEFN mount paths, the running UEFN project identity, `EditorAssetLibrary.does_asset_exist`, `unreal.load_asset`, and every migrated package/dependency listed in the packet. It is no longer required for production readiness under the export-only scope.
 - `verify-uefn --runtime reflection` is a non-authoring fallback evidence path for a running UEFN editor. It reads UEFN's generated Verse asset reflection digest and Verse snapshot for the configured project and only passes when current-session UEFN reflection output proves every requested package. The snapshot path check uses exact `MakeAsset(...)` object paths under `/<ProjectName>/...`; reflected classes can be proven this way, but unreflected packages still fail closed and still need Python `load_asset` verification for a complete ingestion gate.
 - With UEFN already running, `auto` selects `--runtime remote` only when that editor does not predate the current bridge/config writes and host diagnostics prove the remote-execution message bus is ready. It uses UEFN's bundled Python plus Epic `remote_execution.py`, executes the generated verifier in the live editor if a matching node is advertised, and never launches or kills UEFN. Remote discovery tries Epic's documented `127.0.0.1` multicast bind first, then records a fallback `0.0.0.0` attempt. Failed reports include host runtime diagnostics so an already-open editor that predates the prepared bridge config or lacks `-messaging` is called out explicitly; current evidence `.codexuefn/reports/VerifyUefn-20260525055048-a1f94e733.json` selected pending/manual with `auto_running_uefn_missing_messaging_pending_manual_bridge`.
 - With no usable live remote node, a stale already-running editor, or no open UEFN editor, `auto` queues a pending verification request and returns a non-passing report. It does not launch a fresh UEFN process.

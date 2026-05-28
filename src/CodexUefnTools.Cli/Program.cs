@@ -155,7 +155,10 @@ internal static class Program
                 "crash-status" => CrashStatus(options),
                 "builddoc-audit" => BuildDocAudit(options),
                 "ue5-production-audit" => Ue5ProductionAudit(options),
+                "uefn-export-audit" => UefnExportAudit(options),
                 "ue5-editor-inspect" => Ue5EditorInspect(options),
+                "archive-crashes" => ArchiveCrashes(options),
+                "restore-crashes" => RestoreArchivedCrashes(options),
                 "install-plugin" => InstallPlugin(options),
                 "build-plugin" => BuildPlugin(options),
                 "capability" => RunCommandletMode("Capability", options),
@@ -208,8 +211,14 @@ Commands:
       Emits a BuildDoc requirement truth table from current evidence and exits nonzero until every major requirement is fully proven or explicitly documented as unavailable.
   ue5-production-audit [--json]
       UE5-only production readiness gate for import, edit/repair, material, Control Rig, Niagara, observation, validation, and crash evidence. UEFN ingestion, bridge, and publishing limits are excluded.
+  uefn-export-audit [--packet <packet-id-or-path|latest|all-exported-current-hash-backed>] [--json] [--allow-skipped-conflicts]
+      Export-only UEFN gate. Verifies approved UE5-created packages were exported into the configured UEFN Content directory with current host file, SHA-256/size, rollback, and conflict evidence. It does not require UEFN runtime package load, Python, publishing, memory calculation, or moderation.
   ue5-editor-inspect --asset /Game/Path/Asset [--asset /Game/Other/Asset] [--restart-editor] [--timeout-seconds n] [--json]
       Opens the real UE5 project visibly, syncs the Content Browser to the requested assets, opens their editors, arranges preview actors in the current level where possible, enables future Python remote execution, and writes screenshots/evidence for Codex review.
+  archive-crashes [--dry-run] [--include-diagnostics] [--json]
+      Moves historical real UE/UEFN crash dump folders out of active Saved/Crashes roots into .codexuefn/crash-archive/<id> with a manifest, without deleting evidence. --include-diagnostics also archives config-only CrashReportClient UECC diagnostic folders.
+  restore-crashes --manifest <manifest-path-or-archive-id> [--dry-run] [--json]
+      Restores a prior archive-crashes manifest back to the recorded crash roots when destinations exist and sources are not already occupied.
   install-plugin
   build-plugin
   capability
@@ -580,7 +589,7 @@ Commands:
                 "yes",
                 "yes",
                 "passed",
-                "Export writes are proven at the host filesystem/package level; in-UEFN package loading is tracked separately.",
+                "Export writes are proven at the host filesystem/package level with hash-backed UEFN Content evidence. UEFN runtime package load is optional diagnostics, not a production gate for this project scope.",
                 [
                     ".codexuefn/packets/20260524141504-896254dd0.json",
                     ".codexuefn/reports/ExecuteExport-20260525001133-8c8f9a9ca.json",
@@ -593,32 +602,24 @@ Commands:
                 "yes",
                 "yes",
                 "passed",
-                "This proves host staging, package migration, dependency closure, and post-export hashes; it does not prove UEFN loaded every package class.",
+                "This is the complete in-scope UEFN requirement: host-level package migration into the real configured UEFN Content directory, dependency closure, rollback manifest, and post-export hash/size evidence.",
                 [
+                    "latest-report:UefnExportAudit;status=passed;mode=uefn_export_audit",
                     ".codexuefn/reports/ExecuteExport-20260524172712-4611b8dfa.json",
                     ".codexuefn/reports/ExecuteExport-20260524234104-01c616b45.json",
                     ".codexuefn/reports/ExecuteExport-20260525001133-8c8f9a9ca.json",
                     "skills/uefn_export_import/SKILL.md"
                 ]),
             new(
-                "uefn_project_ingestion_package_load",
-                "UEFN-side project ingestion verification after export, using a live UEFN verification surface that proves exported packages are present in the open target project",
+                "uefn_export_only_scope",
+                "UEFN scope is limited to exporting UE5-created packages into the configured UEFN project Content directory with reliable host evidence",
                 "yes",
                 "yes",
-                "passed_with_documented_limits",
-                    "The current production gate is live project-presence/class verification, not publishing or full UObject load. `verify-uefn --runtime cmdlink-asset-registry` now queries the live UEFN editor through CmdLink and the native `AssetRegistry.GetByName` console command, proving all 32 current hash-backed exported packages return FAssetData and class identity under the mounted `/UEFN_Test_Here` project path with zero host preflight failures. This avoids the unstable UEFN Python activation route. Limitation: it is not Python `load_asset`, memory calculation, moderation, or publish validation; if future requirements need loaded UObject behavior, the existing Python bridge remains blocked until UEFN exposes a stable initialized Python activation surface.",
+                "passed",
+                    "UEFN runtime package load, Python bridge activation, live AssetRegistry reflection, memory calculation, moderation, and publishing are outside the final production gate. The required proof is now export-only: approved packets, real UE-side migration, current files under the configured UEFN Content root, SHA-256/size match, no unapproved skipped conflicts, and rollback evidence.",
                 [
-                    "latest-report:UefnReadiness",
-                    "latest-report:VerifyUefn",
+                    "latest-report:UefnExportAudit;status=passed;mode=uefn_export_audit",
                     "latest-report:CrashStatus",
-                    ".codexuefn/reports/VerifyUefn-20260526081209-daa4035db.json",
-                    ".codexuefn/reports/RealSmokeCrashAudit-20260526041142.json",
-                    ".codexuefn/reports/VerifyUefn-20260526001632-e78099197.json",
-                    ".codexuefn/reports/VerifyUefn-20260525214658-193cf6f3d.json",
-                    ".codexuefn/reports/VerifyUefn-20260525214116-34392a6de.json",
-                    ".codexuefn/reports/VerifyUefn-20260525213513-ae2f57ae4.json",
-                    ".codexuefn/reports/VerifyUefn-20260525153109-42517c5d0.json",
-                    "docs/uefn-bridge-runtime-evidence-2026-05-25.md",
                     "docs/uefn-publish-validation-boundary.md"
                 ]),
             new(
@@ -639,10 +640,10 @@ Commands:
                 "yes",
                 "yes",
                 "passed",
-                    "Representative real smoke gates exist and pass for the implemented production gates, including broad all-exported, current-content, current hash-backed UEFN reflection, current hash-backed Asset Registry cache, and live CmdLink Asset Registry verification. The latest CmdLink smoke verified all 32 current hash-backed exported packages through the running UEFN editor's native AssetRegistry.GetByName path, asserted project mount/open evidence, source-backed command evidence, selected-file hash preflight, class identity, fail-closed unknown handling, and no new or changed real crash dump directories. Python `load_asset` remains documented as unavailable in this local UEFN session, but it is no longer required for the current project-presence verification gate.",
+                    "Representative real smoke gates exist and pass for the implemented production gates, including UE5 commandlet/live-editor paths and export-only UEFN host evidence. Optional historical UEFN reflection, Asset Registry cache, and CmdLink diagnostics remain useful for investigation but are not required for production readiness under the current export-only UEFN scope.",
                 [
                     "scripts/run-real-smoke.ps1",
-                    ".codexuefn/reports/VerifyUefn-20260526081209-daa4035db.json",
+                    "latest-report:UefnExportAudit;status=passed;mode=uefn_export_audit",
                     ".codexuefn/reports/RealSmokeCrashAudit-20260526041142.json",
                     ".codexuefn/reports/LiveEditorObserve-20260526051445-a3b20b4df.json",
                     ".codexuefn/reports/RealSmokeCrashAudit-20260526011415.json",
@@ -674,11 +675,11 @@ Commands:
                 ]),
             new(
                 "out_of_scope_boundaries",
-                "Out-of-scope boundaries: no autonomous full level design, no Verse device authoring, no unapproved live UEFN edits, no external DCC dependency, no UEFN publishing requirement",
+                "Out-of-scope boundaries: no autonomous full level design, no Verse device authoring, no unapproved live UEFN edits, no external DCC dependency, no UEFN runtime package-load or publishing requirement",
                 "yes",
                 "yes",
                 "passed",
-                "UEFN publishing/Creator Portal checks are explicitly out of scope; UEFN ingestion verification remains in scope.",
+                "UEFN is in scope only as an export destination for UE5-created assets. UEFN Python/load_asset, live project ingestion, memory calculation, moderation, publishing, and Creator Portal checks are explicitly out of scope.",
                 [
                     "BuildDoc.md",
                     "docs/uefn-publish-validation-boundary.md"
@@ -870,12 +871,12 @@ Commands:
                     "Material outputs are visibly inspected through rendered previews, not only package metadata."
                 ],
                 [
-                    Evidence("latest-report:LiveEditorAuthor;status=completed;contains=material", "completed"),
-                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;contains=material", "passed"),
+                    Evidence("latest-report:LiveEditorAuthor;status=completed;contains=create_material;not_contains=create_material_instance|create_material_function|niagara", "completed"),
+                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;domain=materials", "passed"),
                     Evidence("latest-report:LiveEditorAuthor;status=completed;contains=create_material_instance", "completed"),
-                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;contains=material_instances", "passed"),
+                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;domain=material_instances", "passed"),
                     Evidence("latest-report:LiveEditorAuthor;status=completed;contains=create_material_function", "completed"),
-                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;contains=material_functions", "passed"),
+                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;domain=material_functions", "passed"),
                     Evidence("latest-report:LiveEditorObserve;status=observation_bundle_ready;mode=observe;contains=material_preview_scene_render", "observation_bundle_ready"),
                     Evidence("docs/material-authoring-ue57-commandlet-blocker.md"),
                     Evidence("docs/material-function-authoring-ue57-blocker.md"),
@@ -904,16 +905,17 @@ Commands:
                 ]),
             new(
                 "ue5_niagara_vfx",
-                "Niagara system authoring, validation, observation, and visible non-empty stateless sprite VFX proof",
+                "Niagara system authoring, validation, observation, and direct rendered 24fps stateless sprite VFX proof",
                 "Production Niagara authoring uses the live UE editor runtime for non-empty systems, with commandlet non-empty authoring documented and gated unavailable.",
                 [
                     "The UE 5.7 commandlet emitter-handle limitation is solved by requiring live-editor authoring/validation for non-empty Niagara systems.",
-                    "VFX readiness requires a non-empty rendered observation, not just an empty package."
+                    "VFX readiness requires non-empty emitter data plus direct live preview-scene frames with motion, not just an empty package or summary diagram."
                 ],
                 [
                     Evidence("latest-report:LiveEditorAuthor;status=completed;contains=niagara", "completed"),
                     Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;contains=niagara_vfx", "passed"),
-                    Evidence("latest-report:LiveEditorObserve;status=observation_bundle_ready;mode=observe;contains=niagara_system_summary", "observation_bundle_ready"),
+                    Evidence("latest-report:LiveEditorObserve;status=observation_bundle_ready;mode=observe;contains=niagara_lit_preview_scene_frame;require=niagara_non_empty_visual|niagara_actual_visual", "observation_bundle_ready"),
+                    Evidence("latest-report:Ue5EditorInspect;status=passed;mode=ue5_editor_inspect;contains=nativeNiagaraEvidence;require=niagara_non_empty_visual|niagara_actual_visual", "passed"),
                     Evidence("docs/niagara-non-empty-authoring-ue57-commandlet-blocker.md"),
                     Evidence("skills/niagara_vfx/SKILL.md")
                 ]),
@@ -933,7 +935,8 @@ Commands:
                     Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=sound_waveform_preview", "observation_bundle_ready"),
                     Evidence("latest-report:LiveEditorObserve;status=observation_bundle_ready;mode=observe;contains=animation_lit_preview_scene_frame", "observation_bundle_ready"),
                     Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=control_rig_runtime_pose_projection", "observation_bundle_ready"),
-                    Evidence("latest-report:LiveEditorObserve;status=observation_bundle_ready;mode=observe;contains=niagara_system_summary", "observation_bundle_ready"),
+                    Evidence("latest-report:LiveEditorObserve;status=observation_bundle_ready;mode=observe;contains=niagara_lit_preview_scene_frame;require=niagara_non_empty_visual|niagara_actual_visual", "observation_bundle_ready"),
+                    Evidence("latest-report:Ue5EditorInspect;status=passed;mode=ue5_editor_inspect;contains=nativeNiagaraEvidence;require=niagara_non_empty_visual|niagara_actual_visual", "passed"),
                     Evidence("skills/observation_bundles/SKILL.md")
                 ]),
             new(
@@ -948,8 +951,8 @@ Commands:
                     Evidence("latest-report:Validate;status=passed;mode=validate;contains=static_meshes", "passed"),
                     Evidence("latest-report:Validate;status=passed;mode=validate;contains=skeletal_meshes", "passed"),
                     Evidence("latest-report:Validate;status=passed;mode=validate;contains=audio", "passed"),
-                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;contains=material", "passed"),
-                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;contains=material_functions", "passed"),
+                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;domain=materials", "passed"),
+                    Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;domain=material_functions", "passed"),
                     Evidence("latest-report:Validate;status=passed;mode=validate;contains=control_rig", "passed"),
                     Evidence("latest-report:LiveEditorValidate;status=passed;mode=validate;contains=niagara_vfx", "passed"),
                     Evidence("latest-report:Validate;status=failed;mode=validate", "failed"),
@@ -965,7 +968,7 @@ Commands:
                 ],
                 [
                     Evidence("latest-report:AuthorAssets;status=completed;mode=author_assets;contains=static_meshes", "completed"),
-                    Evidence("latest-report:LiveEditorAuthor;status=completed;contains=material", "completed"),
+                    Evidence("latest-report:LiveEditorAuthor;status=completed;contains=create_material;not_contains=create_material_instance|create_material_function|niagara", "completed"),
                     Evidence("latest-report:AuthorAssets;status=completed;mode=author_assets;contains=control_rig", "completed"),
                     Evidence("latest-report:LiveEditorAuthor;status=completed;contains=niagara", "completed"),
                     Evidence("latest-report:Observe;status=observation_bundle_ready;mode=observe;contains=skeletal_reference_skeleton_projection", "observation_bundle_ready"),
@@ -1074,6 +1077,516 @@ Commands:
                 }
 
                 Console.WriteLine($"- {row["id"]}: {row["status"]}; missing={row["missing_evidence_count"]}; json-status-failures={row["json_status_failure_count"]}");
+            }
+        }
+
+        Console.WriteLine($"Report: {reportPath}");
+        return completionReady ? 0 : 1;
+    }
+
+    private static int UefnExportAudit(Dictionary<string, List<string>> options)
+    {
+        var generatedAtUtc = DateTimeOffset.UtcNow;
+        var id = $"{generatedAtUtc:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
+        var reportPath = Path.Combine(StateRoot(), "reports", $"UefnExportAudit-{id}.json");
+        var allowSkippedConflicts = Has(options, "allow-skipped-conflicts");
+        var config = TryLoadConfig() ?? new JsonObject();
+        var issues = new JsonArray();
+        var warnings = new JsonArray();
+        var packets = new JsonArray();
+
+        var configPassed = true;
+        var packetPassed = true;
+        var fileEvidencePassed = true;
+        var conflictPassed = true;
+        var rollbackPassed = true;
+
+        var packetCount = 0;
+        var expectedFileCount = 0;
+        var passedFileCount = 0;
+        var skippedConflictCount = 0;
+
+        void AddIssue(string category, string code, string message, string? packetId = null, string? path = null)
+        {
+            if (category.Equals("config", StringComparison.OrdinalIgnoreCase))
+            {
+                configPassed = false;
+            }
+            else if (category.Equals("packet", StringComparison.OrdinalIgnoreCase))
+            {
+                packetPassed = false;
+            }
+            else if (category.Equals("file", StringComparison.OrdinalIgnoreCase))
+            {
+                fileEvidencePassed = false;
+            }
+            else if (category.Equals("conflict", StringComparison.OrdinalIgnoreCase))
+            {
+                conflictPassed = false;
+            }
+            else if (category.Equals("rollback", StringComparison.OrdinalIgnoreCase))
+            {
+                rollbackPassed = false;
+            }
+
+            var issue = new JsonObject
+            {
+                ["severity"] = "error",
+                ["category"] = category,
+                ["code"] = code,
+                ["message"] = message
+            };
+            if (!string.IsNullOrWhiteSpace(packetId))
+            {
+                issue["packet_id"] = packetId;
+            }
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                issue["path"] = path;
+            }
+            issues.Add(issue);
+        }
+
+        void AddWarning(string code, string message, string? packetId = null, string? path = null)
+        {
+            var warning = new JsonObject
+            {
+                ["severity"] = "warning",
+                ["code"] = code,
+                ["message"] = message
+            };
+            if (!string.IsNullOrWhiteSpace(packetId))
+            {
+                warning["packet_id"] = packetId;
+            }
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                warning["path"] = path;
+            }
+            warnings.Add(warning);
+        }
+
+        bool SafeIsUnder(string path, string root)
+        {
+            try
+            {
+                return IsUnder(path, root);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        JsonObject BuildConfigCheck(string idValue, string path, string kind)
+        {
+            var exists = kind.Equals("directory", StringComparison.OrdinalIgnoreCase)
+                ? Directory.Exists(path)
+                : File.Exists(path);
+            if (!exists)
+            {
+                AddIssue("config", $"uefn_export.config.{idValue}.missing", $"{idValue} does not exist: {path}", path: path);
+            }
+
+            return new JsonObject
+            {
+                ["id"] = idValue,
+                ["path"] = path,
+                ["kind"] = kind,
+                ["exists"] = exists
+            };
+        }
+
+        JsonObject Requirement(string idValue, string requirement, bool passed, string resolution, params string[] evidenceSelectors)
+            => new()
+            {
+                ["id"] = idValue,
+                ["requirement"] = requirement,
+                ["status"] = passed ? "passed" : "attention",
+                ["completion_blocking"] = !passed,
+                ["resolution"] = resolution,
+                ["evidence"] = new JsonArray(evidenceSelectors.Select(selector => JsonValue.Create(selector)).ToArray())
+            };
+
+        var configPath = ConfigPath();
+        if (!File.Exists(configPath))
+        {
+            AddIssue("config", "uefn_export.config.missing", $"Tool config is missing: {configPath}", path: configPath);
+        }
+
+        var sandboxProject = (string?)config["sandboxProject"] ?? "";
+        var uefnProject = (string?)config["uefnProject"] ?? "";
+        var uefnContentPath = (string?)config["uefnContentPath"] ?? "";
+        var sandboxContentPath = string.IsNullOrWhiteSpace(sandboxProject)
+            ? ""
+            : Path.Combine(Path.GetDirectoryName(sandboxProject) ?? "", "Content");
+
+        var configChecks = new JsonArray
+        {
+            BuildConfigCheck("config_json", configPath, "file"),
+            BuildConfigCheck("ue5_sandbox_project", sandboxProject, "file"),
+            BuildConfigCheck("uefn_project", uefnProject, "file"),
+            BuildConfigCheck("uefn_content_path", uefnContentPath, "directory")
+        };
+
+        var packetOptions = GetMany(options, "packet")
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .ToList();
+        if (packetOptions.Count == 0)
+        {
+            packetOptions.Add("latest");
+        }
+
+        List<string> packetPaths = [];
+        try
+        {
+            packetPaths = ResolveVerificationPacketPaths(packetOptions);
+        }
+        catch (Exception ex)
+        {
+            AddIssue("packet", "uefn_export.packet_resolution_failed", ex.Message);
+        }
+
+        if (packetPaths.Count == 0)
+        {
+            AddIssue("packet", "uefn_export.no_packets", "No exported packets were selected for UEFN export-only audit.");
+            fileEvidencePassed = false;
+            rollbackPassed = false;
+        }
+
+        foreach (var packetPath in packetPaths)
+        {
+            packetCount++;
+            var packetId = Path.GetFileNameWithoutExtension(packetPath);
+            var packetEntry = new JsonObject
+            {
+                ["packet_id"] = packetId,
+                ["packet_path"] = packetPath,
+                ["packet_exists"] = File.Exists(packetPath)
+            };
+            packets.Add(packetEntry);
+
+            var packet = TryLoadJsonObject(packetPath);
+            if (packet is null)
+            {
+                AddIssue("packet", "uefn_export.packet_unreadable", "Packet JSON is missing or unreadable.", packetId, packetPath);
+                continue;
+            }
+
+            var approval = packet["approval"] as JsonObject;
+            packetEntry["approved"] = approval is not null;
+            if (approval is null)
+            {
+                AddIssue("packet", "uefn_export.packet_not_approved", "Packet is not approved.", packetId, packetPath);
+            }
+            else
+            {
+                var expectedHash = (string?)approval["approvedPacketHash"] ?? "";
+                var currentHash = HashPacketForApproval(packet);
+                var hashMatches = !string.IsNullOrWhiteSpace(expectedHash)
+                    && expectedHash.Equals(currentHash, StringComparison.OrdinalIgnoreCase);
+                packetEntry["approval_hash_matches"] = hashMatches;
+                if (!hashMatches)
+                {
+                    AddIssue("packet", "uefn_export.packet_approval_hash_mismatch", "Approved packet hash no longer matches the packet content.", packetId, packetPath);
+                }
+
+                var executedUtcForExpiry = TryParseDateTimeOffset((string?)packet["export"]?["executedUtc"]);
+                var expiresUtc = TryParseDateTimeOffset((string?)approval["expiresUtc"]);
+                if (expiresUtc.HasValue && executedUtcForExpiry.HasValue && expiresUtc.Value < executedUtcForExpiry.Value)
+                {
+                    AddIssue("packet", "uefn_export.packet_approval_expired_before_export", "Packet approval expired before the recorded export execution time.", packetId, packetPath);
+                }
+                else if (expiresUtc.HasValue && expiresUtc.Value < generatedAtUtc)
+                {
+                    AddWarning("uefn_export.packet_approval_now_expired", "Packet approval has expired since export; this does not invalidate already-recorded export evidence.", packetId, packetPath);
+                }
+
+                var planOverwriteDecision = packet["plan"]?["overwrite_decision"] as JsonObject;
+                var approvalOverwriteDecision = approval["overwriteDecision"] as JsonObject;
+                if ((bool?)planOverwriteDecision?["required"] == true && approvalOverwriteDecision is null)
+                {
+                    AddIssue("conflict", "uefn_export.overwrite_decision_missing", "Packet required an overwrite decision but approval does not record one.", packetId, packetPath);
+                }
+            }
+
+            var export = packet["export"] as JsonObject;
+            packetEntry["export_recorded"] = export is not null;
+            if (export is null)
+            {
+                AddIssue("packet", "uefn_export.packet_not_exported", "Packet does not record a completed export.", packetId, packetPath);
+                continue;
+            }
+
+            var exportExitCode = JsonLongOrNull(export, "exitCode") ?? JsonLongOrNull(export, "processExitCode");
+            packetEntry["export_exit_code"] = exportExitCode;
+            if (exportExitCode != 0)
+            {
+                AddIssue("packet", "uefn_export.export_exit_nonzero", $"Export exit code is {exportExitCode?.ToString(CultureInfo.InvariantCulture) ?? "missing"}.", packetId, packetPath);
+            }
+
+            var rollbackManifest = (string?)export["rollbackManifest"] ?? "";
+            var rollbackExists = !string.IsNullOrWhiteSpace(rollbackManifest) && File.Exists(rollbackManifest);
+            packetEntry["rollback_manifest"] = rollbackManifest;
+            packetEntry["rollback_manifest_exists"] = rollbackExists;
+            if (!rollbackExists)
+            {
+                AddIssue("rollback", "uefn_export.rollback_manifest_missing", "Rollback manifest is missing for the export packet.", packetId, rollbackManifest);
+            }
+
+            var exportReportPath = (string?)export["reportPath"] ?? "";
+            packetEntry["export_report_path"] = exportReportPath;
+            packetEntry["export_report_exists"] = !string.IsNullOrWhiteSpace(exportReportPath) && File.Exists(exportReportPath);
+            var exportReport = string.IsNullOrWhiteSpace(exportReportPath) ? null : TryLoadJsonObject(exportReportPath);
+            if (exportReport is null)
+            {
+                AddIssue("packet", "uefn_export.export_report_missing_or_unreadable", "Export report is missing or unreadable.", packetId, exportReportPath);
+                continue;
+            }
+
+            var exportStatus = JsonString(exportReport, "status");
+            packetEntry["export_report_status"] = exportStatus;
+            if (!exportStatus.Equals("completed", StringComparison.OrdinalIgnoreCase))
+            {
+                AddIssue("packet", "uefn_export.export_report_not_completed", $"Export report status is '{exportStatus}'.", packetId, exportReportPath);
+            }
+
+            var reportSkippedConflictCount = Convert.ToInt32(JsonNumber(exportReport, "skipped_conflict_count"));
+            skippedConflictCount += reportSkippedConflictCount;
+            packetEntry["skipped_conflict_count"] = reportSkippedConflictCount;
+            if (reportSkippedConflictCount > 0 && !allowSkippedConflicts)
+            {
+                AddIssue("conflict", "uefn_export.skipped_conflicts_present", $"Export skipped {reportSkippedConflictCount} conflict(s). Re-export with approved overwrite or audit with --allow-skipped-conflicts if intentional.", packetId, exportReportPath);
+            }
+
+            var expectedFiles = exportReport["expected_files"] as JsonArray;
+            if (expectedFiles is null || expectedFiles.Count == 0)
+            {
+                AddIssue("file", "uefn_export.expected_files_missing", "Export report contains no expected_files evidence.", packetId, exportReportPath);
+                packetEntry["expected_file_count"] = 0;
+                continue;
+            }
+
+            var postExportEvidence = BuildPostExportFileEvidenceByDestination(packet);
+            var fileResults = new JsonArray();
+            packetEntry["files"] = fileResults;
+            packetEntry["expected_file_count"] = expectedFiles.Count;
+
+            foreach (var fileNode in expectedFiles.OfType<JsonObject>())
+            {
+                expectedFileCount++;
+                var package = (string?)fileNode["package"] ?? "";
+                var sourceFile = (string?)fileNode["source_file"] ?? "";
+                var destinationFile = (string?)fileNode["destination_file"] ?? "";
+                var sourceExists = !string.IsNullOrWhiteSpace(sourceFile) && File.Exists(sourceFile);
+                var sourceInsideSandboxContent = sourceExists && SafeIsUnder(sourceFile, sandboxContentPath);
+                var destinationInsideUefnContent = !string.IsNullOrWhiteSpace(destinationFile) && SafeIsUnder(destinationFile, uefnContentPath);
+                var destinationExists = !string.IsNullOrWhiteSpace(destinationFile) && File.Exists(destinationFile);
+                var destinationKey = NormalizeHostPathKey(destinationFile);
+                postExportEvidence.TryGetValue(destinationKey, out var recordedEvidence);
+                var recordedExists = (bool?)fileNode["post_export_exists"] ?? (bool?)recordedEvidence?["exists"];
+                var recordedInside = (bool?)fileNode["post_export_inside_uefn_content"] ?? (bool?)recordedEvidence?["inside_uefn_content"];
+                var expectedSha256 = ((string?)fileNode["post_export_sha256"] ?? (string?)recordedEvidence?["sha256"] ?? "").Trim();
+                var expectedSizeBytes = JsonLongOrNull(fileNode, "post_export_size_bytes") ?? JsonLongOrNull(recordedEvidence, "size_bytes");
+                long? currentSizeBytes = null;
+                string currentSha256 = "";
+                if (destinationExists)
+                {
+                    var destinationInfo = new FileInfo(destinationFile);
+                    currentSizeBytes = destinationInfo.Length;
+                    currentSha256 = Sha256File(destinationFile);
+                }
+
+                var hashMatches = destinationExists
+                    && !string.IsNullOrWhiteSpace(expectedSha256)
+                    && currentSha256.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase);
+                var sizeMatches = destinationExists
+                    && expectedSizeBytes.HasValue
+                    && currentSizeBytes == expectedSizeBytes.Value;
+                var currentFilePassed = sourceExists
+                    && sourceInsideSandboxContent
+                    && destinationInsideUefnContent
+                    && destinationExists
+                    && recordedExists == true
+                    && recordedInside == true
+                    && hashMatches
+                    && sizeMatches;
+
+                if (!sourceExists)
+                {
+                    AddIssue("file", "uefn_export.source_file_missing", $"Source UE5 package is missing for {package}.", packetId, sourceFile);
+                }
+                if (sourceExists && !sourceInsideSandboxContent)
+                {
+                    AddIssue("file", "uefn_export.source_file_outside_ue5_content", $"Source package is outside the configured UE5 Content directory for {package}.", packetId, sourceFile);
+                }
+                if (!destinationInsideUefnContent)
+                {
+                    AddIssue("file", "uefn_export.destination_outside_uefn_content", $"Destination package is outside the configured UEFN Content directory for {package}.", packetId, destinationFile);
+                }
+                if (!destinationExists)
+                {
+                    AddIssue("file", "uefn_export.destination_file_missing", $"Destination package is missing for {package}.", packetId, destinationFile);
+                }
+                if (recordedExists != true)
+                {
+                    AddIssue("file", "uefn_export.post_export_exists_not_recorded", $"Post-export existence evidence is missing or false for {package}.", packetId, exportReportPath);
+                }
+                if (recordedInside != true)
+                {
+                    AddIssue("file", "uefn_export.post_export_inside_content_not_recorded", $"Post-export UEFN Content containment evidence is missing or false for {package}.", packetId, exportReportPath);
+                }
+                if (string.IsNullOrWhiteSpace(expectedSha256))
+                {
+                    AddIssue("file", "uefn_export.post_export_sha256_missing", $"Post-export SHA-256 evidence is missing for {package}.", packetId, exportReportPath);
+                }
+                else if (!hashMatches)
+                {
+                    AddIssue("file", "uefn_export.destination_hash_mismatch", $"Current destination SHA-256 does not match recorded post-export evidence for {package}.", packetId, destinationFile);
+                }
+                if (!expectedSizeBytes.HasValue)
+                {
+                    AddIssue("file", "uefn_export.post_export_size_missing", $"Post-export size evidence is missing for {package}.", packetId, exportReportPath);
+                }
+                else if (!sizeMatches)
+                {
+                    AddIssue("file", "uefn_export.destination_size_mismatch", $"Current destination size does not match recorded post-export evidence for {package}.", packetId, destinationFile);
+                }
+
+                if (currentFilePassed)
+                {
+                    passedFileCount++;
+                }
+
+                fileResults.Add(new JsonObject
+                {
+                    ["package"] = package,
+                    ["source_file"] = sourceFile,
+                    ["source_exists"] = sourceExists,
+                    ["source_inside_ue5_content"] = sourceInsideSandboxContent,
+                    ["destination_file"] = destinationFile,
+                    ["destination_exists"] = destinationExists,
+                    ["destination_inside_uefn_content"] = destinationInsideUefnContent,
+                    ["recorded_post_export_exists"] = recordedExists,
+                    ["recorded_post_export_inside_uefn_content"] = recordedInside,
+                    ["recorded_post_export_sha256_present"] = !string.IsNullOrWhiteSpace(expectedSha256),
+                    ["recorded_post_export_size_bytes_present"] = expectedSizeBytes.HasValue,
+                    ["current_sha256"] = string.IsNullOrWhiteSpace(currentSha256) ? null : currentSha256,
+                    ["recorded_sha256"] = string.IsNullOrWhiteSpace(expectedSha256) ? null : expectedSha256,
+                    ["sha256_matches_recorded"] = hashMatches,
+                    ["current_size_bytes"] = currentSizeBytes,
+                    ["recorded_size_bytes"] = expectedSizeBytes,
+                    ["size_matches_recorded"] = sizeMatches,
+                    ["status"] = currentFilePassed ? "passed" : "attention"
+                });
+            }
+        }
+
+        if (expectedFileCount == 0)
+        {
+            fileEvidencePassed = false;
+        }
+
+        var requirements = new JsonArray
+        {
+            Requirement(
+                "configured_real_projects",
+                "Configured UE5 project, configured UEFN project, and configured UEFN Content directory exist on disk.",
+                configPassed,
+                "The audit reads .codexuefn/config.json and checks the real project paths before accepting export evidence.",
+                ".codexuefn/config.json"),
+            Requirement(
+                "approved_packet_and_completed_export",
+                "At least one approved packet records a successful ExecuteExport run and a completed export report.",
+                packetPassed && packetCount > 0,
+                "Approval hash, export exit code, and ExecuteExport report status must all be current and accepted.",
+                "latest-report:ExecuteExport;status=completed;mode=execute_export"),
+            Requirement(
+                "uefn_content_file_hash_evidence",
+                "Every expected exported package currently exists under the configured UEFN Content directory and matches recorded post-export SHA-256/size evidence.",
+                fileEvidencePassed && expectedFileCount > 0 && passedFileCount == expectedFileCount,
+                "This is the production gate for the clarified UEFN scope: export-only delivery with deterministic host evidence.",
+                "latest-report:UefnExportAudit;status=passed;mode=uefn_export_audit"),
+            Requirement(
+                "conflict_handling",
+                "Export conflicts are either overwritten by explicit approval or intentionally allowed by audit option; silent skipped conflicts are not production-ready.",
+                conflictPassed && (skippedConflictCount == 0 || allowSkippedConflicts),
+                "Skipped conflicts are completion-blocking by default because they can leave stale UEFN target files in place.",
+                "latest-report:ExecuteExport;status=completed;mode=execute_export"),
+            Requirement(
+                "rollback_manifest",
+                "Every audited export packet has a rollback manifest for target files touched by migration.",
+                rollbackPassed,
+                "Rollback evidence must exist before export-only delivery is accepted.",
+                ".codexuefn/rollback"),
+            Requirement(
+                "uefn_runtime_out_of_scope",
+                "UEFN runtime package loading, Python bridge activation, live project ingestion, memory calculation, moderation, Creator Portal, and publishing are not production gates.",
+                true,
+                "Optional verify-uefn diagnostics may still be run for investigation, but uefn-export-audit is the final UEFN-scope gate.",
+                "docs/uefn-publish-validation-boundary.md")
+        };
+
+        var completionReady = requirements
+            .OfType<JsonObject>()
+            .All(requirement => (bool?)requirement["completion_blocking"] != true);
+        var statusCounts = new JsonObject();
+        foreach (var requirement in requirements.OfType<JsonObject>())
+        {
+            IncrementJsonCount(statusCounts, (string?)requirement["status"] ?? "unknown");
+        }
+
+        var report = new JsonObject
+        {
+            ["schema_version"] = "1.0.0",
+            ["mode"] = "uefn_export_audit",
+            ["status"] = completionReady ? "passed" : "attention",
+            ["completion_ready"] = completionReady,
+            ["production_ready"] = completionReady,
+            ["generated_at_utc"] = generatedAtUtc.ToString("O"),
+            ["report_path"] = reportPath,
+            ["scope"] = "UEFN export-only delivery of UE5-created packages into the configured real UEFN project's Content directory.",
+            ["excluded_scope"] = new JsonArray(
+                "UEFN Python load_asset or EditorAssetLibrary package loading",
+                "UEFN live project ingestion/runtime Asset Registry proof",
+                "UEFN memory calculation",
+                "UEFN moderation and Creator Portal publishing",
+                "Verse/device authoring and island publishing"),
+            ["packet_selectors"] = BuildJsonStringArray(packetOptions),
+            ["allow_skipped_conflicts"] = allowSkippedConflicts,
+            ["config_checks"] = configChecks,
+            ["uefn_project_verification_boundary"] = BuildUefnProjectVerificationBoundary(config),
+            ["uefn_publish_validation_boundary"] = BuildUefnPublishValidationBoundary(config),
+            ["summary"] = new JsonObject
+            {
+                ["packet_count"] = packetCount,
+                ["expected_file_count"] = expectedFileCount,
+                ["passed_file_count"] = passedFileCount,
+                ["skipped_conflict_count"] = skippedConflictCount,
+                ["issue_count"] = issues.Count,
+                ["warning_count"] = warnings.Count,
+                ["requirement_count"] = requirements.Count,
+                ["status_counts"] = statusCounts
+            },
+            ["requirements"] = requirements,
+            ["packets"] = packets,
+            ["issues"] = issues,
+            ["warnings"] = warnings
+        };
+
+        SaveJson(reportPath, report);
+
+        if (Has(options, "json"))
+        {
+            Console.WriteLine(report.ToJsonString(JsonOptions));
+        }
+        else
+        {
+            Console.WriteLine($"UEFN export audit: {(completionReady ? "passed" : "attention")}");
+            Console.WriteLine($"Packets: {packetCount}; files: {passedFileCount}/{expectedFileCount}; issues: {issues.Count}; warnings: {warnings.Count}; skipped conflicts: {skippedConflictCount}");
+            foreach (var issueNode in issues.OfType<JsonObject>())
+            {
+                Console.WriteLine($"- {issueNode["code"]}: {issueNode["message"]}");
             }
         }
 
@@ -1251,6 +1764,9 @@ Commands:
         var modeFilters = new List<string>();
         var containsFilters = new List<string>();
         var notContainsFilters = new List<string>();
+        var requireFilters = new List<string>();
+        var domainFilters = new List<string>();
+        var assetClassFilters = new List<string>();
         foreach (var part in parts.Skip(1))
         {
             var equalsIndex = part.IndexOf('=');
@@ -1267,7 +1783,7 @@ Commands:
             }
 
             var values = value
-                .Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Split(new[] { '|', ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .Where(v => !string.IsNullOrWhiteSpace(v))
                 .ToArray();
             if (values.Length == 0)
@@ -1292,6 +1808,22 @@ Commands:
             {
                 notContainsFilters.AddRange(values);
             }
+            else if (key.Equals("require", StringComparison.OrdinalIgnoreCase)
+                     || key.Equals("requires", StringComparison.OrdinalIgnoreCase))
+            {
+                requireFilters.AddRange(values);
+            }
+            else if (key.Equals("domain", StringComparison.OrdinalIgnoreCase)
+                     || key.Equals("domains", StringComparison.OrdinalIgnoreCase))
+            {
+                domainFilters.AddRange(values);
+            }
+            else if (key.Equals("asset_class", StringComparison.OrdinalIgnoreCase)
+                     || key.Equals("assetClass", StringComparison.OrdinalIgnoreCase)
+                     || key.Equals("class", StringComparison.OrdinalIgnoreCase))
+            {
+                assetClassFilters.AddRange(values);
+            }
             else
             {
                 return null;
@@ -1306,7 +1838,7 @@ Commands:
 
         return Directory.EnumerateFiles(reportsDir, $"{prefix}-*.json")
             .OrderByDescending(File.GetLastWriteTimeUtc)
-            .Where(path => LatestReportMatches(path, statusFilters, modeFilters, containsFilters, notContainsFilters))
+            .Where(path => LatestReportMatches(path, statusFilters, modeFilters, containsFilters, notContainsFilters, requireFilters, domainFilters, assetClassFilters))
             .FirstOrDefault();
     }
 
@@ -1315,10 +1847,17 @@ Commands:
         IReadOnlyList<string> statusFilters,
         IReadOnlyList<string> modeFilters,
         IReadOnlyList<string> containsFilters,
-        IReadOnlyList<string> notContainsFilters)
+        IReadOnlyList<string> notContainsFilters,
+        IReadOnlyList<string> requireFilters,
+        IReadOnlyList<string> domainFilters,
+        IReadOnlyList<string> assetClassFilters)
     {
         JsonObject? parsed = null;
-        if (statusFilters.Count > 0 || modeFilters.Count > 0)
+        if (statusFilters.Count > 0
+            || modeFilters.Count > 0
+            || requireFilters.Count > 0
+            || domainFilters.Count > 0
+            || assetClassFilters.Count > 0)
         {
             parsed = TryLoadJsonObject(path);
             if (parsed is null)
@@ -1343,6 +1882,26 @@ Commands:
             {
                 return false;
             }
+        }
+
+        foreach (var requirement in requireFilters)
+        {
+            if (parsed is null || !LatestReportSatisfiesRequirement(parsed, requirement))
+            {
+                return false;
+            }
+        }
+
+        if (domainFilters.Count > 0
+            && (parsed is null || !domainFilters.Any(filter => JsonContainsStringProperty(parsed, "domain", filter))))
+        {
+            return false;
+        }
+
+        if (assetClassFilters.Count > 0
+            && (parsed is null || !assetClassFilters.Any(filter => JsonContainsStringProperty(parsed, "asset_class", filter))))
+        {
+            return false;
         }
 
         if (containsFilters.Count == 0 && notContainsFilters.Count == 0)
@@ -1377,6 +1936,234 @@ Commands:
         }
 
         return true;
+    }
+
+    private static bool JsonContainsStringProperty(JsonNode? node, string propertyName, string expectedValue)
+    {
+        if (node is JsonObject obj)
+        {
+            if (obj.TryGetPropertyValue(propertyName, out var propertyNode)
+                && propertyNode is JsonValue propertyValue
+                && propertyValue.TryGetValue<string>(out var actualValue)
+                && actualValue is not null
+                && actualValue.Equals(expectedValue, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return obj.Any(pair => JsonContainsStringProperty(pair.Value, propertyName, expectedValue));
+        }
+
+        if (node is JsonArray array)
+        {
+            return array.Any(item => JsonContainsStringProperty(item, propertyName, expectedValue));
+        }
+
+        return false;
+    }
+
+    private static bool LatestReportSatisfiesRequirement(JsonNode parsed, string requirement)
+    {
+        if (requirement.Equals("niagara_non_empty_visual", StringComparison.OrdinalIgnoreCase))
+        {
+            return JsonContainsNiagaraNonEmptyVisual(parsed);
+        }
+        if (requirement.Equals("niagara_actual_visual", StringComparison.OrdinalIgnoreCase))
+        {
+            return JsonContainsNiagaraActualVisual(parsed);
+        }
+
+        return false;
+    }
+
+    private static bool JsonContainsNiagaraNonEmptyVisual(JsonNode? node)
+    {
+        if (node is JsonObject obj)
+        {
+            if (IsNiagaraNonEmptyVisualObject(obj))
+            {
+                return true;
+            }
+
+            return obj.Any(pair => JsonContainsNiagaraNonEmptyVisual(pair.Value));
+        }
+
+        if (node is JsonArray array)
+        {
+            return array.Any(JsonContainsNiagaraNonEmptyVisual);
+        }
+
+        return false;
+    }
+
+    private static bool IsNiagaraNonEmptyVisualObject(JsonObject obj)
+    {
+        var kind = JsonString(obj, "kind");
+        if (!kind.Equals("niagara_system_summary", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var status = JsonString(obj, "status");
+        if (!status.Equals("rendered", StringComparison.OrdinalIgnoreCase)
+            && !status.Equals("rendered_with_warnings", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var hasEmitter = JsonNumber(obj, "emitter_count") > 0
+            || JsonNumber(obj, "enabled_emitter_count") > 0
+            || JsonNumber(obj, "stateless_emitter_count") > 0
+            || JsonNumber(obj, "stateful_emitter_count") > 0
+            || JsonNumber(obj, "inner_niagara_emitter_count") > 0
+            || JsonNumber(obj, "inner_stateless_emitter_count") > 0;
+        var hasRenderer = JsonNumber(obj, "renderer_count") > 0 || JsonNumber(obj, "inner_renderer_count") > 0;
+        var hasMaterial = JsonNumber(obj, "material_count") > 0;
+        var hasSpawn = JsonNumber(obj, "spawn_parameter_count") > 0 && JsonNumber(obj, "aggregate_spawn_rate") > 0;
+        var hasValidBounds = JsonBool(obj, "fixed_bounds_valid");
+        var hasMismatch = JsonBool(obj, "zero_handle_inner_emitter_mismatch");
+
+        return hasEmitter && hasRenderer && hasMaterial && hasSpawn && hasValidBounds && !hasMismatch;
+    }
+
+    private static bool JsonContainsNiagaraActualVisual(JsonNode? node)
+    {
+        if (node is JsonObject obj)
+        {
+            if (IsNiagaraActualVisualObject(obj))
+            {
+                return true;
+            }
+
+            return obj.Any(pair => JsonContainsNiagaraActualVisual(pair.Value));
+        }
+
+        if (node is JsonArray array)
+        {
+            return array.Any(JsonContainsNiagaraActualVisual);
+        }
+
+        return false;
+    }
+
+    private static bool IsNiagaraActualVisualObject(JsonObject obj)
+    {
+        var visualKind = JsonString(obj, "visual_kind");
+        if (!visualKind.Equals("niagara_actual_visual", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var status = JsonString(obj, "status");
+        var renderer = JsonString(obj, "renderer");
+        return status.Equals("checked", StringComparison.OrdinalIgnoreCase)
+            && JsonBool(obj, "direct_preview_scene_render")
+            && JsonBool(obj, "uses_real_niagara_component")
+            && JsonBool(obj, "uses_scene_capture_component")
+            && renderer.Contains("USceneCaptureComponent2D", StringComparison.OrdinalIgnoreCase)
+            && JsonNumber(obj, "rendered_frame_count") >= 3
+            && JsonNumber(obj, "useful_frame_count") >= 3
+            && JsonNumber(obj, "motion_pair_count") >= 1
+            && Math.Abs(JsonNumber(obj, "frame_rate") - 24.0) <= 0.01
+            && JsonNumber(obj, "max_changed_pixel_fraction") > 0.0;
+    }
+
+    private static string JsonString(JsonObject obj, string key)
+    {
+        if (!obj.TryGetPropertyValue(key, out var node) || node is null)
+        {
+            return "";
+        }
+
+        if (node is JsonValue value && value.TryGetValue<string>(out var text))
+        {
+            return text ?? "";
+        }
+
+        return "";
+    }
+
+    private static double JsonNumber(JsonObject obj, string key)
+    {
+        if (!obj.TryGetPropertyValue(key, out var node) || node is null || node is not JsonValue value)
+        {
+            return 0;
+        }
+
+        if (value.TryGetValue<double>(out var doubleValue))
+        {
+            return doubleValue;
+        }
+
+        if (value.TryGetValue<int>(out var intValue))
+        {
+            return intValue;
+        }
+
+        if (value.TryGetValue<long>(out var longValue))
+        {
+            return longValue;
+        }
+
+        if (value.TryGetValue<string>(out var text)
+            && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
+        {
+            return parsed;
+        }
+
+        return 0;
+    }
+
+    private static long? JsonLongOrNull(JsonObject? obj, string key)
+    {
+        if (obj is null || !obj.TryGetPropertyValue(key, out var node) || node is null || node is not JsonValue value)
+        {
+            return null;
+        }
+
+        if (value.TryGetValue<long>(out var longValue))
+        {
+            return longValue;
+        }
+
+        if (value.TryGetValue<int>(out var intValue))
+        {
+            return intValue;
+        }
+
+        if (value.TryGetValue<double>(out var doubleValue))
+        {
+            return Convert.ToInt64(doubleValue);
+        }
+
+        if (value.TryGetValue<string>(out var text)
+            && long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+        {
+            return parsed;
+        }
+
+        return null;
+    }
+
+    private static bool JsonBool(JsonObject obj, string key)
+    {
+        if (!obj.TryGetPropertyValue(key, out var node) || node is null || node is not JsonValue value)
+        {
+            return false;
+        }
+
+        if (value.TryGetValue<bool>(out var boolValue))
+        {
+            return boolValue;
+        }
+
+        if (value.TryGetValue<string>(out var text)
+            && bool.TryParse(text, out var parsed))
+        {
+            return parsed;
+        }
+
+        return false;
     }
 
     private static void IncrementJsonCount(JsonObject counts, string key)
@@ -1523,6 +2310,479 @@ Commands:
         }
         Console.WriteLine($"Report: {reportPath}");
         return status.Equals("passed", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+    }
+
+    private static int ArchiveCrashes(Dictionary<string, List<string>> options)
+    {
+        var generatedAtUtc = DateTimeOffset.UtcNow;
+        var id = $"{generatedAtUtc:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
+        var dryRun = Has(options, "dry-run");
+        var includeDiagnostics = Has(options, "include-diagnostics");
+        var config = TryLoadConfig();
+        var crashRoots = ResolveUnrealCrashDumpRoots(config).ToList();
+        var configRoots = ResolveUnrealCrashReportClientConfigRoots(config).ToList();
+        var crashDirectories = EnumerateUnrealCrashDumpDirectories(crashRoots)
+            .OrderByDescending(x => x.LastWriteUtc)
+            .ToList();
+        var diagnosticDirectories = includeDiagnostics
+            ? EnumerateCrashReportClientConfigDirectories(configRoots)
+                .Where(row => (bool?)row["diagnostic_only"] == true)
+                .OrderByDescending(row => (string?)row["last_write_utc"])
+                .ToList()
+            : [];
+        var archiveRoot = Path.Combine(StateRoot(), "crash-archive", id);
+        var manifestPath = Path.Combine(archiveRoot, "manifest.json");
+        var reportPath = Path.Combine(StateRoot(), "reports", $"CrashArchive-{id}.json");
+        var failures = new JsonArray();
+        var items = new JsonArray();
+
+        foreach (var crash in crashDirectories)
+        {
+            items.Add(BuildCrashArchiveItem(
+                role: "real_crash_dump",
+                root: crash.Root,
+                sourcePath: crash.FullName,
+                name: crash.Name,
+                metadata: BuildCrashDirectoryRow(crash),
+                archiveRoot: archiveRoot,
+                dryRun: dryRun,
+                failures: failures));
+        }
+
+        foreach (var diagnostic in diagnosticDirectories)
+        {
+            var sourcePath = (string?)diagnostic["full_name"] ?? "";
+            var root = (string?)diagnostic["root"] ?? "";
+            var name = (string?)diagnostic["name"] ?? Path.GetFileName(sourcePath);
+            items.Add(BuildCrashArchiveItem(
+                role: "crash_report_client_config_diagnostic",
+                root: root,
+                sourcePath: sourcePath,
+                name: name,
+                metadata: diagnostic.DeepClone(),
+                archiveRoot: archiveRoot,
+                dryRun: dryRun,
+                failures: failures));
+        }
+
+        var movedCount = items.OfType<JsonObject>().Count(item => string.Equals((string?)item["status"], "moved", StringComparison.OrdinalIgnoreCase));
+        var plannedCount = items.OfType<JsonObject>().Count(item => string.Equals((string?)item["status"], "planned", StringComparison.OrdinalIgnoreCase));
+        var selectedCount = items.Count;
+        var status = failures.Count > 0 ? "failed" : dryRun ? "dry_run" : "passed";
+        var interpretation = status switch
+        {
+            "failed" => "One or more crash directories could not be archived safely. No failed item was deleted.",
+            "dry_run" => "Crash archive dry-run completed; no directories were moved.",
+            _ when selectedCount == 0 => "No active real crash dump directories were found to archive.",
+            _ => "Selected crash directories were moved out of active crash roots into the archive manifest without deletion."
+        };
+
+        var report = new JsonObject
+        {
+            ["schema_version"] = "1.0.0",
+            ["report_type"] = "crash_archive",
+            ["status"] = status,
+            ["generated_at_utc"] = generatedAtUtc.ToString("O"),
+            ["archive_id"] = id,
+            ["dry_run"] = dryRun,
+            ["include_diagnostics"] = includeDiagnostics,
+            ["interpretation"] = interpretation,
+            ["config_loaded"] = config is not null,
+            ["archive_root"] = archiveRoot,
+            ["manifest_path"] = dryRun ? null : manifestPath,
+            ["report_path"] = reportPath,
+            ["policy"] = "Archive by moving directories, never deleting them. Sources must be direct children of known crash roots, and destinations must stay under .codexuefn/crash-archive/<id>.",
+            ["crash_dump_roots"] = BuildPathRows(crashRoots),
+            ["crash_report_client_config_roots"] = BuildPathRows(configRoots),
+            ["selected_real_crash_dump_count"] = crashDirectories.Count,
+            ["selected_diagnostic_config_count"] = diagnosticDirectories.Count,
+            ["selected_total_count"] = selectedCount,
+            ["planned_count"] = plannedCount,
+            ["moved_count"] = movedCount,
+            ["failure_count"] = failures.Count,
+            ["failures"] = failures,
+            ["archive_items"] = items
+        };
+
+        SaveJson(reportPath, report);
+        if (!dryRun)
+        {
+            SaveJson(manifestPath, report);
+        }
+
+        Console.WriteLine($"Crash archive: {status}");
+        Console.WriteLine($"Interpretation: {interpretation}");
+        Console.WriteLine($"Selected real crash dumps: {crashDirectories.Count}");
+        if (includeDiagnostics)
+        {
+            Console.WriteLine($"Selected diagnostic config directories: {diagnosticDirectories.Count}");
+        }
+        Console.WriteLine(dryRun ? $"Report: {reportPath}" : $"Manifest: {manifestPath}");
+        Console.WriteLine($"Report: {reportPath}");
+        return status.Equals("failed", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+    }
+
+    private static int RestoreArchivedCrashes(Dictionary<string, List<string>> options)
+    {
+        var manifestArgument = Get(options, "manifest");
+        if (string.IsNullOrWhiteSpace(manifestArgument))
+        {
+            throw new InvalidOperationException("restore-crashes requires --manifest <manifest-path-or-archive-id>.");
+        }
+
+        var generatedAtUtc = DateTimeOffset.UtcNow;
+        var id = $"{generatedAtUtc:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
+        var dryRun = Has(options, "dry-run");
+        var manifestPath = ResolveCrashArchiveManifestPath(manifestArgument);
+        var manifest = TryLoadJsonObject(manifestPath)
+            ?? throw new InvalidOperationException($"Could not read crash archive manifest: {manifestPath}");
+        var archiveRoot = Path.GetFullPath((string?)manifest["archive_root"] ?? Path.GetDirectoryName(manifestPath) ?? StateRoot());
+        var originalItems = manifest["archive_items"] as JsonArray ?? [];
+        var restoreItems = new JsonArray();
+        var failures = new JsonArray();
+
+        foreach (var item in originalItems.OfType<JsonObject>())
+        {
+            if (!string.Equals((string?)item["status"], "moved", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            restoreItems.Add(BuildCrashRestoreItem(item, archiveRoot, dryRun, failures));
+        }
+
+        var restoredCount = restoreItems.OfType<JsonObject>().Count(item => string.Equals((string?)item["status"], "restored", StringComparison.OrdinalIgnoreCase));
+        var plannedCount = restoreItems.OfType<JsonObject>().Count(item => string.Equals((string?)item["status"], "planned", StringComparison.OrdinalIgnoreCase));
+        var status = failures.Count > 0 ? "failed" : dryRun ? "dry_run" : "passed";
+        var reportPath = Path.Combine(StateRoot(), "reports", $"CrashArchiveRestore-{id}.json");
+        var report = new JsonObject
+        {
+            ["schema_version"] = "1.0.0",
+            ["report_type"] = "crash_archive_restore",
+            ["status"] = status,
+            ["generated_at_utc"] = generatedAtUtc.ToString("O"),
+            ["restore_id"] = id,
+            ["dry_run"] = dryRun,
+            ["manifest_path"] = manifestPath,
+            ["archive_id"] = (string?)manifest["archive_id"],
+            ["archive_root"] = archiveRoot,
+            ["report_path"] = reportPath,
+            ["policy"] = "Restore by moving archived directories back only when the destination remains inside the recorded archive root, the source path is a direct child of the recorded crash root, and the source does not already exist.",
+            ["selected_restore_count"] = restoreItems.Count,
+            ["planned_count"] = plannedCount,
+            ["restored_count"] = restoredCount,
+            ["failure_count"] = failures.Count,
+            ["failures"] = failures,
+            ["restore_items"] = restoreItems
+        };
+
+        SaveJson(reportPath, report);
+        Console.WriteLine($"Crash archive restore: {status}");
+        Console.WriteLine($"Selected restore items: {restoreItems.Count}");
+        Console.WriteLine($"Report: {reportPath}");
+        return status.Equals("failed", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+    }
+
+    private static JsonObject BuildCrashArchiveItem(
+        string role,
+        string root,
+        string sourcePath,
+        string name,
+        JsonNode? metadata,
+        string archiveRoot,
+        bool dryRun,
+        JsonArray failures)
+    {
+        var sourceFullPath = Path.GetFullPath(sourcePath);
+        var rootFullPath = Path.GetFullPath(root);
+        var archiveFullRoot = Path.GetFullPath(archiveRoot);
+        var destinationFullPath = Path.Combine(
+            archiveFullRoot,
+            role.Equals("real_crash_dump", StringComparison.OrdinalIgnoreCase) ? "crash-dumps" : "crash-report-client-config",
+            BuildCrashArchiveRootToken(rootFullPath),
+            name);
+        destinationFullPath = Path.GetFullPath(destinationFullPath);
+
+        var safety = BuildCrashArchiveSafety(sourceFullPath, rootFullPath, destinationFullPath, archiveFullRoot);
+        var item = new JsonObject
+        {
+            ["role"] = role,
+            ["root"] = rootFullPath,
+            ["name"] = name,
+            ["source_path"] = sourceFullPath,
+            ["destination_path"] = destinationFullPath,
+            ["metadata"] = metadata?.DeepClone(),
+            ["safety"] = safety
+        };
+
+        if (!Directory.Exists(sourceFullPath))
+        {
+            AddCrashArchiveFailure(failures, item, "source_missing", "Source directory does not exist.");
+            item["status"] = "failed";
+            return item;
+        }
+
+        item["snapshot_before_move"] = BuildDirectoryArchiveSnapshot(sourceFullPath);
+
+        if ((bool?)safety["safe"] != true)
+        {
+            AddCrashArchiveFailure(failures, item, "safety_check_failed", "Source or destination path failed containment checks.");
+            item["status"] = "failed";
+            return item;
+        }
+
+        if (Directory.Exists(destinationFullPath))
+        {
+            AddCrashArchiveFailure(failures, item, "destination_exists", "Archive destination already exists.");
+            item["status"] = "failed";
+            return item;
+        }
+
+        if (dryRun)
+        {
+            item["status"] = "planned";
+            return item;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(destinationFullPath)!);
+            Directory.Move(sourceFullPath, destinationFullPath);
+            item["status"] = "moved";
+            item["moved_at_utc"] = DateTimeOffset.UtcNow.ToString("O");
+        }
+        catch (Exception ex)
+        {
+            AddCrashArchiveFailure(failures, item, "move_failed", ex.Message);
+            item["status"] = "failed";
+        }
+
+        return item;
+    }
+
+    private static JsonObject BuildCrashRestoreItem(JsonObject archivedItem, string archiveRoot, bool dryRun, JsonArray failures)
+    {
+        var sourcePath = Path.GetFullPath((string?)archivedItem["source_path"] ?? "");
+        var destinationPath = Path.GetFullPath((string?)archivedItem["destination_path"] ?? "");
+        var root = Path.GetFullPath((string?)archivedItem["root"] ?? Path.GetDirectoryName(sourcePath) ?? "");
+        var archiveFullRoot = Path.GetFullPath(archiveRoot);
+        var safety = BuildCrashArchiveSafety(sourcePath, root, destinationPath, archiveFullRoot);
+        var item = new JsonObject
+        {
+            ["role"] = (string?)archivedItem["role"],
+            ["root"] = root,
+            ["name"] = (string?)archivedItem["name"],
+            ["source_path"] = sourcePath,
+            ["destination_path"] = destinationPath,
+            ["safety"] = safety
+        };
+
+        if ((bool?)safety["safe"] != true)
+        {
+            AddCrashArchiveFailure(failures, item, "safety_check_failed", "Restore path failed containment checks.");
+            item["status"] = "failed";
+            return item;
+        }
+
+        if (!Directory.Exists(destinationPath))
+        {
+            AddCrashArchiveFailure(failures, item, "archive_destination_missing", "Archived directory does not exist.");
+            item["status"] = "failed";
+            return item;
+        }
+
+        if (Directory.Exists(sourcePath))
+        {
+            AddCrashArchiveFailure(failures, item, "source_already_exists", "Original source path already exists; restore refuses to overwrite.");
+            item["status"] = "failed";
+            return item;
+        }
+
+        if (dryRun)
+        {
+            item["status"] = "planned";
+            return item;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(root);
+            Directory.Move(destinationPath, sourcePath);
+            item["status"] = "restored";
+            item["restored_at_utc"] = DateTimeOffset.UtcNow.ToString("O");
+        }
+        catch (Exception ex)
+        {
+            AddCrashArchiveFailure(failures, item, "restore_move_failed", ex.Message);
+            item["status"] = "failed";
+        }
+
+        return item;
+    }
+
+    private static JsonObject BuildCrashArchiveSafety(string sourcePath, string root, string destinationPath, string archiveRoot)
+    {
+        var sourceParent = Path.GetDirectoryName(TrimDirectorySeparator(sourcePath)) ?? "";
+        var destinationParent = Path.GetDirectoryName(TrimDirectorySeparator(destinationPath)) ?? "";
+        var sourceIsDirectChildOfRoot = PathsEqual(sourceParent, root);
+        var destinationInsideArchive = IsPathInsideDirectory(destinationPath, archiveRoot);
+        var destinationParentInsideArchive = IsPathInsideDirectory(destinationParent, archiveRoot);
+        return new JsonObject
+        {
+            ["source_is_direct_child_of_root"] = sourceIsDirectChildOfRoot,
+            ["destination_inside_archive_root"] = destinationInsideArchive,
+            ["destination_parent_inside_archive_root"] = destinationParentInsideArchive,
+            ["safe"] = sourceIsDirectChildOfRoot && destinationInsideArchive && destinationParentInsideArchive
+        };
+    }
+
+    private static JsonObject BuildDirectoryArchiveSnapshot(string directory)
+    {
+        var files = new JsonArray();
+        var issues = new JsonArray();
+        var fileCount = 0;
+        long totalBytes = 0;
+        List<string> filePaths;
+        try
+        {
+            filePaths = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+                .OrderBy(path => Path.GetRelativePath(directory, path), StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            filePaths = [];
+            issues.Add(new JsonObject
+            {
+                ["code"] = "enumerate_files_failed",
+                ["message"] = ex.Message
+            });
+        }
+
+        foreach (var filePath in filePaths)
+        {
+            fileCount++;
+            var file = new FileInfo(filePath);
+            totalBytes += file.Exists ? file.Length : 0;
+            var sha256 = TrySha256FileShared(filePath, out var hashError);
+            var row = new JsonObject
+            {
+                ["relative_path"] = Path.GetRelativePath(directory, filePath).Replace('\\', '/'),
+                ["length"] = file.Exists ? file.Length : null,
+                ["last_write_utc"] = file.Exists ? file.LastWriteTimeUtc.ToString("O") : null,
+                ["sha256"] = sha256
+            };
+            if (!string.IsNullOrWhiteSpace(hashError))
+            {
+                row["sha256_error"] = hashError;
+                issues.Add(new JsonObject
+                {
+                    ["code"] = "file_hash_failed",
+                    ["path"] = filePath,
+                    ["message"] = hashError
+                });
+            }
+            files.Add(row);
+        }
+
+        int directoryCount;
+        try
+        {
+            directoryCount = Directory.EnumerateDirectories(directory, "*", SearchOption.AllDirectories).Count();
+        }
+        catch (Exception ex)
+        {
+            directoryCount = -1;
+            issues.Add(new JsonObject
+            {
+                ["code"] = "enumerate_directories_failed",
+                ["message"] = ex.Message
+            });
+        }
+
+        return new JsonObject
+        {
+            ["path"] = directory,
+            ["last_write_utc"] = Directory.Exists(directory) ? Directory.GetLastWriteTimeUtc(directory).ToString("O") : null,
+            ["file_count"] = fileCount,
+            ["directory_count"] = directoryCount,
+            ["total_bytes"] = totalBytes,
+            ["issue_count"] = issues.Count,
+            ["issues"] = issues,
+            ["files"] = files
+        };
+    }
+
+    private static string ResolveCrashArchiveManifestPath(string manifestArgument)
+    {
+        var fullArgument = Path.GetFullPath(manifestArgument);
+        if (File.Exists(fullArgument))
+        {
+            return fullArgument;
+        }
+        if (Directory.Exists(fullArgument))
+        {
+            var directoryManifest = Path.Combine(fullArgument, "manifest.json");
+            if (File.Exists(directoryManifest))
+            {
+                return directoryManifest;
+            }
+        }
+
+        var archiveIdManifest = Path.Combine(StateRoot(), "crash-archive", manifestArgument, "manifest.json");
+        if (File.Exists(archiveIdManifest))
+        {
+            return Path.GetFullPath(archiveIdManifest);
+        }
+
+        throw new InvalidOperationException($"Crash archive manifest was not found: {manifestArgument}");
+    }
+
+    private static void AddCrashArchiveFailure(JsonArray failures, JsonObject item, string code, string message)
+    {
+        failures.Add(new JsonObject
+        {
+            ["code"] = code,
+            ["message"] = message,
+            ["role"] = (string?)item["role"],
+            ["source_path"] = (string?)item["source_path"],
+            ["destination_path"] = (string?)item["destination_path"]
+        });
+    }
+
+    private static string BuildCrashArchiveRootToken(string root)
+    {
+        var fullRoot = Path.GetFullPath(root);
+        var sanitized = Regex.Replace(fullRoot, @"[^A-Za-z0-9._-]+", "_").Trim('_');
+        if (sanitized.Length > 80)
+        {
+            sanitized = sanitized[^80..];
+        }
+        return $"{Sha256Text(fullRoot.ToLowerInvariant())[..12]}_{sanitized}";
+    }
+
+    private static bool IsPathInsideDirectory(string path, string directory)
+    {
+        var normalizedPath = TrimDirectorySeparator(Path.GetFullPath(path));
+        var normalizedDirectory = TrimDirectorySeparator(Path.GetFullPath(directory));
+        return normalizedPath.StartsWith(normalizedDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string TrimDirectorySeparator(string path)
+        => path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+    private static string? TrySha256FileShared(string path, out string? error)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            error = null;
+            return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return null;
+        }
     }
 
     private static JsonObject BuildCurrentCrashQuestionSummary(JsonObject currentSession, UnrealCrashDirectory? latestUefnCrash)
@@ -9859,7 +11119,8 @@ Commands:
             ["replace_existing"] = Has(options, "replace-existing"),
             ["emitter_mode"] = emitterMode,
             ["emitter_name"] = Get(options, "emitter-name") ?? "CodexSprite",
-            ["emitter_template"] = Get(options, "emitter-template") ?? "/Niagara/DefaultAssets/Templates/Emitters/Fountain.Fountain"
+            ["emitter_template"] = Get(options, "emitter-template") ?? "/Niagara/DefaultAssets/Templates/Emitters/Fountain.Fountain",
+            ["renderer_material"] = Get(options, "renderer-material") ?? ""
         };
 
         var runtime = Get(options, "runtime");
@@ -10812,6 +12073,7 @@ Commands:
         var script = """
 import json
 import os
+import time
 import traceback
 
 import unreal
@@ -11461,7 +12723,7 @@ def _spawn_actor_from_class(class_obj, location, rotation):
 def _spawn_actor_from_object(asset, location, rotation):
     return unreal.EditorLevelLibrary.spawn_actor_from_object(asset, location, rotation)
 
-def _arrange_preview_actors(loaded_assets, report):
+def _arrange_preview_actors(loaded_assets, report, observation_dir=None):
     if not loaded_assets:
         return
     _clear_existing_preview_actors(report)
@@ -11496,9 +12758,56 @@ def _arrange_preview_actors(loaded_assets, report):
                     raise RuntimeError("Engine sphere mesh was not available for material preview.")
                 actor = _spawn_actor_from_object(sphere, location, rotation)
                 preview["status"] = "spawned_material_preview" if _set_material_on_actor(actor, asset) else "spawned_material_preview_without_assignment"
-            elif class_name == "NiagaraSystem" and hasattr(unreal, "NiagaraActor"):
-                actor = _spawn_actor_from_class(unreal.NiagaraActor, location, rotation)
-                preview["status"] = "spawned_niagara" if _set_niagara_system(actor, asset) else "spawned_niagara_without_system_assignment"
+            elif class_name == "NiagaraSystem":
+                preview["status"] = "native_cpp_niagara_visual_evidence_requested"
+                preview["actorPlacement"] = "not_required_native_visual_evidence"
+                preview["reason"] = "Niagara visible inspection is represented by native C++ bridge visual evidence instead of bootstrap-time NiagaraComponent.SetAsset."
+                try:
+                    if not observation_dir:
+                        raise RuntimeError("observation_dir is required for native Niagara visual evidence.")
+                    evidence = _render_niagara_evidence(asset, observation_dir)
+                except Exception as evidence_exc:
+                    evidence = {
+                        "domain": "niagara_vfx",
+                        "asset_path": asset_path,
+                        "status": "failed",
+                        "reason": str(evidence_exc),
+                        "traceback": traceback.format_exc(),
+                        "visual_images": [],
+                        "visual_image_count": 0,
+                        "visual_rendered_count": 0,
+                    }
+                preview["nativeVisualEvidence"] = evidence
+                report.setdefault("nativeNiagaraEvidence", []).append(evidence)
+                if _niagara_evidence_is_rendered(evidence) and _niagara_evidence_has_content(evidence):
+                    preview["status"] = "native_cpp_niagara_visual_evidence_rendered"
+                    preview["visualEvidenceStatus"] = evidence.get("status")
+                elif _niagara_evidence_is_rendered(evidence):
+                    preview["status"] = "native_cpp_niagara_visual_evidence_empty"
+                    preview["visualEvidenceStatus"] = evidence.get("status")
+                    report.setdefault("issues", []).append({
+                        "severity": "error",
+                        "code": "ue5.inspect.niagara_native_visual_evidence_empty",
+                        "assetPath": asset_path,
+                        "message": "Native Niagara visual evidence rendered but did not prove a non-empty emitter/renderer/material/spawn setup plus direct rendered 24fps preview frames with motion.",
+                    })
+                else:
+                    preview["status"] = "native_cpp_niagara_visual_evidence_failed"
+                    message = evidence.get("reason") if isinstance(evidence, dict) else "Native Niagara evidence did not render."
+                    report.setdefault("issues", []).append({
+                        "severity": "error",
+                        "code": "ue5.inspect.niagara_native_visual_evidence_failed",
+                        "assetPath": asset_path,
+                        "message": message or "Native Niagara evidence did not render.",
+                    })
+                if preview["status"] != "native_cpp_niagara_visual_evidence_rendered":
+                    try:
+                        actor = _spawn_actor_from_object(asset, location, rotation)
+                        preview["actorPlacement"] = "spawned_niagara_actor_from_asset_for_viewport_review"
+                        preview["viewportReviewStatus"] = "spawned"
+                    except Exception as spawn_exc:
+                        preview["viewportReviewStatus"] = "spawn_failed"
+                        preview["viewportReviewError"] = str(spawn_exc)
             elif class_name in ("SoundWave", "SoundCue", "MetaSoundSource") and hasattr(unreal, "AmbientSound"):
                 actor = _spawn_actor_from_class(unreal.AmbientSound, location, rotation)
                 preview["status"] = "spawned_ambient_sound" if _set_sound(actor, asset) else "spawned_ambient_sound_without_assignment"
@@ -11537,6 +12846,25 @@ def _arrange_preview_actors(loaded_assets, report):
         })
 
 def _open_asset_editors(assets, report):
+    if not assets:
+        return
+    filtered_assets = []
+    native_visual_assets = []
+    for asset in assets:
+        class_name = _asset_class_name(asset)
+        if class_name == "NiagaraSystem":
+            asset_path = _asset_path_name(asset)
+            native_visual_assets.append({
+                "assetPath": asset_path,
+                "className": class_name,
+                "status": "covered_by_native_visual_evidence",
+                "reason": "Niagara editor review is represented by native C++ bridge evidence in this visible inspection report.",
+            })
+        else:
+            filtered_assets.append(asset)
+    if native_visual_assets:
+        report["nativeVisualEvidenceAssetEditors"] = native_visual_assets
+    assets = filtered_assets
     if not assets:
         return
     if not hasattr(unreal, "AssetEditorSubsystem"):
@@ -11977,8 +13305,119 @@ def _render_material_evidence(asset, output_dir):
         "materials",
         _asset_path_name(asset))
 
+def _render_niagara_evidence(asset, output_dir):
+    bridge = getattr(unreal, "CodexAssetAutomationBPLibrary", None)
+    asset_path = _asset_path_name(asset) if asset else ""
+    if bridge is None or not hasattr(bridge, "render_niagara_observation_images_json"):
+        return {
+            "domain": "niagara_vfx",
+            "asset_path": asset_path,
+            "status": "failed",
+            "reason": "CodexAssetAutomationBPLibrary.render_niagara_observation_images_json is unavailable",
+            "visual_images": [{
+                "kind": "niagara_system_summary",
+                "asset": asset_path,
+                "view": "emitters_renderers_spawn",
+                "status": "failed",
+                "reason": "CodexAssetAutomationBPLibrary.render_niagara_observation_images_json is unavailable",
+            }],
+            "visual_image_count": 1,
+            "visual_rendered_count": 0,
+        }
+    return _parse_bridge_report(
+        bridge.render_niagara_observation_images_json(asset, output_dir),
+        "niagara_vfx",
+        asset_path)
+
 def _is_rendered_visual(image):
     return isinstance(image, dict) and image.get("status") in ("rendered", "rendered_with_warnings")
+
+def _rendered_visual_count(report):
+    if not isinstance(report, dict):
+        return 0
+    try:
+        return int(report.get("visual_rendered_count") or 0)
+    except Exception:
+        return 0
+
+def _niagara_evidence_is_rendered(evidence):
+    if not isinstance(evidence, dict):
+        return False
+    if evidence.get("status") not in ("rendered", "rendered_with_warnings"):
+        return False
+    if _rendered_visual_count(evidence) > 0:
+        return True
+    for image in evidence.get("visual_images") or []:
+        if _is_rendered_visual(image):
+            return True
+    return False
+
+def _numeric_visual_field(image, key):
+    try:
+        return float(image.get(key) or 0.0)
+    except Exception:
+        return 0.0
+
+def _niagara_image_has_non_empty_content(image):
+    if not isinstance(image, dict):
+        return False
+    if image.get("kind") != "niagara_system_summary":
+        return False
+    if image.get("status") not in ("rendered", "rendered_with_warnings"):
+        return False
+    has_emitter = (
+        _numeric_visual_field(image, "emitter_count") > 0
+        or _numeric_visual_field(image, "enabled_emitter_count") > 0
+        or _numeric_visual_field(image, "stateless_emitter_count") > 0
+        or _numeric_visual_field(image, "stateful_emitter_count") > 0
+        or _numeric_visual_field(image, "inner_niagara_emitter_count") > 0
+        or _numeric_visual_field(image, "inner_stateless_emitter_count") > 0
+    )
+    has_renderer = _numeric_visual_field(image, "renderer_count") > 0 or _numeric_visual_field(image, "inner_renderer_count") > 0
+    has_material = _numeric_visual_field(image, "material_count") > 0
+    has_spawn = _numeric_visual_field(image, "spawn_parameter_count") > 0 and _numeric_visual_field(image, "aggregate_spawn_rate") > 0
+    has_bounds = image.get("fixed_bounds_valid") is True
+    has_mismatch = image.get("zero_handle_inner_emitter_mismatch") is True
+    return has_emitter and has_renderer and has_material and has_spawn and has_bounds and not has_mismatch
+
+def _niagara_actual_visual_checked(evidence):
+    if not isinstance(evidence, dict):
+        return False
+    actual = evidence.get("actual_visual")
+    if not isinstance(actual, dict):
+        return False
+    try:
+        rendered = int(actual.get("rendered_frame_count") or 0)
+        useful = int(actual.get("useful_frame_count") or 0)
+        motion_pairs = int(actual.get("motion_pair_count") or 0)
+        frame_rate = float(actual.get("frame_rate") or 0.0)
+        changed_fraction = float(actual.get("max_changed_pixel_fraction") or 0.0)
+    except Exception:
+        return False
+    renderer = str(actual.get("renderer") or "")
+    return (
+        actual.get("visual_kind") == "niagara_actual_visual"
+        and actual.get("status") == "checked"
+        and actual.get("direct_preview_scene_render") is True
+        and actual.get("uses_real_niagara_component") is True
+        and actual.get("uses_scene_capture_component") is True
+        and "USceneCaptureComponent2D" in renderer
+        and rendered >= 3
+        and useful >= 3
+        and motion_pairs >= 1
+        and abs(frame_rate - 24.0) <= 0.01
+        and changed_fraction > 0.0
+    )
+
+def _niagara_evidence_has_content(evidence):
+    if not isinstance(evidence, dict):
+        return False
+    has_non_empty_summary = False
+    for image in evidence.get("visual_images") or []:
+        if _niagara_image_has_non_empty_content(image):
+            has_non_empty_summary = True
+            break
+    return has_non_empty_summary and _niagara_actual_visual_checked(evidence)
 
 def _production_material_visual_quality(image):
     result = {
@@ -12584,6 +14023,7 @@ def _run_author_skeleton_edit(request_path, request):
             _open_asset_editors([target_asset], report)
         if request.get("takeScreenshot", True):
             _take_screenshot(observation_dir, report)
+        _prepare_asset_editor_shutdown([target_asset], report)
 
         error_count = len([issue for issue in report["issues"] if issue.get("severity") == "error"])
         warning_count = len([issue for issue in report["issues"] if issue.get("severity") == "warning"])
@@ -12736,6 +14176,7 @@ def _run_author_production_material(request_path, request):
             _open_asset_editors([material], report)
         if request.get("takeScreenshot", True):
             _take_screenshot(observation_dir, report)
+        _prepare_asset_editor_shutdown([material], report)
 
         error_count = len([issue for issue in report["issues"] if issue.get("severity") == "error"])
         warning_count = len([issue for issue in report["issues"] if issue.get("severity") == "warning"])
@@ -12766,6 +14207,54 @@ def _take_screenshot(observation_dir, report):
             "message": str(exc),
             "fallback": "Use the host-visible-editor screenshot captured by the CLI run.",
         })
+
+def _prepare_asset_editor_shutdown(assets, report):
+    result = {
+        "attempted": True,
+        "closedAssets": [],
+        "globalCloseMethod": None,
+        "garbageCollected": False,
+        "warnings": [],
+    }
+    try:
+        subsystem = unreal.get_editor_subsystem(unreal.AssetEditorSubsystem) if hasattr(unreal, "AssetEditorSubsystem") else None
+    except Exception as exc:
+        subsystem = None
+        result["warnings"].append("AssetEditorSubsystem unavailable: {0}".format(exc))
+    if subsystem is not None:
+        for asset in assets or []:
+            try:
+                subsystem.close_all_editors_for_asset(asset)
+                result["closedAssets"].append(_asset_path_name(asset))
+            except Exception as exc:
+                result["warnings"].append("close_all_editors_for_asset failed for {0}: {1}".format(_asset_path_name(asset), exc))
+        for close_name in ("close_all_asset_editors", "close_all_editors"):
+            close_fn = getattr(subsystem, close_name, None)
+            if close_fn is None:
+                continue
+            try:
+                close_fn()
+                result["globalCloseMethod"] = close_name
+                break
+            except Exception as exc:
+                result["warnings"].append("{0} failed: {1}".format(close_name, exc))
+    try:
+        unreal.SystemLibrary.collect_garbage()
+        result["garbageCollected"] = True
+    except Exception as exc:
+        result["warnings"].append("collect_garbage failed: {0}".format(exc))
+    if result["warnings"]:
+        for warning in result["warnings"]:
+            report.setdefault("issues", []).append({
+                "severity": "warning",
+                "code": "ue5.inspect.asset_editor_shutdown_warning",
+                "message": warning,
+            })
+    report["assetEditorShutdownPreparation"] = result
+    try:
+        time.sleep(1.0)
+    except Exception:
+        pass
 
 def run_request(request_path):
     with open(request_path, "r", encoding="utf-8") as handle:
@@ -12817,11 +14306,12 @@ def run_request(request_path):
         if request.get("syncContentBrowser", True):
             _sync_content_browser(asset_paths, assets, report)
         if request.get("arrangePreviewActors", True):
-            _arrange_preview_actors(loaded_items, report)
+            _arrange_preview_actors(loaded_items, report, observation_dir)
         if request.get("openAssetEditors", True):
             _open_asset_editors(assets, report)
         if request.get("takeScreenshot", True):
             _take_screenshot(observation_dir, report)
+        _prepare_asset_editor_shutdown(assets, report)
 
         error_count = len([issue for issue in report["issues"] if issue.get("severity") == "error"])
         report["loadedAssetCount"] = len(report["loadedAssets"])
@@ -12872,12 +14362,18 @@ _main()
 
         var validationRequest = BaseRequest(options);
         validationRequest["assets"] = new JsonArray(JsonValue.Create(assetPath));
-        var validationExit = RunCommandletMode("Validate", options, validationRequest);
-        if (validationExit != 0)
+        var validationRun = RunCommandletModeWithReport("Validate", options, validationRequest);
+        if (validationRun.ExitCode != 0 && !File.Exists(validationRun.ReportPath))
+        {
+            Console.Error.WriteLine($"Fresh validation commandlet produced no report for {assetPath}; retrying once.");
+            Thread.Sleep(TimeSpan.FromSeconds(2));
+            validationRun = RunCommandletModeWithReport("Validate", options, validationRequest);
+        }
+        if (validationRun.ExitCode != 0)
         {
             Console.Error.WriteLine($"Fresh validation failed for authored asset: {assetPath}");
         }
-        return validationExit;
+        return validationRun.ExitCode;
     }
 
     private static bool IsGameAssetPath(string? assetPath)
@@ -13038,7 +14534,7 @@ _main()
             ["publishReady"] = false,
             ["blocksPublishReady"] = false,
             ["blocksMigrationExport"] = false,
-            ["reason"] = "UEFN publishing, memory calculation, Creator Portal readiness, and moderation are out of scope for this project. UEFN project ingestion is verified separately by the UEFN Python bridge.",
+            ["reason"] = "UEFN publishing, memory calculation, Creator Portal readiness, moderation, Python package loading, and live project ingestion are out of scope for this project. The only UEFN requirement is export-only delivery of UE5-created packages into the configured UEFN Content directory with host file/hash evidence.",
             ["uefnProject"] = uefnProject,
             ["localTooling"] = new JsonObject
             {
@@ -13069,7 +14565,7 @@ _main()
             ["requiredManualGates"] = new JsonArray
             {
                 "None for publishing because publication is out of scope.",
-                "Run verify-uefn after migration to prove the project can see and load the staged assets."
+                "Run uefn-export-audit after migration to prove staged packages exist under the configured UEFN Content directory and match recorded SHA-256/size evidence."
             }
         };
     }
@@ -13081,25 +14577,25 @@ _main()
         return new JsonObject
         {
             ["schemaVersion"] = "1.0.0",
-            ["status"] = "required_after_export",
-            ["runtime"] = "uefn_python_bridge_auto",
+            ["status"] = "export_only_host_verified_after_export",
+            ["runtime"] = "ue_side_migration_host_file_evidence",
             ["blocksMigrationExport"] = false,
-            ["blocksProductionReady"] = true,
-            ["reason"] = "Direct UE migration proves files were written, but the UEFN project must still load the migrated assets in UEFN itself.",
+            ["blocksProductionReady"] = false,
+            ["reason"] = "The only in-scope UEFN requirement is approved UE5-created package migration into the configured UEFN Content directory with post-export existence, path, SHA-256, size, conflict, dependency, and rollback evidence. UEFN runtime package load, Python bridge activation, live project ingestion, memory calculation, moderation, and publishing are out of scope.",
             ["uefnProject"] = uefnProject,
             ["localTooling"] = new JsonObject
             {
                 ["unrealEditorFortniteExe"] = uefnExe,
                 ["unrealEditorFortniteExeExists"] = File.Exists(uefnExe)
             },
-            ["verificationCommand"] = "verify-uefn --packet <packet-id-or-path> --runtime auto",
+            ["verificationCommand"] = "uefn-export-audit --packet <packet-id-or-path>",
+            ["optionalDiagnosticsCommand"] = "verify-uefn --packet <packet-id-or-path> --runtime cmdlink-asset-registry",
             ["checks"] = new JsonArray
             {
                 "Expected migrated files exist under the configured UEFN Content directory and match the post-export SHA-256/size evidence.",
-                "UEFN Python reports that the running project identity matches the configured UEFN project or Content path.",
-                "Each requested /Game asset is visible to UEFN EditorAssetLibrary.",
-                "Each requested /Game asset loads in UEFN and reports an asset class.",
-                "Each migrated package and dependency listed in the packet is visible/loadable in UEFN.",
+                "Each migrated package and dependency listed in the packet has current host filesystem evidence under the configured UEFN Content directory.",
+                "Skipped conflicts are not accepted unless the audit is intentionally run with --allow-skipped-conflicts.",
+                "A rollback manifest exists for the export packet.",
                 "Failures produce a JSON report and nonzero CLI exit."
             }
         };
@@ -24193,6 +25689,65 @@ def render_audio_visuals(asset, output_dir):
 def is_rendered_visual(image):
     return isinstance(image, dict) and image.get("status") in ("rendered", "rendered_with_warnings")
 
+def numeric_visual_field(image, key):
+    try:
+        return float(image.get(key) or 0.0)
+    except Exception:
+        return 0.0
+
+
+def niagara_summary_has_non_empty_content(image):
+    if not isinstance(image, dict):
+        return False
+    if image.get("kind") != "niagara_system_summary":
+        return False
+    if image.get("status") not in ("rendered", "rendered_with_warnings"):
+        return False
+    has_emitter = (
+        numeric_visual_field(image, "emitter_count") > 0
+        or numeric_visual_field(image, "enabled_emitter_count") > 0
+        or numeric_visual_field(image, "stateless_emitter_count") > 0
+        or numeric_visual_field(image, "stateful_emitter_count") > 0
+        or numeric_visual_field(image, "inner_niagara_emitter_count") > 0
+        or numeric_visual_field(image, "inner_stateless_emitter_count") > 0
+    )
+    has_renderer = numeric_visual_field(image, "renderer_count") > 0 or numeric_visual_field(image, "inner_renderer_count") > 0
+    has_material = numeric_visual_field(image, "material_count") > 0
+    has_spawn = numeric_visual_field(image, "spawn_parameter_count") > 0 and numeric_visual_field(image, "aggregate_spawn_rate") > 0
+    has_bounds = image.get("fixed_bounds_valid") is True
+    has_mismatch = image.get("zero_handle_inner_emitter_mismatch") is True
+    return has_emitter and has_renderer and has_material and has_spawn and has_bounds and not has_mismatch
+
+
+def niagara_actual_visual_checked(report):
+    if not isinstance(report, dict):
+        return False
+    actual = report.get("actual_visual")
+    if not isinstance(actual, dict):
+        return False
+    try:
+        rendered = int(actual.get("rendered_frame_count") or 0)
+        useful = int(actual.get("useful_frame_count") or 0)
+        motion_pairs = int(actual.get("motion_pair_count") or 0)
+        frame_rate = float(actual.get("frame_rate") or 0.0)
+        changed_fraction = float(actual.get("max_changed_pixel_fraction") or 0.0)
+    except Exception:
+        return False
+    renderer = str(actual.get("renderer") or "")
+    return (
+        actual.get("visual_kind") == "niagara_actual_visual"
+        and actual.get("status") == "checked"
+        and actual.get("direct_preview_scene_render") is True
+        and actual.get("uses_real_niagara_component") is True
+        and actual.get("uses_scene_capture_component") is True
+        and "USceneCaptureComponent2D" in renderer
+        and rendered >= 3
+        and useful >= 3
+        and motion_pairs >= 1
+        and abs(frame_rate - 24.0) <= 0.01
+        and changed_fraction > 0.0
+    )
+
 
 def main():
     try:
@@ -24309,6 +25864,41 @@ def main():
                         visual_images.append(image)
                 elif domain == "niagara_vfx":
                     niagara_visual_report = render_niagara_visuals(asset, output_dir)
+                    actual_visual = niagara_visual_report.get("actual_visual")
+                    if isinstance(actual_visual, dict):
+                        domain_report["actual_visual"] = actual_visual
+                    summary_images = [
+                        image for image in niagara_visual_report.get("visual_images", [])
+                        if niagara_summary_has_non_empty_content(image)
+                    ]
+                    preview_frames = [
+                        image for image in niagara_visual_report.get("visual_images", [])
+                        if isinstance(image, dict)
+                        and image.get("kind") == "niagara_lit_preview_scene_frame"
+                        and is_rendered_visual(image)
+                    ]
+                    if len(summary_images) < 1:
+                        add_issue(
+                            issues,
+                            "error",
+                            "niagara.non_empty_visual_missing",
+                            "Live Niagara observation must include a non-empty emitter/renderer/material/spawn/bounds summary",
+                        )
+                    if len(preview_frames) < 3:
+                        add_issue(
+                            issues,
+                            "error",
+                            "niagara.preview_scene_frames_missing",
+                            "Live Niagara observation must render three preview-scene frames at 24fps through UNiagaraComponent and USceneCaptureComponent2D",
+                        )
+                    if not niagara_actual_visual_checked(niagara_visual_report):
+                        reason = actual_visual.get("reason") if isinstance(actual_visual, dict) else "actual_visual report missing"
+                        add_issue(
+                            issues,
+                            "error",
+                            "niagara.actual_visual_failed",
+                            reason or "Live Niagara actual visual proof did not pass",
+                        )
                     for image in niagara_visual_report.get("visual_images", []):
                         visual_images.append(image)
                 elif domain == "animations":
@@ -24437,7 +26027,7 @@ def main():
             "visual_failed_count": len(failed_visuals),
             "assets_with_visuals": assets_with_visuals,
             "visual_status": ("rendered_with_warnings" if visual_warning_count > 0 else "rendered") if all_assets_have_visuals and not failed_visuals else ("failed" if failed_visuals and visual_rendered_count == 0 else "partial"),
-            "visual_reason": "Live editor observation uses the CodexAssetAutomation C++ bridge for material graph diagrams, UE material thumbnail previews, material preview-scene renders, material instance override/parent preview comparison diagrams, Niagara emitter/renderer/material/spawn/bounds summary diagrams, UMG FWidgetRenderer Widget Blueprint rendered previews, live Slate virtual-window controller navigation traversal, a quarantined/manual-opt-in PIE gameplay-viewport Widget Blueprint input probe, AnimSequence editor thumbnail renders, explicit start/mid/end animation preview-scene frames through a real USkeletalMeshComponent single-node playback path, and opt-in SoundWave UAudioComponent playback probes when the editor is launched without -NoSound. Other non-editor-only observation views remain covered by commandlet observe.",
+            "visual_reason": "Live editor observation uses the CodexAssetAutomation C++ bridge for material graph diagrams, UE material thumbnail previews, material preview-scene renders, material instance override/parent preview comparison diagrams, Niagara emitter/renderer/material/spawn/bounds summary diagrams plus direct 24fps Niagara preview-scene frames through UNiagaraComponent and USceneCaptureComponent2D, UMG FWidgetRenderer Widget Blueprint rendered previews, live Slate virtual-window controller navigation traversal, a quarantined/manual-opt-in PIE gameplay-viewport Widget Blueprint input probe, AnimSequence editor thumbnail renders, explicit start/mid/end animation preview-scene frames through a real USkeletalMeshComponent single-node playback path, and opt-in SoundWave UAudioComponent playback probes when the editor is launched without -NoSound. Other non-editor-only observation views remain covered by commandlet observe.",
             "required_visual_views": [
                 "front",
                 "back",
@@ -24456,6 +26046,7 @@ def main():
                 "material_instance_parent_preview_comparison",
                 "niagara_system_summary",
                 "niagara_emitters_renderers_spawn",
+                "niagara_lit_preview_scene_frame",
                 "animation_editor_thumbnail_render",
                 "animation_lit_preview_scene_frame",
                 "sound_live_playback_probe",

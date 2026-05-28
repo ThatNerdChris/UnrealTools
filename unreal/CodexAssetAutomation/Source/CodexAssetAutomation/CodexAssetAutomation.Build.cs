@@ -17,6 +17,7 @@ public class CodexAssetAutomation : ModuleRules
 
         PrivateDependencyModuleNames.AddRange(new[]
         {
+            "AdvancedPreviewScene",
             "AssetTools",
             "ApplicationCore",
             "ControlRig",

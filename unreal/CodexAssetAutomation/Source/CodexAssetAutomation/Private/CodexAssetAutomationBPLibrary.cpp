@@ -6,11 +6,13 @@
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimTypes.h"
 #include "Animation/WidgetAnimation.h"
+#include "AdvancedPreviewScene.h"
 #include "BaseWidgetBlueprint.h"
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
 #include "Blueprint/WidgetNavigation.h"
 #include "Blueprint/WidgetTree.h"
+#include "Camera/CameraTypes.h"
 #include "Channels/MovieSceneFloatChannel.h"
 #include "AssetCompilingManager.h"
 #include "CanvasTypes.h"
@@ -18,7 +20,10 @@
 #include "Components/Button.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/PanelSlot.h"
+#include "Components/PointLightComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Components/TextBlock.h"
 #include "Components/Widget.h"
 #include "ContentStreaming.h"
@@ -60,6 +65,7 @@
 #include "ImageCore.h"
 #include "ImageUtils.h"
 #include "GameTime.h"
+#include "GameFramework/Actor.h"
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
 #include "Kismet/GameplayStatics.h"
@@ -97,18 +103,25 @@
 #include "Misc/ScopeExit.h"
 #include "ObjectTools.h"
 #include "PackageTools.h"
+#include "NiagaraComponent.h"
+#include "NiagaraActor.h"
 #include "NiagaraEmitter.h"
 #include "NiagaraEmitterFactoryNew.h"
 #include "NiagaraEmitterHandle.h"
+#include "NiagaraEmitterInstance.h"
 #include "NiagaraEditorUtilities.h"
 #include "NiagaraRendererProperties.h"
 #include "NiagaraScript.h"
 #include "NiagaraSpriteRendererProperties.h"
 #include "NiagaraSystem.h"
 #include "NiagaraSystemFactoryNew.h"
+#include "NiagaraSystemInstance.h"
+#include "NiagaraSystemInstanceController.h"
+#include "NiagaraWorldManager.h"
 #include "PixelFormat.h"
 #include "PhysicsEngine/AggregateGeom.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "PreviewScene.h"
 #include "ReferenceSkeleton.h"
 #include "RendererInterface.h"
 #include "Rendering/SkeletalMeshLODModel.h"
@@ -5264,6 +5277,106 @@ void CodexWriteImageColorStats(const TSharedRef<FJsonObject>& Image, const FCode
     Image->SetNumberField(TEXT("luma_std_dev"), Stats.LumaStdDev);
 }
 
+struct FCodexImageBrightStats
+{
+    int64 PixelCount = 0;
+    int64 BrightPixelCount = 0;
+    double BrightPixelFraction = 0.0;
+};
+
+FCodexImageBrightStats CodexMeasureImageBrightStats(const FImageView& Image, const double LumaThreshold)
+{
+    FCodexImageBrightStats Stats;
+    if (Image.RawData == nullptr || Image.GetNumPixels() <= 0)
+    {
+        return Stats;
+    }
+
+    FImage Converted;
+    FImageView BgraView = Image;
+    if (Image.Format != ERawImageFormat::BGRA8)
+    {
+        Image.CopyTo(Converted, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+        BgraView = Converted;
+    }
+
+    for (const FColor& Pixel : BgraView.AsBGRA8())
+    {
+        ++Stats.PixelCount;
+        const double Luma = (static_cast<double>(Pixel.R) + Pixel.G + Pixel.B) / 3.0;
+        if (Pixel.A > 8 && Luma >= LumaThreshold)
+        {
+            ++Stats.BrightPixelCount;
+        }
+    }
+
+    if (Stats.PixelCount > 0)
+    {
+        Stats.BrightPixelFraction = static_cast<double>(Stats.BrightPixelCount) / static_cast<double>(Stats.PixelCount);
+    }
+    return Stats;
+}
+
+struct FCodexImageDeltaStats
+{
+    int64 ComparedPixelCount = 0;
+    int64 ChangedPixelCount = 0;
+    double ChangedPixelFraction = 0.0;
+    double MeanAbsLumaDelta = 0.0;
+    double MaxAbsLumaDelta = 0.0;
+};
+
+FCodexImageDeltaStats CodexMeasureImageDeltaStats(const FImageView& PreviousImage, const FImageView& CurrentImage, const double ChangedLumaThreshold)
+{
+    FCodexImageDeltaStats Stats;
+    if (PreviousImage.RawData == nullptr || CurrentImage.RawData == nullptr || PreviousImage.GetNumPixels() <= 0 || CurrentImage.GetNumPixels() <= 0)
+    {
+        return Stats;
+    }
+
+    FImage PreviousConverted;
+    FImage CurrentConverted;
+    FImageView PreviousBgra = PreviousImage;
+    FImageView CurrentBgra = CurrentImage;
+    if (PreviousImage.Format != ERawImageFormat::BGRA8)
+    {
+        PreviousImage.CopyTo(PreviousConverted, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+        PreviousBgra = PreviousConverted;
+    }
+    if (CurrentImage.Format != ERawImageFormat::BGRA8)
+    {
+        CurrentImage.CopyTo(CurrentConverted, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+        CurrentBgra = CurrentConverted;
+    }
+
+    const TArrayView64<const FColor> PreviousPixels = PreviousBgra.AsBGRA8();
+    const TArrayView64<const FColor> CurrentPixels = CurrentBgra.AsBGRA8();
+    const int64 PixelCount = FMath::Min<int64>(PreviousPixels.Num(), CurrentPixels.Num());
+    double SumAbsLumaDelta = 0.0;
+    for (int64 Index = 0; Index < PixelCount; ++Index)
+    {
+        const FColor& A = PreviousPixels[Index];
+        const FColor& B = CurrentPixels[Index];
+        const double LumaA = (static_cast<double>(A.R) + A.G + A.B) / 3.0;
+        const double LumaB = (static_cast<double>(B.R) + B.G + B.B) / 3.0;
+        const double AbsDelta = FMath::Abs(LumaB - LumaA);
+        SumAbsLumaDelta += AbsDelta;
+        Stats.MaxAbsLumaDelta = FMath::Max(Stats.MaxAbsLumaDelta, AbsDelta);
+        if (AbsDelta >= ChangedLumaThreshold)
+        {
+            ++Stats.ChangedPixelCount;
+        }
+    }
+
+    Stats.ComparedPixelCount = PixelCount;
+    if (PixelCount > 0)
+    {
+        Stats.ChangedPixelFraction = static_cast<double>(Stats.ChangedPixelCount) / static_cast<double>(PixelCount);
+        Stats.MeanAbsLumaDelta = SumAbsLumaDelta / static_cast<double>(PixelCount);
+    }
+    return Stats;
+}
+
 FString CodexAudioPlayStateToString(const EAudioComponentPlayState PlayState)
 {
     switch (PlayState)
@@ -7469,6 +7582,670 @@ TSharedRef<FJsonObject> CodexRenderNiagaraSystemSummary(UNiagaraSystem* NiagaraS
         Image->SetNumberField(TEXT("fixed_bounds_extent_z"), Extent.Z);
     }
     return Image;
+}
+
+TSharedRef<FJsonObject> CodexRenderNiagaraActualVisualFrames(
+    UNiagaraSystem* NiagaraSystem,
+    const FString& OutputDir,
+    TArray<TSharedPtr<FJsonValue>>& Images)
+{
+    const FString AssetPathText = IsValid(NiagaraSystem) ? NiagaraSystem->GetPathName() : FString();
+    TSharedRef<FJsonObject> ActualVisual = MakeShared<FJsonObject>();
+    ActualVisual->SetStringField(TEXT("visual_kind"), TEXT("niagara_actual_visual"));
+    ActualVisual->SetStringField(TEXT("asset"), AssetPathText);
+    ActualVisual->SetStringField(TEXT("runtime"), IsRunningCommandlet() ? TEXT("unreal_commandlet_cpp") : TEXT("live_unreal_editor_cpp_bridge"));
+    ActualVisual->SetStringField(TEXT("renderer"), TEXT("FAdvancedPreviewScene + transient UNiagaraComponent + USceneCaptureComponent2D"));
+    ActualVisual->SetStringField(TEXT("source"), TEXT("Niagara editor-style preview scene capture with a transient real UNiagaraComponent driven to explicit 24fps sample times and captured through UE scene capture"));
+    ActualVisual->SetBoolField(TEXT("direct_preview_scene_render"), true);
+    ActualVisual->SetBoolField(TEXT("direct_editor_world_scene_capture_render"), false);
+    ActualVisual->SetBoolField(TEXT("uses_real_niagara_component"), true);
+    ActualVisual->SetBoolField(TEXT("uses_scene_capture_component"), true);
+    ActualVisual->SetBoolField(TEXT("uses_scene_view_family"), false);
+    ActualVisual->SetNumberField(TEXT("frame_rate"), 24.0);
+    ActualVisual->SetNumberField(TEXT("required_frame_count"), 3.0);
+    ActualVisual->SetNumberField(TEXT("required_motion_pair_count"), 1.0);
+    ActualVisual->SetNumberField(TEXT("rendered_frame_count"), 0.0);
+    ActualVisual->SetNumberField(TEXT("useful_frame_count"), 0.0);
+    ActualVisual->SetNumberField(TEXT("motion_pair_count"), 0.0);
+
+    auto Fail = [&ActualVisual, &Images, &AssetPathText](const FString& Reason) -> TSharedRef<FJsonObject>
+    {
+        ActualVisual->SetStringField(TEXT("status"), TEXT("failed"));
+        ActualVisual->SetStringField(TEXT("reason"), Reason);
+        TSharedRef<FJsonObject> Failure = CodexBuildImageRecord(TEXT("niagara_lit_preview_scene_frame"), AssetPathText, TEXT("actual_visual_failed"));
+        Failure->SetStringField(TEXT("runtime"), IsRunningCommandlet() ? TEXT("unreal_commandlet_cpp") : TEXT("live_unreal_editor_cpp_bridge"));
+        Failure->SetStringField(TEXT("renderer"), TEXT("FAdvancedPreviewScene + transient UNiagaraComponent + USceneCaptureComponent2D"));
+        Failure->SetStringField(TEXT("status"), TEXT("failed"));
+        Failure->SetStringField(TEXT("reason"), Reason);
+        Failure->SetBoolField(TEXT("uses_real_niagara_component"), true);
+        Failure->SetBoolField(TEXT("uses_scene_capture_component"), true);
+        Failure->SetBoolField(TEXT("uses_scene_view_family"), false);
+        Images.Add(ObjectValue(Failure));
+        return ActualVisual;
+    };
+
+    if (!IsValid(NiagaraSystem))
+    {
+        return Fail(TEXT("Asset is not a UNiagaraSystem"));
+    }
+    if (OutputDir.IsEmpty())
+    {
+        return Fail(TEXT("No observation_output_dir was provided"));
+    }
+    if (IsRunningCommandlet())
+    {
+        return Fail(TEXT("Direct Niagara frame rendering requires live UnrealEditor.exe runtime, not commandlet runtime"));
+    }
+    if (!FApp::CanEverRender() || GEditor == nullptr)
+    {
+        return Fail(TEXT("UE editor preview-scene rendering is not available in this runtime"));
+    }
+    if (!GIsRHIInitialized)
+    {
+        return Fail(TEXT("RHI is not initialized for Niagara preview-scene rendering"));
+    }
+
+    constexpr uint32 PreviewSize = 768;
+    constexpr double FrameRate = 24.0;
+    constexpr double FrameDelta = 1.0 / FrameRate;
+    constexpr double FirstSampleTime = 0.25;
+    constexpr double BrightLumaThreshold = 24.0;
+    constexpr int64 MinimumBrightPixels = 24;
+    constexpr double MinimumFrameLumaStdDev = 0.75;
+    constexpr double MinimumFrameMaxLuma = 30.0;
+    constexpr double ChangedLumaThreshold = 6.0;
+    constexpr double MinimumChangedPixelFraction = 0.00005;
+    constexpr double MinimumMeanAbsLumaDelta = 0.01;
+
+    const FName RenderTargetName = MakeUniqueObjectName(GetTransientPackage(), UTextureRenderTarget2D::StaticClass(), TEXT("CodexNiagaraActualVisualRT"));
+    UTextureRenderTarget2D* RenderTargetTexture = NewObject<UTextureRenderTarget2D>(GetTransientPackage(), RenderTargetName, RF_Transient);
+    if (!RenderTargetTexture)
+    {
+        return Fail(TEXT("Failed to create transient Niagara actual-visual render target"));
+    }
+
+    RenderTargetTexture->ClearColor = FLinearColor::Black;
+    RenderTargetTexture->RenderTargetFormat = ETextureRenderTargetFormat::RTF_RGBA8_SRGB;
+    RenderTargetTexture->TargetGamma = GEngine ? GEngine->GetDisplayGamma() : 2.2f;
+    RenderTargetTexture->InitAutoFormat(PreviewSize, PreviewSize);
+    RenderTargetTexture->UpdateResourceImmediate(true);
+    RenderTargetTexture->AddToRoot();
+
+    FTextureRenderTargetResource* RenderTargetResource = RenderTargetTexture->GameThread_GetRenderTargetResource();
+    if (!RenderTargetResource)
+    {
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Niagara actual-visual render target resource was unavailable"));
+    }
+
+    FlushAsyncLoading();
+    FAssetCompilingManager::Get().FinishAllCompilation();
+    UTexture::ForceUpdateTextureStreaming();
+    IStreamingManager::Get().StreamAllResources();
+    NiagaraSystem->RequestCompile(false);
+    NiagaraSystem->WaitForCompilationComplete();
+
+    FNiagaraWorldManager::SetScalabilityCullingMode(ENiagaraScalabilityCullingMode::Disabled);
+
+    const FVector EditorWorldOrigin = FVector::ZeroVector;
+    TSharedPtr<FAdvancedPreviewScene> AdvancedPreviewScene = MakeShareable(new FAdvancedPreviewScene(FPreviewScene::ConstructionValues()));
+    if (!AdvancedPreviewScene)
+    {
+        FNiagaraWorldManager::SetScalabilityCullingMode(ENiagaraScalabilityCullingMode::Enabled);
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Failed to create Niagara actual-visual advanced preview scene"));
+    }
+    AdvancedPreviewScene->SetFloorVisibility(false);
+
+    UNiagaraComponent* PreviewComponent = NewObject<UNiagaraComponent>(GetTransientPackage(), NAME_None, RF_Transient);
+    if (!IsValid(PreviewComponent))
+    {
+        FNiagaraWorldManager::SetScalabilityCullingMode(ENiagaraScalabilityCullingMode::Enabled);
+        AdvancedPreviewScene.Reset();
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Failed to create transient UNiagaraComponent for Niagara actual-visual preview-scene capture"));
+    }
+    PreviewComponent->CastShadow = true;
+    PreviewComponent->bCastDynamicShadow = true;
+    PreviewComponent->SetAllowScalability(false);
+    PreviewComponent->SetAsset(NiagaraSystem);
+    PreviewComponent->SetForceSolo(true);
+    PreviewComponent->SetAgeUpdateMode(ENiagaraAgeUpdateMode::DesiredAge);
+    PreviewComponent->SetSeekDelta(static_cast<float>(FrameDelta));
+    PreviewComponent->SetLockDesiredAgeDeltaTimeToSeekDelta(true);
+    PreviewComponent->SetCanRenderWhileSeeking(true);
+    PreviewComponent->SetMaxSimTime(0.0f);
+    PreviewComponent->SetRenderingEnabled(true);
+    PreviewComponent->SetVisibility(true, true);
+    PreviewComponent->SetHiddenInGame(false);
+    PreviewComponent->SetGpuComputeDebug(true);
+    PreviewComponent->SetRelativeLocation(EditorWorldOrigin);
+    PreviewComponent->Activate(true);
+    AdvancedPreviewScene->AddComponent(PreviewComponent, PreviewComponent->GetRelativeTransform());
+
+    UPointLightComponent* KeyLightComponent = NewObject<UPointLightComponent>(GetTransientPackage(), NAME_None, RF_Transient);
+    if (IsValid(KeyLightComponent))
+    {
+        KeyLightComponent->SetWorldLocation(EditorWorldOrigin + FVector(-220.0, -180.0, 260.0));
+        KeyLightComponent->Intensity = 250000.0f;
+        KeyLightComponent->AttenuationRadius = 2000.0f;
+        AdvancedPreviewScene->AddComponent(KeyLightComponent, KeyLightComponent->GetComponentTransform());
+    }
+
+    UWorld* World = PreviewComponent->GetWorld();
+    if (!World)
+    {
+        FNiagaraWorldManager::SetScalabilityCullingMode(ENiagaraScalabilityCullingMode::Enabled);
+        if (IsValid(KeyLightComponent) && AdvancedPreviewScene)
+        {
+            AdvancedPreviewScene->RemoveComponent(KeyLightComponent);
+            KeyLightComponent->DestroyComponent();
+        }
+        if (IsValid(PreviewComponent) && AdvancedPreviewScene)
+        {
+            AdvancedPreviewScene->RemoveComponent(PreviewComponent);
+            PreviewComponent->DestroyComponent();
+        }
+        AdvancedPreviewScene.Reset();
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Niagara actual-visual preview scene did not provide a renderable world"));
+    }
+
+    ActualVisual->SetStringField(TEXT("component_initialize_system_call"), TEXT("not_called_epic_baker_pattern"));
+    ActualVisual->SetBoolField(TEXT("component_registered_after_init"), PreviewComponent->IsRegistered());
+    ActualVisual->SetBoolField(TEXT("component_active_after_init"), PreviewComponent->IsActive());
+    ActualVisual->SetBoolField(TEXT("component_render_state_created_after_init"), PreviewComponent->IsRenderStateCreated());
+
+    USceneCaptureComponent2D* CaptureComponent = NewObject<USceneCaptureComponent2D>(GetTransientPackage(), NAME_None, RF_Transient);
+    if (!IsValid(CaptureComponent))
+    {
+        FNiagaraWorldManager::SetScalabilityCullingMode(ENiagaraScalabilityCullingMode::Enabled);
+        if (IsValid(KeyLightComponent) && AdvancedPreviewScene)
+        {
+            AdvancedPreviewScene->RemoveComponent(KeyLightComponent);
+            KeyLightComponent->DestroyComponent();
+        }
+        if (IsValid(PreviewComponent) && AdvancedPreviewScene)
+        {
+            PreviewComponent->SetGpuComputeDebug(false);
+            AdvancedPreviewScene->RemoveComponent(PreviewComponent);
+            PreviewComponent->DestroyComponent();
+        }
+        AdvancedPreviewScene.Reset();
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Failed to create transient USceneCaptureComponent2D for Niagara preview-scene rendering"));
+    }
+
+    CaptureComponent->RegisterComponentWithWorld(World);
+    CaptureComponent->SetComponentTickEnabled(false);
+    CaptureComponent->SetVisibility(true);
+    CaptureComponent->bCaptureEveryFrame = false;
+    CaptureComponent->bCaptureOnMovement = false;
+    CaptureComponent->bAlwaysPersistRenderingState = true;
+    CaptureComponent->TextureTarget = RenderTargetTexture;
+    CaptureComponent->CaptureSource = SCS_FinalColorLDR;
+    CaptureComponent->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
+    CaptureComponent->ShowOnlyComponents.Empty(1);
+    CaptureComponent->ShowOnlyComponents.Add(PreviewComponent);
+    CaptureComponent->ProjectionType = ECameraProjectionMode::Orthographic;
+
+    auto ReadCaptureRaster = [&RenderTargetTexture, &RenderTargetResource, PreviewSize](FImage& OutRaster, FString& OutError) -> bool
+    {
+        if (RenderTargetTexture && RenderTargetTexture->GetFormat() == PF_FloatRGBA)
+        {
+            TArray<FFloat16Color> FloatPixels;
+            if (RenderTargetResource->ReadFloat16Pixels(FloatPixels) && FloatPixels.Num() == static_cast<int32>(PreviewSize * PreviewSize))
+            {
+                OutRaster = FImage(static_cast<int32>(PreviewSize), static_cast<int32>(PreviewSize), ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+                TArrayView64<FColor> OutputPixels = OutRaster.AsBGRA8();
+                for (int32 PixelIndex = 0; PixelIndex < FloatPixels.Num(); ++PixelIndex)
+                {
+                    OutputPixels[PixelIndex] = FloatPixels[PixelIndex].GetFloats().ToFColor(true);
+                }
+                return true;
+            }
+        }
+
+        TArray<FColor> SurfacePixels;
+        const FIntRect ReadRect(0, 0, static_cast<int32>(PreviewSize), static_cast<int32>(PreviewSize));
+        if (RenderTargetResource->ReadPixels(SurfacePixels, FReadSurfaceDataFlags(), ReadRect) && SurfacePixels.Num() == static_cast<int32>(PreviewSize * PreviewSize))
+        {
+            OutRaster = FImage(static_cast<int32>(PreviewSize), static_cast<int32>(PreviewSize), ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+            TArrayView64<FColor> OutputPixels = OutRaster.AsBGRA8();
+            for (int32 PixelIndex = 0; PixelIndex < SurfacePixels.Num(); ++PixelIndex)
+            {
+                OutputPixels[PixelIndex] = SurfacePixels[PixelIndex];
+            }
+            return true;
+        }
+
+        OutError = FString::Printf(TEXT("Scene capture did not return a readable %ux%u pixel buffer"), PreviewSize, PreviewSize);
+        return false;
+    };
+
+    ON_SCOPE_EXIT
+    {
+        FNiagaraWorldManager::SetScalabilityCullingMode(ENiagaraScalabilityCullingMode::Enabled);
+        CaptureComponent->TextureTarget = nullptr;
+        RenderTargetTexture->RemoveFromRoot();
+        if (CaptureComponent->IsRegistered())
+        {
+            CaptureComponent->UnregisterComponent();
+        }
+        if (IsValid(KeyLightComponent) && AdvancedPreviewScene)
+        {
+            AdvancedPreviewScene->RemoveComponent(KeyLightComponent);
+            KeyLightComponent->DestroyComponent();
+        }
+        if (IsValid(PreviewComponent) && AdvancedPreviewScene)
+        {
+            PreviewComponent->SetGpuComputeDebug(false);
+            AdvancedPreviewScene->RemoveComponent(PreviewComponent);
+            PreviewComponent->DestroyComponent();
+        }
+        AdvancedPreviewScene.Reset();
+    };
+
+    auto RenderSceneCaptureDiagnosticMesh = [&]() -> void
+    {
+        TSharedRef<FJsonObject> DiagnosticImage = CodexBuildImageRecord(TEXT("niagara_scene_capture_diagnostic_mesh_frame"), AssetPathText, TEXT("scene_capture_static_mesh_control"));
+        DiagnosticImage->SetStringField(TEXT("runtime"), TEXT("live_unreal_editor_cpp_bridge"));
+        DiagnosticImage->SetStringField(TEXT("renderer"), TEXT("FAdvancedPreviewScene + UStaticMeshComponent + USceneCaptureComponent2D"));
+        DiagnosticImage->SetStringField(TEXT("source"), TEXT("Non-gating static-mesh control render through the same preview-scene scene capture used for Niagara actual visual checks"));
+        DiagnosticImage->SetBoolField(TEXT("diagnostic_only"), true);
+        DiagnosticImage->SetBoolField(TEXT("satisfies_niagara_actual_visual_gate"), false);
+        DiagnosticImage->SetBoolField(TEXT("uses_scene_capture_component"), true);
+        DiagnosticImage->SetBoolField(TEXT("uses_real_niagara_component"), false);
+
+        auto FinishDiagnostic = [&ActualVisual, &Images, &DiagnosticImage](const FString& Status, const FString& Reason = FString()) -> void
+        {
+            DiagnosticImage->SetStringField(TEXT("status"), Status);
+            if (!Reason.IsEmpty())
+            {
+                DiagnosticImage->SetStringField(TEXT("reason"), Reason);
+            }
+            ActualVisual->SetStringField(TEXT("scene_capture_static_mesh_diagnostic_status"), Status);
+            if (!Reason.IsEmpty())
+            {
+                ActualVisual->SetStringField(TEXT("scene_capture_static_mesh_diagnostic_reason"), Reason);
+            }
+            Images.Add(ObjectValue(DiagnosticImage));
+        };
+
+        UStaticMesh* DiagnosticMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+        if (!IsValid(DiagnosticMesh))
+        {
+            FinishDiagnostic(TEXT("failed"), TEXT("Static-mesh control could not load /Engine/BasicShapes/Sphere.Sphere"));
+            return;
+        }
+
+        UStaticMeshComponent* DiagnosticComponent = NewObject<UStaticMeshComponent>(GetTransientPackage(), NAME_None, RF_Transient);
+        if (!IsValid(DiagnosticComponent))
+        {
+            FinishDiagnostic(TEXT("failed"), TEXT("Static-mesh control could not create UStaticMeshComponent"));
+            return;
+        }
+
+        DiagnosticComponent->SetStaticMesh(DiagnosticMesh);
+        DiagnosticComponent->SetMobility(EComponentMobility::Movable);
+        DiagnosticComponent->SetRelativeScale3D(FVector(1.25, 1.25, 1.25));
+        if (UMaterialInterface* DiagnosticMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
+        {
+            DiagnosticComponent->SetMaterial(0, DiagnosticMaterial);
+            DiagnosticImage->SetStringField(TEXT("diagnostic_material"), DiagnosticMaterial->GetPathName());
+        }
+        DiagnosticImage->SetStringField(TEXT("diagnostic_mesh"), DiagnosticMesh->GetPathName());
+
+        DiagnosticComponent->SetWorldLocation(EditorWorldOrigin);
+        AdvancedPreviewScene->AddComponent(DiagnosticComponent, DiagnosticComponent->GetComponentTransform());
+        CaptureComponent->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
+        CaptureComponent->ShowOnlyComponents.Empty(1);
+        CaptureComponent->ShowOnlyComponents.Add(DiagnosticComponent);
+        CaptureComponent->ShowFlags.SetStaticMeshes(true);
+        CaptureComponent->ShowFlags.SetMaterials(true);
+        CaptureComponent->ShowFlags.SetLighting(true);
+        const FVector DiagnosticViewCenter = EditorWorldOrigin;
+        const FVector DiagnosticCameraLocation = EditorWorldOrigin + FVector(-360.0, -160.0, 120.0);
+        const FRotator DiagnosticCameraRotation = FRotationMatrix::MakeFromX(DiagnosticViewCenter - DiagnosticCameraLocation).Rotator();
+        CaptureComponent->SetWorldLocationAndRotation(DiagnosticCameraLocation, DiagnosticCameraRotation);
+        CaptureComponent->OrthoWidth = 420.0f;
+
+        FCanvas Canvas(RenderTargetResource, nullptr, FGameTime::CreateUndilated(0.0f, 1.0f / 24.0f), GMaxRHIFeatureLevel);
+        Canvas.Clear(FLinearColor::Black);
+        Canvas.Flush_GameThread();
+        CaptureComponent->CaptureScene();
+        FlushRenderingCommands();
+
+        FImage Raster;
+        FString ReadError;
+        if (!ReadCaptureRaster(Raster, ReadError))
+        {
+            if (AdvancedPreviewScene && IsValid(DiagnosticComponent))
+            {
+                AdvancedPreviewScene->RemoveComponent(DiagnosticComponent);
+                DiagnosticComponent->DestroyComponent();
+            }
+            CaptureComponent->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_RenderScenePrimitives;
+            CaptureComponent->ShowOnlyComponents.Empty();
+            FinishDiagnostic(TEXT("failed"), ReadError.IsEmpty() ? TEXT("Static-mesh control scene capture did not return a readable 768x768 pixel buffer") : ReadError);
+            return;
+        }
+
+        const UPackage* Package = NiagaraSystem->GetOutermost();
+        const FString PackageName = Package ? Package->GetName() : NiagaraSystem->GetPathName();
+        const FString PngPath = FPaths::Combine(
+            OutputDir,
+            CodexSanitizeObservationFileName(PackageName + TEXT("_niagara_scene_capture_static_mesh_control")) + TEXT(".png"));
+        int64 Bytes = 0;
+        FString Error;
+        if (!CodexSaveImagePng(Raster, PngPath, Bytes, Error))
+        {
+            if (AdvancedPreviewScene && IsValid(DiagnosticComponent))
+            {
+                AdvancedPreviewScene->RemoveComponent(DiagnosticComponent);
+                DiagnosticComponent->DestroyComponent();
+            }
+            CaptureComponent->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_RenderScenePrimitives;
+            CaptureComponent->ShowOnlyComponents.Empty();
+            FinishDiagnostic(TEXT("failed"), Error);
+            return;
+        }
+
+        const FCodexImageColorStats ColorStats = CodexMeasureImageColorStats(Raster);
+        const FCodexImageBrightStats BrightStats = CodexMeasureImageBrightStats(Raster, BrightLumaThreshold);
+        const bool bVisibleDiagnostic = BrightStats.BrightPixelCount >= MinimumBrightPixels && ColorStats.MaxLuma >= MinimumFrameMaxLuma;
+        DiagnosticImage->SetStringField(TEXT("path"), PngPath);
+        DiagnosticImage->SetNumberField(TEXT("width"), PreviewSize);
+        DiagnosticImage->SetNumberField(TEXT("height"), PreviewSize);
+        DiagnosticImage->SetNumberField(TEXT("bytes"), static_cast<double>(Bytes));
+        DiagnosticImage->SetNumberField(TEXT("bright_pixel_count"), static_cast<double>(BrightStats.BrightPixelCount));
+        DiagnosticImage->SetNumberField(TEXT("bright_pixel_fraction"), BrightStats.BrightPixelFraction);
+        DiagnosticImage->SetBoolField(TEXT("useful_frame"), bVisibleDiagnostic);
+        CodexWriteImageColorStats(DiagnosticImage, ColorStats);
+        ActualVisual->SetNumberField(TEXT("scene_capture_static_mesh_diagnostic_bright_pixel_count"), static_cast<double>(BrightStats.BrightPixelCount));
+        ActualVisual->SetNumberField(TEXT("scene_capture_static_mesh_diagnostic_max_luma"), ColorStats.MaxLuma);
+        ActualVisual->SetBoolField(TEXT("scene_capture_static_mesh_diagnostic_visible"), bVisibleDiagnostic);
+
+        if (AdvancedPreviewScene && IsValid(DiagnosticComponent))
+        {
+            AdvancedPreviewScene->RemoveComponent(DiagnosticComponent);
+            DiagnosticComponent->DestroyComponent();
+        }
+        CaptureComponent->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_RenderScenePrimitives;
+        CaptureComponent->ShowOnlyComponents.Empty();
+        FinishDiagnostic(bVisibleDiagnostic ? TEXT("rendered") : TEXT("failed"), bVisibleDiagnostic ? FString() : TEXT("Static-mesh control scene capture was readable but not visibly lit"));
+    };
+
+    RenderSceneCaptureDiagnosticMesh();
+    CaptureComponent->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
+    CaptureComponent->ShowOnlyComponents.Empty(1);
+    CaptureComponent->ShowOnlyComponents.Add(PreviewComponent);
+
+    auto DriveNiagaraToTime = [&PreviewComponent, World](const double SampleTimeSeconds, const double DeltaSeconds) -> bool
+    {
+        if (!IsValid(PreviewComponent) || !World)
+        {
+            return false;
+        }
+
+        if (!PreviewComponent->IsActive() || SampleTimeSeconds + UE_SMALL_NUMBER < PreviewComponent->GetDesiredAge())
+        {
+            PreviewComponent->ReinitializeSystem();
+            PreviewComponent->Activate(true);
+        }
+
+        const float DeltaTime = static_cast<float>(DeltaSeconds);
+        const float SampleTime = static_cast<float>(SampleTimeSeconds);
+        PreviewComponent->SetSeekDelta(DeltaTime);
+        PreviewComponent->SeekToDesiredAge(SampleTime);
+        World->TimeSeconds = SampleTime;
+        World->UnpausedTimeSeconds = SampleTime;
+        World->RealTimeSeconds = SampleTime;
+        World->DeltaRealTimeSeconds = DeltaTime;
+        World->DeltaTimeSeconds = DeltaTime;
+        World->Tick(ELevelTick::LEVELTICK_PauseTick, 0.0f);
+        PreviewComponent->TickComponent(DeltaTime, ELevelTick::LEVELTICK_All, nullptr);
+        PreviewComponent->SetLastRenderTime(SampleTime);
+        if (FNiagaraSystemInstanceControllerPtr Controller = PreviewComponent->GetSystemInstanceController())
+        {
+            if (Controller->IsValid())
+            {
+                Controller->SetForceSolo(true);
+                Controller->SetPaused(false);
+                Controller->SetLastRenderTime(SampleTime);
+            }
+        }
+        PreviewComponent->UpdateBounds();
+        PreviewComponent->MarkRenderDynamicDataDirty();
+        World->SendAllEndOfFrameUpdates();
+        if (FNiagaraWorldManager* WorldManager = FNiagaraWorldManager::Get(World))
+        {
+            WorldManager->FlushComputeAndDeferredQueues(false);
+        }
+        FlushRenderingCommands();
+        return true;
+    };
+
+    if (!DriveNiagaraToTime(FirstSampleTime, FrameDelta))
+    {
+        return Fail(TEXT("Failed to drive Niagara component to the first 24fps sample time"));
+    }
+
+    const FBox FixedBounds = NiagaraSystem->GetFixedBounds();
+    const bool bFixedBoundsValid = FixedBounds.IsValid != 0;
+    const FVector LocalViewCenter = bFixedBoundsValid ? FixedBounds.GetCenter() : (PreviewComponent->Bounds.Origin - EditorWorldOrigin);
+    FVector ViewCenter = EditorWorldOrigin + LocalViewCenter;
+    double ViewRadius = PreviewComponent->Bounds.SphereRadius > 1.0f ? static_cast<double>(PreviewComponent->Bounds.SphereRadius) : 128.0;
+    if (bFixedBoundsValid)
+    {
+        const FVector Extent = FixedBounds.GetExtent();
+        ViewRadius = FMath::Max(ViewRadius, FMath::Max3(FMath::Abs(Extent.X), FMath::Abs(Extent.Y), FMath::Abs(Extent.Z)));
+    }
+    ViewRadius = FMath::Clamp(ViewRadius, 64.0, 2048.0);
+    const double OrthoWidth = FMath::Clamp(ViewRadius * 3.0, 192.0, 4096.0);
+    const FVector CameraLocation = ViewCenter + FVector(-OrthoWidth, -OrthoWidth * 0.35, OrthoWidth * 0.25);
+    const FRotator CameraRotation = FRotationMatrix::MakeFromX(ViewCenter - CameraLocation).Rotator();
+    CaptureComponent->SetWorldLocationAndRotation(CameraLocation, CameraRotation);
+    CaptureComponent->OrthoWidth = static_cast<float>(OrthoWidth);
+    ActualVisual->SetNumberField(TEXT("ortho_width"), OrthoWidth);
+    ActualVisual->SetNumberField(TEXT("view_center_x"), ViewCenter.X);
+    ActualVisual->SetNumberField(TEXT("view_center_y"), ViewCenter.Y);
+    ActualVisual->SetNumberField(TEXT("view_center_z"), ViewCenter.Z);
+    ActualVisual->SetNumberField(TEXT("camera_location_x"), CameraLocation.X);
+    ActualVisual->SetNumberField(TEXT("camera_location_y"), CameraLocation.Y);
+    ActualVisual->SetNumberField(TEXT("camera_location_z"), CameraLocation.Z);
+    ActualVisual->SetBoolField(TEXT("fixed_bounds_valid"), bFixedBoundsValid);
+    ActualVisual->SetStringField(TEXT("capture_source"), TEXT("SCS_FinalColorLDR"));
+    ActualVisual->SetStringField(TEXT("component_age_update_mode"), TEXT("DesiredAge"));
+    ActualVisual->SetStringField(TEXT("render_target_format"), TEXT("RTF_RGBA8_SRGB"));
+    ActualVisual->SetStringField(TEXT("render_target_pixel_format"), TEXT("PF_B8G8R8A8"));
+    ActualVisual->SetStringField(TEXT("engine_show_flags_profile"), TEXT("USceneCaptureComponent2D_default"));
+    ActualVisual->SetStringField(TEXT("primitive_render_mode"), TEXT("PRM_UseShowOnlyList"));
+    ActualVisual->SetBoolField(TEXT("show_only_preview_component"), true);
+    ActualVisual->SetBoolField(TEXT("show_flag_particles"), CaptureComponent->ShowFlags.Particles);
+    ActualVisual->SetBoolField(TEXT("show_flag_niagara"), CaptureComponent->ShowFlags.Niagara);
+    ActualVisual->SetBoolField(TEXT("show_flag_translucency"), CaptureComponent->ShowFlags.Translucency);
+    ActualVisual->SetBoolField(TEXT("show_flag_billboard_sprites"), CaptureComponent->ShowFlags.BillboardSprites);
+    ActualVisual->SetBoolField(TEXT("show_flag_atmosphere"), CaptureComponent->ShowFlags.Atmosphere);
+    ActualVisual->SetBoolField(TEXT("show_flag_fog"), CaptureComponent->ShowFlags.Fog);
+    ActualVisual->SetBoolField(TEXT("show_flag_cloud"), CaptureComponent->ShowFlags.Cloud);
+    ActualVisual->SetBoolField(TEXT("show_flag_post_processing"), CaptureComponent->ShowFlags.PostProcessing);
+
+    const UPackage* Package = NiagaraSystem->GetOutermost();
+    const FString PackageName = Package ? Package->GetName() : NiagaraSystem->GetPathName();
+    int32 RenderedFrameCount = 0;
+    int32 UsefulFrameCount = 0;
+    int32 MotionPairCount = 0;
+    int32 MaxTotalParticleCount = 0;
+    double MaxChangedPixelFraction = 0.0;
+    double MaxMeanAbsLumaDelta = 0.0;
+    FImage PreviousFrame;
+    bool bHasPreviousFrame = false;
+
+    for (int32 SampleIndex = 0; SampleIndex < 3; ++SampleIndex)
+    {
+        const double SampleTimeSeconds = FirstSampleTime + static_cast<double>(SampleIndex) * FrameDelta;
+        if (!DriveNiagaraToTime(SampleTimeSeconds, FrameDelta))
+        {
+            return Fail(FString::Printf(TEXT("Failed to drive Niagara component to sample frame %d at %.6fs"), SampleIndex, SampleTimeSeconds));
+        }
+
+        FCanvas Canvas(RenderTargetResource, nullptr, FGameTime::CreateUndilated(static_cast<float>(SampleTimeSeconds), static_cast<float>(FrameDelta)), GMaxRHIFeatureLevel);
+        Canvas.Clear(FLinearColor(0.012f, 0.012f, 0.012f, 1.0f));
+        Canvas.Flush_GameThread();
+        CaptureComponent->CaptureScene();
+        FlushRenderingCommands();
+
+        FImage Raster;
+        FString ReadError;
+        if (!ReadCaptureRaster(Raster, ReadError))
+        {
+            return Fail(ReadError.IsEmpty()
+                ? FString::Printf(TEXT("Scene capture did not return readable pixels for Niagara sample frame %d"), SampleIndex)
+                : ReadError);
+        }
+
+        TSharedRef<FJsonObject> FrameImage = CodexBuildImageRecord(TEXT("niagara_lit_preview_scene_frame"), AssetPathText, FString::Printf(TEXT("sample_%02d_24fps"), SampleIndex));
+        FrameImage->SetStringField(TEXT("runtime"), TEXT("live_unreal_editor_cpp_bridge"));
+        FrameImage->SetStringField(TEXT("renderer"), TEXT("FAdvancedPreviewScene + transient UNiagaraComponent + USceneCaptureComponent2D"));
+        FrameImage->SetStringField(TEXT("source"), TEXT("Niagara editor-style preview scene capture of a transient real UNiagaraComponent at an explicit 24fps sample time"));
+        FrameImage->SetBoolField(TEXT("uses_real_niagara_component"), true);
+        FrameImage->SetBoolField(TEXT("uses_scene_capture_component"), true);
+        FrameImage->SetBoolField(TEXT("uses_scene_view_family"), false);
+        FrameImage->SetBoolField(TEXT("uses_lit_editor_renderer"), true);
+        FrameImage->SetBoolField(TEXT("dynamic_data_marked_after_tick"), true);
+        FrameImage->SetStringField(TEXT("capture_source"), TEXT("SCS_FinalColorLDR"));
+        FrameImage->SetStringField(TEXT("component_age_update_mode"), TEXT("DesiredAge"));
+        FrameImage->SetStringField(TEXT("render_target_format"), TEXT("RTF_RGBA8_SRGB"));
+        FrameImage->SetStringField(TEXT("render_target_pixel_format"), TEXT("PF_B8G8R8A8"));
+        FrameImage->SetStringField(TEXT("engine_show_flags_profile"), TEXT("USceneCaptureComponent2D_default"));
+        FrameImage->SetStringField(TEXT("primitive_render_mode"), TEXT("PRM_UseShowOnlyList"));
+        FrameImage->SetBoolField(TEXT("show_only_preview_component"), true);
+        FrameImage->SetBoolField(TEXT("show_flag_particles"), CaptureComponent->ShowFlags.Particles);
+        FrameImage->SetBoolField(TEXT("show_flag_niagara"), CaptureComponent->ShowFlags.Niagara);
+        FrameImage->SetBoolField(TEXT("show_flag_translucency"), CaptureComponent->ShowFlags.Translucency);
+        FrameImage->SetBoolField(TEXT("show_flag_billboard_sprites"), CaptureComponent->ShowFlags.BillboardSprites);
+        FrameImage->SetBoolField(TEXT("show_flag_atmosphere"), CaptureComponent->ShowFlags.Atmosphere);
+        FrameImage->SetBoolField(TEXT("show_flag_fog"), CaptureComponent->ShowFlags.Fog);
+        FrameImage->SetBoolField(TEXT("show_flag_cloud"), CaptureComponent->ShowFlags.Cloud);
+        FrameImage->SetBoolField(TEXT("show_flag_post_processing"), CaptureComponent->ShowFlags.PostProcessing);
+        FrameImage->SetNumberField(TEXT("sample_index"), SampleIndex);
+        FrameImage->SetNumberField(TEXT("sample_time_seconds"), SampleTimeSeconds);
+        FrameImage->SetNumberField(TEXT("frame_rate"), FrameRate);
+        FrameImage->SetBoolField(TEXT("component_registered"), PreviewComponent->IsRegistered());
+        FrameImage->SetBoolField(TEXT("component_active"), PreviewComponent->IsActive());
+        FrameImage->SetBoolField(TEXT("component_render_state_created"), PreviewComponent->IsRenderStateCreated());
+        FrameImage->SetNumberField(TEXT("component_bounds_origin_x"), PreviewComponent->Bounds.Origin.X);
+        FrameImage->SetNumberField(TEXT("component_bounds_origin_y"), PreviewComponent->Bounds.Origin.Y);
+        FrameImage->SetNumberField(TEXT("component_bounds_origin_z"), PreviewComponent->Bounds.Origin.Z);
+        FrameImage->SetNumberField(TEXT("component_bounds_sphere_radius"), PreviewComponent->Bounds.SphereRadius);
+
+        int32 TotalParticleCount = 0;
+        bool bControllerValid = false;
+        bool bSystemInstanceValid = false;
+        TArray<TSharedPtr<FJsonValue>> EmitterParticleCounts;
+        if (FNiagaraSystemInstanceControllerPtr Controller = PreviewComponent->GetSystemInstanceController())
+        {
+            bControllerValid = Controller->IsValid();
+            if (FNiagaraSystemInstance* SystemInstance = Controller->GetSoloSystemInstance())
+            {
+                bSystemInstanceValid = true;
+                for (const FNiagaraEmitterInstanceRef& EmitterInstance : SystemInstance->GetEmitters())
+                {
+                    const int32 EmitterParticleCount = EmitterInstance->GetNumParticles();
+                    TotalParticleCount += EmitterParticleCount;
+                    TSharedRef<FJsonObject> CountObject = MakeShared<FJsonObject>();
+                    CountObject->SetStringField(TEXT("emitter"), EmitterInstance->GetEmitterHandle().GetName().ToString());
+                    CountObject->SetNumberField(TEXT("particle_count"), EmitterParticleCount);
+                    CountObject->SetStringField(TEXT("execution_state"), UEnum::GetValueAsString(EmitterInstance->GetExecutionState()));
+                    CountObject->SetStringField(TEXT("emitter_mode"), EmitterInstance->GetEmitterHandle().GetEmitterMode() == ENiagaraEmitterMode::Stateless ? TEXT("stateless") : TEXT("standard"));
+                    EmitterParticleCounts.Add(ObjectValue(CountObject));
+                }
+            }
+        }
+        MaxTotalParticleCount = FMath::Max(MaxTotalParticleCount, TotalParticleCount);
+        FrameImage->SetBoolField(TEXT("controller_valid"), bControllerValid);
+        FrameImage->SetBoolField(TEXT("system_instance_valid"), bSystemInstanceValid);
+        FrameImage->SetNumberField(TEXT("total_particle_count"), TotalParticleCount);
+        FrameImage->SetArrayField(TEXT("emitter_particle_counts"), EmitterParticleCounts);
+
+        const FString PngPath = FPaths::Combine(
+            OutputDir,
+            CodexSanitizeObservationFileName(PackageName + FString::Printf(TEXT("_niagara_lit_preview_scene_frame_%02d"), SampleIndex)) + TEXT(".png"));
+        int64 Bytes = 0;
+        FString Error;
+        if (!CodexSaveImagePng(Raster, PngPath, Bytes, Error))
+        {
+            FrameImage->SetStringField(TEXT("status"), TEXT("failed"));
+            FrameImage->SetStringField(TEXT("reason"), Error);
+            Images.Add(ObjectValue(FrameImage));
+            return Fail(Error);
+        }
+
+        const FCodexImageColorStats ColorStats = CodexMeasureImageColorStats(Raster);
+        const FCodexImageBrightStats BrightStats = CodexMeasureImageBrightStats(Raster, BrightLumaThreshold);
+        const bool bUsefulFrame = BrightStats.BrightPixelCount >= MinimumBrightPixels
+            && ColorStats.MaxLuma >= MinimumFrameMaxLuma
+            && ColorStats.LumaStdDev >= MinimumFrameLumaStdDev;
+
+        FrameImage->SetStringField(TEXT("status"), TEXT("rendered"));
+        FrameImage->SetStringField(TEXT("path"), PngPath);
+        FrameImage->SetNumberField(TEXT("width"), PreviewSize);
+        FrameImage->SetNumberField(TEXT("height"), PreviewSize);
+        FrameImage->SetNumberField(TEXT("bytes"), static_cast<double>(Bytes));
+        FrameImage->SetNumberField(TEXT("bright_pixel_count"), static_cast<double>(BrightStats.BrightPixelCount));
+        FrameImage->SetNumberField(TEXT("bright_pixel_fraction"), BrightStats.BrightPixelFraction);
+        FrameImage->SetBoolField(TEXT("useful_frame"), bUsefulFrame);
+        CodexWriteImageColorStats(FrameImage, ColorStats);
+
+        if (bHasPreviousFrame)
+        {
+            const FCodexImageDeltaStats DeltaStats = CodexMeasureImageDeltaStats(PreviousFrame, Raster, ChangedLumaThreshold);
+            const bool bMotionPair = DeltaStats.ChangedPixelFraction >= MinimumChangedPixelFraction
+                && DeltaStats.MeanAbsLumaDelta >= MinimumMeanAbsLumaDelta;
+            FrameImage->SetNumberField(TEXT("changed_pixel_count_from_previous"), static_cast<double>(DeltaStats.ChangedPixelCount));
+            FrameImage->SetNumberField(TEXT("changed_pixel_fraction_from_previous"), DeltaStats.ChangedPixelFraction);
+            FrameImage->SetNumberField(TEXT("mean_abs_luma_delta_from_previous"), DeltaStats.MeanAbsLumaDelta);
+            FrameImage->SetNumberField(TEXT("max_abs_luma_delta_from_previous"), DeltaStats.MaxAbsLumaDelta);
+            FrameImage->SetBoolField(TEXT("motion_from_previous_passed"), bMotionPair);
+            MaxChangedPixelFraction = FMath::Max(MaxChangedPixelFraction, DeltaStats.ChangedPixelFraction);
+            MaxMeanAbsLumaDelta = FMath::Max(MaxMeanAbsLumaDelta, DeltaStats.MeanAbsLumaDelta);
+            if (bMotionPair)
+            {
+                ++MotionPairCount;
+            }
+        }
+
+        Images.Add(ObjectValue(FrameImage));
+        ++RenderedFrameCount;
+        if (bUsefulFrame)
+        {
+            ++UsefulFrameCount;
+        }
+        PreviousFrame = MoveTemp(Raster);
+        bHasPreviousFrame = true;
+    }
+
+    ActualVisual->SetNumberField(TEXT("rendered_frame_count"), RenderedFrameCount);
+    ActualVisual->SetNumberField(TEXT("useful_frame_count"), UsefulFrameCount);
+    ActualVisual->SetNumberField(TEXT("motion_pair_count"), MotionPairCount);
+    ActualVisual->SetNumberField(TEXT("max_total_particle_count"), MaxTotalParticleCount);
+    ActualVisual->SetNumberField(TEXT("max_changed_pixel_fraction"), MaxChangedPixelFraction);
+    ActualVisual->SetNumberField(TEXT("max_mean_abs_luma_delta"), MaxMeanAbsLumaDelta);
+    ActualVisual->SetNumberField(TEXT("min_bright_pixel_count"), static_cast<double>(MinimumBrightPixels));
+    ActualVisual->SetNumberField(TEXT("min_changed_pixel_fraction"), MinimumChangedPixelFraction);
+    ActualVisual->SetNumberField(TEXT("min_mean_abs_luma_delta"), MinimumMeanAbsLumaDelta);
+
+    if (RenderedFrameCount >= 3 && UsefulFrameCount >= 3 && MotionPairCount >= 1)
+    {
+        ActualVisual->SetStringField(TEXT("status"), TEXT("checked"));
+    }
+    else
+    {
+        ActualVisual->SetStringField(TEXT("status"), TEXT("failed"));
+        ActualVisual->SetStringField(TEXT("reason"), TEXT("Niagara preview scene did not produce three useful rendered frames with at least one 24fps motion pair"));
+    }
+    return ActualVisual;
 }
 
 TSharedRef<FJsonObject> CodexRenderWidgetPreviewImage(UObject* Asset, const FString& OutputDir, const FIntPoint DrawSize, const FString& ViewName)
@@ -10018,6 +10795,10 @@ UNiagaraSystem* CodexAuthorNiagaraSystemAsset(const TSharedPtr<FJsonObject>& Ope
         EmitterTemplatePath = TEXT("/Niagara/DefaultAssets/Templates/Emitters/Fountain.Fountain");
     }
 
+    FString RendererMaterialPath;
+    Operation->TryGetStringField(TEXT("renderer_material"), RendererMaterialPath);
+    RendererMaterialPath = RendererMaterialPath.TrimStartAndEnd();
+
     const bool bRequiresNonEmptyEmitter = EmitterMode.Equals(TEXT("default-sprite"), ESearchCase::IgnoreCase)
         || EmitterMode.Equals(TEXT("stateless-sprite"), ESearchCase::IgnoreCase)
         || EmitterMode.Equals(TEXT("template"), ESearchCase::IgnoreCase);
@@ -10110,7 +10891,33 @@ UNiagaraSystem* CodexAuthorNiagaraSystemAsset(const TSharedPtr<FJsonObject>& Ope
                 return nullptr;
             }
 
-            Renderer->Material = Cast<UMaterialInterface>(FSoftObjectPath(TEXT("Material'/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial'")).TryLoad());
+            UMaterialInterface* RendererMaterial = nullptr;
+            if (!RendererMaterialPath.IsEmpty())
+            {
+                FString NormalizedRendererMaterialPath = RendererMaterialPath;
+                if (!NormalizedRendererMaterialPath.Contains(TEXT(".")) && NormalizedRendererMaterialPath.StartsWith(TEXT("/")))
+                {
+                    NormalizedRendererMaterialPath = FString::Printf(
+                        TEXT("%s.%s"),
+                        *NormalizedRendererMaterialPath,
+                        *FPackageName::GetShortName(NormalizedRendererMaterialPath));
+                }
+                RendererMaterial = Cast<UMaterialInterface>(FSoftObjectPath(NormalizedRendererMaterialPath).TryLoad());
+                if (!IsValid(RendererMaterial))
+                {
+                    RendererMaterial = LoadObject<UMaterialInterface>(nullptr, *NormalizedRendererMaterialPath);
+                }
+                if (!IsValid(RendererMaterial))
+                {
+                    OutFailureReason = FString::Printf(TEXT("Niagara renderer material could not be loaded: %s"), *RendererMaterialPath);
+                    return nullptr;
+                }
+            }
+            if (!IsValid(RendererMaterial))
+            {
+                RendererMaterial = Cast<UMaterialInterface>(FSoftObjectPath(TEXT("Material'/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial'")).TryLoad());
+            }
+            Renderer->Material = RendererMaterial;
             if (!IsValid(Renderer->Material))
             {
                 OutFailureReason = TEXT("Niagara default sprite material could not be loaded: /Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial");
@@ -11405,16 +12212,22 @@ FString UCodexAssetAutomationBPLibrary::RenderNiagaraObservationImagesJson(UObje
     Object->SetStringField(TEXT("observation_output_dir"), OutputDir);
 
     TArray<TSharedPtr<FJsonValue>> Images;
+    TSharedPtr<FJsonObject> ActualVisual;
     if (!NiagaraSystem)
     {
         TSharedRef<FJsonObject> Failure = CodexBuildImageRecord(TEXT("niagara_system_summary"), IsValid(Asset) ? Asset->GetPathName() : FString(), TEXT("emitters_renderers_spawn"));
         Failure->SetStringField(TEXT("status"), TEXT("failed"));
         Failure->SetStringField(TEXT("reason"), TEXT("Asset is not a UNiagaraSystem"));
         Images.Add(ObjectValue(Failure));
+        ActualVisual = MakeShared<FJsonObject>();
+        ActualVisual->SetStringField(TEXT("visual_kind"), TEXT("niagara_actual_visual"));
+        ActualVisual->SetStringField(TEXT("status"), TEXT("failed"));
+        ActualVisual->SetStringField(TEXT("reason"), TEXT("Asset is not a UNiagaraSystem"));
     }
     else
     {
         Images.Add(ObjectValue(CodexRenderNiagaraSystemSummary(NiagaraSystem, OutputDir)));
+        ActualVisual = CodexRenderNiagaraActualVisualFrames(NiagaraSystem, OutputDir, Images);
     }
 
     int32 RenderedCount = 0;
@@ -11440,12 +12253,28 @@ FString UCodexAssetAutomationBPLibrary::RenderNiagaraObservationImagesJson(UObje
         }
     }
 
+    bool bActualVisualChecked = false;
+    if (ActualVisual.IsValid())
+    {
+        FString ActualStatus;
+        bActualVisualChecked = ActualVisual->TryGetStringField(TEXT("status"), ActualStatus) && ActualStatus == TEXT("checked");
+        Object->SetObjectField(TEXT("actual_visual"), ActualVisual.ToSharedRef());
+        if (!bActualVisualChecked)
+        {
+            Failures.Add(ObjectValue(ActualVisual.ToSharedRef()));
+        }
+    }
+
     Object->SetArrayField(TEXT("visual_images"), Images);
     Object->SetNumberField(TEXT("visual_image_count"), Images.Num());
     Object->SetNumberField(TEXT("visual_rendered_count"), RenderedCount);
     Object->SetNumberField(TEXT("visual_warning_count"), WarningCount);
     Object->SetArrayField(TEXT("failures"), Failures);
-    Object->SetStringField(TEXT("status"), RenderedCount == Images.Num() ? (WarningCount > 0 ? TEXT("rendered_with_warnings") : TEXT("rendered")) : (RenderedCount > 0 ? TEXT("partial") : TEXT("failed")));
+    Object->SetStringField(
+        TEXT("status"),
+        bActualVisualChecked && RenderedCount == Images.Num()
+            ? (WarningCount > 0 ? TEXT("rendered_with_warnings") : TEXT("rendered"))
+            : (RenderedCount > 0 ? TEXT("partial") : TEXT("failed")));
     return WriteJson(Object);
 }
 

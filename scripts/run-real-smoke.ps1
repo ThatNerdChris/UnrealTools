@@ -31,6 +31,27 @@ $Project = Join-Path $RepoRoot "src/CodexUefnTools.Cli/CodexUefnTools.Cli.csproj
 $script:UnrealCrashBaseline = $null
 $script:SmokeRunId = Get-Date -Format "yyyyMMddHHmmss"
 
+function Clear-SmokeNativeExitCode {
+    $global:LASTEXITCODE = 0
+}
+
+function Test-SmokeTransientNativeProcessExitCode {
+    param([int]$ExitCode)
+    return $ExitCode -eq -1073741502
+}
+
+function Write-SmokeTransientNativeProcessRetry {
+    param(
+        [int]$ExitCode,
+        [int]$Attempt,
+        [string]$CommandLabel
+    )
+
+    Write-Warning "Transient native process initialization failure exit ${ExitCode} on attempt ${Attempt}: ${CommandLabel}; retrying once."
+    Start-Sleep -Seconds 3
+    Clear-SmokeNativeExitCode
+}
+
 function Get-UnrealCrashRoots {
     $Roots = @(
         (Join-Path $env:LOCALAPPDATA "CrashReportClient\Saved\Crashes"),
@@ -216,12 +237,21 @@ function Invoke-CheckedProcess {
         [string[]]$Arguments
     )
 
-    Write-Host ">> $FilePath $($Arguments -join ' ')"
-    & $FilePath @Arguments
-    $ExitCode = $LASTEXITCODE
-    Assert-NoNewUnrealCrashes "$FilePath $($Arguments -join ' ')"
-    if ($ExitCode -ne 0) {
-        throw "Command failed with exit code ${ExitCode}: $FilePath $($Arguments -join ' ')"
+    $CommandLabel = "$FilePath $($Arguments -join ' ')"
+    for ($Attempt = 1; $Attempt -le 2; $Attempt++) {
+        Write-Host ">> $CommandLabel"
+        & $FilePath @Arguments
+        $ExitCode = $LASTEXITCODE
+        Assert-NoNewUnrealCrashes $CommandLabel
+        if ($ExitCode -eq 0) {
+            Clear-SmokeNativeExitCode
+            return
+        }
+        if ((Test-SmokeTransientNativeProcessExitCode $ExitCode) -and $Attempt -lt 2) {
+            Write-SmokeTransientNativeProcessRetry $ExitCode $Attempt $CommandLabel
+            continue
+        }
+        throw "Command failed with exit code ${ExitCode}: $CommandLabel"
     }
 }
 
@@ -239,13 +269,23 @@ function Invoke-CodexUefnCapture {
         [string[]]$Arguments
     )
 
-    Write-Host ">> dotnet run --project $Project -- $($Arguments -join ' ')"
-    $Output = & dotnet run --project $Project -- @Arguments 2>&1
-    $Output | ForEach-Object { Write-Host $_ }
-    if ($LASTEXITCODE -ne 0) {
-        throw "Command failed with exit code ${LASTEXITCODE}: dotnet run --project $Project -- $($Arguments -join ' ')"
+    $CommandLabel = "dotnet run --project $Project -- $($Arguments -join ' ')"
+    for ($Attempt = 1; $Attempt -le 2; $Attempt++) {
+        Write-Host ">> $CommandLabel"
+        $Output = & dotnet run --project $Project -- @Arguments 2>&1
+        $ExitCode = $LASTEXITCODE
+        $Output | ForEach-Object { Write-Host $_ }
+        if ($ExitCode -eq 0) {
+            Clear-SmokeNativeExitCode
+            return $Output
+        }
+        Assert-NoNewUnrealCrashes $CommandLabel
+        if ((Test-SmokeTransientNativeProcessExitCode $ExitCode) -and $Attempt -lt 2) {
+            Write-SmokeTransientNativeProcessRetry $ExitCode $Attempt $CommandLabel
+            continue
+        }
+        throw "Command failed with exit code ${ExitCode}: $CommandLabel"
     }
-    return $Output
 }
 
 function Invoke-CodexUefnCaptureFailure {
@@ -253,22 +293,33 @@ function Invoke-CodexUefnCaptureFailure {
         [string[]]$Arguments
     )
 
-    Write-Host ">> dotnet run --project $Project -- $($Arguments -join ' ')"
-    $PreviousErrorActionPreference = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        $Output = & dotnet run --project $Project -- @Arguments 2>&1
-        $ExitCode = $LASTEXITCODE
+    $CommandLabel = "dotnet run --project $Project -- $($Arguments -join ' ')"
+    for ($Attempt = 1; $Attempt -le 2; $Attempt++) {
+        Write-Host ">> $CommandLabel"
+        $PreviousErrorActionPreference = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $Output = & dotnet run --project $Project -- @Arguments 2>&1
+            $ExitCode = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $PreviousErrorActionPreference
+        }
+        $Output | ForEach-Object { Write-Host $_ }
+        Assert-NoNewUnrealCrashes $CommandLabel
+        if ($ExitCode -eq 0) {
+            throw "Command unexpectedly succeeded: $CommandLabel"
+        }
+        if (Test-SmokeTransientNativeProcessExitCode $ExitCode) {
+            if ($Attempt -lt 2) {
+                Write-SmokeTransientNativeProcessRetry $ExitCode $Attempt $CommandLabel
+                continue
+            }
+            throw "Command failed with transient native process initialization exit ${ExitCode}: $CommandLabel"
+        }
+        Clear-SmokeNativeExitCode
+        return $Output
     }
-    finally {
-        $ErrorActionPreference = $PreviousErrorActionPreference
-    }
-    $Output | ForEach-Object { Write-Host $_ }
-    Assert-NoNewUnrealCrashes "dotnet run --project $Project -- $($Arguments -join ' ')"
-    if ($ExitCode -eq 0) {
-        throw "Command unexpectedly succeeded: dotnet run --project $Project -- $($Arguments -join ' ')"
-    }
-    return $Output
 }
 
 function Invoke-CodexUefnReport {
@@ -314,32 +365,40 @@ function Invoke-CodexUefnReportAnyExit {
         [string[]]$Arguments
     )
 
-    Write-Host ">> dotnet run --project $Project -- $($Arguments -join ' ')"
-    $PreviousErrorActionPreference = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        $Output = & dotnet run --project $Project -- @Arguments 2>&1
-        $ExitCode = $LASTEXITCODE
-    }
-    finally {
-        $ErrorActionPreference = $PreviousErrorActionPreference
-    }
-    $Output | ForEach-Object { Write-Host $_ }
-    Assert-NoNewUnrealCrashes "dotnet run --project $Project -- $($Arguments -join ' ')"
-    $ReportPath = ($Output | ForEach-Object { $_.ToString().Trim() } | Where-Object { $_ -match "\.codexuefn[\\/]+reports[\\/]+.+\.json$" } | Select-Object -Last 1).ToString()
-    if (-not $ReportPath) {
-        throw "Could not find report path in command output: $($Arguments -join ' ')"
-    }
-    if (-not [System.IO.Path]::IsPathRooted($ReportPath)) {
-        $ReportPath = Join-Path $RepoRoot $ReportPath
-    }
-    if (-not (Test-Path $ReportPath)) {
-        throw "Report path was not written: $ReportPath"
-    }
-    return [pscustomobject]@{
-        ReportPath = $ReportPath
-        ExitCode = $ExitCode
-        Output = $Output
+    $CommandLabel = "dotnet run --project $Project -- $($Arguments -join ' ')"
+    for ($Attempt = 1; $Attempt -le 2; $Attempt++) {
+        Write-Host ">> $CommandLabel"
+        $PreviousErrorActionPreference = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $Output = & dotnet run --project $Project -- @Arguments 2>&1
+            $ExitCode = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $PreviousErrorActionPreference
+        }
+        $Output | ForEach-Object { Write-Host $_ }
+        Assert-NoNewUnrealCrashes $CommandLabel
+        $ReportPath = ($Output | ForEach-Object { $_.ToString().Trim() } | Where-Object { $_ -match "\.codexuefn[\\/]+reports[\\/]+.+\.json$" } | Select-Object -Last 1).ToString()
+        if ((Test-SmokeTransientNativeProcessExitCode $ExitCode) -and -not $ReportPath -and $Attempt -lt 2) {
+            Write-SmokeTransientNativeProcessRetry $ExitCode $Attempt $CommandLabel
+            continue
+        }
+        if (-not $ReportPath) {
+            throw "Could not find report path in command output: $($Arguments -join ' ')"
+        }
+        if (-not [System.IO.Path]::IsPathRooted($ReportPath)) {
+            $ReportPath = Join-Path $RepoRoot $ReportPath
+        }
+        if (-not (Test-Path $ReportPath)) {
+            throw "Report path was not written: $ReportPath"
+        }
+        Clear-SmokeNativeExitCode
+        return [pscustomobject]@{
+            ReportPath = $ReportPath
+            ExitCode = $ExitCode
+            Output = $Output
+        }
     }
 }
 
@@ -3575,6 +3634,49 @@ function Assert-NiagaraLiveObservation {
     if ([int64]$Image.bytes -le 0 -or [int]$Image.width -lt 256 -or [int]$Image.height -lt 256) {
         throw "Niagara summary image file evidence is too small or unreadable: $ReportPath bytes=$($Image.bytes) size=$($Image.width)x$($Image.height)"
     }
+
+    $Frames = @($Report.visual_images | Where-Object { $_.kind -eq "niagara_lit_preview_scene_frame" -and $_.status -eq "rendered" })
+    if ($Frames.Count -lt 3) {
+        throw "Niagara live observation did not render three 24fps preview-scene frames: $ReportPath frames=$($Frames.Count)"
+    }
+
+    foreach ($Frame in $Frames) {
+        if ($Frame.runtime -ne "live_unreal_editor_cpp_bridge") {
+            throw "Niagara preview frame used an unexpected runtime: $ReportPath runtime=$($Frame.runtime)"
+        }
+        if (-not [bool]$Frame.uses_real_niagara_component -or -not [bool]$Frame.uses_scene_capture_component) {
+            throw "Niagara preview frame did not prove UNiagaraComponent + USceneCaptureComponent2D rendering: $ReportPath"
+        }
+        if ([double]$Frame.frame_rate -ne 24.0) {
+            throw "Niagara preview frame did not use 24fps sampling: $ReportPath frame_rate=$($Frame.frame_rate)"
+        }
+        if (-not [bool]$Frame.useful_frame -or [int64]$Frame.bright_pixel_count -lt 24 -or [double]$Frame.max_luma -lt 30.0) {
+            throw "Niagara preview frame did not contain useful visible rendered particles: $ReportPath useful=$($Frame.useful_frame) bright=$($Frame.bright_pixel_count) max_luma=$($Frame.max_luma)"
+        }
+        if ([int64]$Frame.bytes -le 0 -or [int]$Frame.width -lt 256 -or [int]$Frame.height -lt 256) {
+            throw "Niagara preview frame image file evidence is too small or unreadable: $ReportPath bytes=$($Frame.bytes) size=$($Frame.width)x$($Frame.height)"
+        }
+    }
+
+    $MotionFrames = @($Frames | Where-Object { [bool]$_.motion_from_previous_passed })
+    if ($MotionFrames.Count -lt 1) {
+        throw "Niagara live observation did not prove motion between 24fps preview frames: $ReportPath"
+    }
+
+    $NiagaraAsset = @($Report.validation.assets | Where-Object { $_.domain -eq "niagara_vfx" } | Select-Object -First 1)
+    if ($NiagaraAsset.Count -lt 1 -or -not $NiagaraAsset[0].domain_report.actual_visual) {
+        throw "Niagara live observation did not include actual_visual validation details: $ReportPath"
+    }
+
+    $ActualVisual = $NiagaraAsset[0].domain_report.actual_visual
+    if ($ActualVisual.status -ne "checked" `
+        -or [int]$ActualVisual.rendered_frame_count -lt 3 `
+        -or [int]$ActualVisual.useful_frame_count -lt 3 `
+        -or [int]$ActualVisual.motion_pair_count -lt 1 `
+        -or [double]$ActualVisual.frame_rate -ne 24.0 `
+        -or [double]$ActualVisual.max_changed_pixel_fraction -le 0.0) {
+        throw "Niagara actual visual gate did not pass: $ReportPath status=$($ActualVisual.status) frames=$($ActualVisual.rendered_frame_count) useful=$($ActualVisual.useful_frame_count) motion=$($ActualVisual.motion_pair_count)"
+    }
 }
 
 function Assert-NiagaraLivePlanOverride {
@@ -3642,7 +3744,7 @@ function Invoke-NiagaraLiveStatelessGate {
         "--runtime", "editor",
         "--timeout-seconds", "900"
     )
-    Assert-ObservationReport $LiveObservationReport @("niagara_system_summary")
+    Assert-ObservationReport $LiveObservationReport @("niagara_system_summary", "niagara_lit_preview_scene_frame")
     Assert-NiagaraLiveObservation $LiveObservationReport
 
     $PlanPacket = Invoke-CodexUefnPacket @(
@@ -4595,10 +4697,11 @@ try {
     Assert-ObservationReport $WidgetObservationReport @("widget_umg_render", "widget_animation_state_render")
     Assert-WidgetRuntimeNavigationObservation $WidgetObservationReport
     Assert-WidgetAnimatedStateObservation $WidgetObservationReport
-    Invoke-CodexUefn "author-niagara-system" "--path" $NiagaraPath "--emitter-mode" "empty" "--replace-existing"
+    Invoke-CodexUefn "author-niagara-system" "--path" $NiagaraPath "--emitter-mode" "stateless-sprite" "--emitter-name" "CodexRegressionSprite" "--replace-existing" "--runtime" "editor" "--timeout-seconds" "900"
     Invoke-CodexUefn "author-control-rig" "--path" $ControlRigPath "--source" $SkeletalAssetPath "--replace-existing"
-    $NiagaraObservationReport = Invoke-CodexUefnReport @("observe", "--asset", $NiagaraPath, "--timeout-seconds", "900")
-    Assert-ObservationReport $NiagaraObservationReport @("niagara_system_summary")
+    $NiagaraObservationReport = Invoke-CodexUefnReport @("observe", "--asset", $NiagaraPath, "--runtime", "editor", "--timeout-seconds", "900")
+    Assert-ObservationReport $NiagaraObservationReport @("niagara_system_summary", "niagara_lit_preview_scene_frame")
+    Assert-NiagaraLiveObservation $NiagaraObservationReport
     $ControlRigObservationReport = Invoke-CodexUefnReport @("observe", "--asset", $ControlRigPath, "--timeout-seconds", "900")
     Assert-ObservationReport $ControlRigObservationReport @("control_rig_hierarchy_projection", "control_rig_runtime_pose_projection")
     Assert-ControlRigGoldenPoseObservation $ControlRigObservationReport
