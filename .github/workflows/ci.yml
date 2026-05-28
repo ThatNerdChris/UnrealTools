@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Build CLI
+        shell: pwsh
+        run: dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release
+
+      - name: Build tests
+        shell: pwsh
+        run: dotnet build .\tests\CodexUefnTools.Tests\CodexUefnTools.Tests.csproj -c Release
+
+      - name: Run tests
+        shell: pwsh
+        run: dotnet run --project .\tests\CodexUefnTools.Tests\CodexUefnTools.Tests.csproj -c Release
+
+      - name: Check source file size budget
+        shell: pwsh
+        run: |
+          $oversized = Get-ChildItem -LiteralPath .\src -Filter *.cs -Recurse |
+            ForEach-Object {
+              $lineCount = (Get-Content -LiteralPath $_.FullName | Measure-Object -Line).Lines
+              if ($lineCount -gt 1500) {
+                [pscustomobject]@{ File = $_.FullName; Lines = $lineCount }
+              }
+            }
+          if ($oversized) {
+            $oversized | Format-Table -AutoSize
+            throw "Source files exceed the 1,500-line budget."
+          }
+
+      - name: Check whitespace
+        shell: pwsh
+        run: git diff --check
