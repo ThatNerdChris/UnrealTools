@@ -14,3 +14,6 @@
 *.VC.db
 *.opensdf
 *.log
+
+# Local generated artifacts. Promote intentional fixtures to test-assets/ or docs/.
+generated/

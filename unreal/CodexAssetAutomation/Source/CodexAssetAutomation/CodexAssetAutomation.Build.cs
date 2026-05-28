@@ -51,7 +51,22 @@ public class CodexAssetAutomation : ModuleRules
             "UnrealEd"
         });
 
-        PrivateIncludePaths.Add(Path.Combine(EngineDirectory, "Plugins", "FX", "Niagara", "Source", "Niagara", "Internal"));
-        PrivateIncludePaths.Add(Path.Combine(EngineDirectory, "Plugins", "FX", "Niagara", "Source", "NiagaraShader", "Internal"));
+        AddOptionalPrivateIncludePath(
+            Path.Combine(EngineDirectory, "Plugins", "FX", "Niagara", "Source", "Niagara", "Internal"),
+            "Niagara internal headers");
+        AddOptionalPrivateIncludePath(
+            Path.Combine(EngineDirectory, "Plugins", "FX", "Niagara", "Source", "NiagaraShader", "Internal"),
+            "NiagaraShader internal headers");
+    }
+
+    private void AddOptionalPrivateIncludePath(string path, string description)
+    {
+        if (Directory.Exists(path))
+        {
+            PrivateIncludePaths.Add(path);
+            return;
+        }
+
+        System.Console.WriteLine($"CodexAssetAutomation warning: {description} path not found for this engine version: {path}");
     }
 }

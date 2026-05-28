@@ -66,6 +66,16 @@ dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Relea
 dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- rollback --manifest <rollback-json>
 ```
 
+## Regression Gates
+
+Run the fast generic test harness before broad CLI or report-rule changes:
+
+```powershell
+dotnet run --project .\tests\CodexUefnTools.Tests\CodexUefnTools.Tests.csproj -c Release
+```
+
+The full project gate remains the real-project proof set: `dotnet build`, `git diff --check`, `ue5-production-audit`, `builddoc-audit`, `uefn-export-audit --packet all-exported-current-hash-backed`, `crash-status`, and `scripts/check-skill-contract.ps1`.
+
 ## Safety Rules
 
 - UEFN Content writes only happen through approved packets.

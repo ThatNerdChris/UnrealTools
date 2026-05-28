@@ -32,7 +32,7 @@ Code should handle repetitive, exact, risky, path-sensitive, state-sensitive, va
 
 GPT-5.5 should focus on reasoning, diagnosis, tradeoffs, creative judgment, repair planning, interpretation of logs, and deciding what needs attention next.
 
-The system should maximize GPT-5.5’s strengths while aggressively minimizing known weaknesses such as hallucinated editor state, poor spatial certainty from single screenshots, tool-use drift, overconfidence, missed subgoals, path mistakes, long-horizon degradation, and silent failures.
+The system should maximize GPT-5.5's strengths while aggressively minimizing known weaknesses such as hallucinated editor state, poor spatial certainty from single screenshots, tool-use drift, overconfidence, missed subgoals, path mistakes, long-horizon degradation, and silent failures.
 
 ---
 
@@ -204,7 +204,7 @@ The final workflow should feel like a capable technical artist and tools enginee
 
 # Validation Intent
 
-An asset should not become “ready” because the LLM says it looks good.
+An asset should not become "ready" because the LLM says it looks good.
 
 Readiness should come from validation.
 
@@ -234,7 +234,7 @@ No downloaded asset should ever go directly into the live UEFN project.
 
 I want domain-specific SKILL.md files for every major workflow area.
 
-Each SKILL.md should be detailed, practical, and designed around GPT-5.5’s strengths and weaknesses.
+Each SKILL.md should be detailed, practical, and designed around GPT-5.5's strengths and weaknesses.
 
 Required SKILL.md domains:
 
@@ -307,6 +307,6 @@ It should be polished, careful, testable, and built from the research rather tha
 
 I want maximum effort and no cut corners.
 
-Any bugs, unhandled edge cases, vague validators, weak approval boundaries, missing SKILL.md files, unsafe path behavior, unsupported claims, or vision-only validation would be considered a failure of the project’s intent.
+Any bugs, unhandled edge cases, vague validators, weak approval boundaries, missing SKILL.md files, unsafe path behavior, unsupported claims, or vision-only validation would be considered a failure of the project's intent.
 
 The desired outcome is a system that works out of the box as much as current Unreal/UEFN tooling allows, and is honest, explicit, and safe wherever current tooling still requires validation or capability detection.

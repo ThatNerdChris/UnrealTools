@@ -5,6 +5,8 @@
 #include "ControlRigComponent.h"
 #include "GameFramework/Actor.h"
 
+DEFINE_LOG_CATEGORY_STATIC(LogCodexVehicleShowcaseDrive, Log, All);
+
 UCodexVehicleShowcaseDriveComponent::UCodexVehicleShowcaseDriveComponent()
 {
     PrimaryComponentTick.bCanEverTick = true;
@@ -98,14 +100,37 @@ UControlRigComponent* UCodexVehicleShowcaseDriveComponent::FindControlRigCompone
 
     TArray<UControlRigComponent*> Components;
     Owner->GetComponents(Components);
+    UControlRigComponent* FirstValidComponent = nullptr;
     for (UControlRigComponent* Component : Components)
     {
-        if (IsValid(Component) && (ControlRigComponentName.IsNone() || Component->GetFName() == ControlRigComponentName))
+        if (!IsValid(Component))
+        {
+            continue;
+        }
+
+        if (!FirstValidComponent)
+        {
+            FirstValidComponent = Component;
+        }
+
+        if (ControlRigComponentName.IsNone() || Component->GetFName() == ControlRigComponentName)
         {
             return Component;
         }
     }
-    return Components.Num() > 0 ? Components[0] : nullptr;
+
+    if (!ControlRigComponentName.IsNone() && !bWarnedControlRigComponentFallback)
+    {
+        UE_LOG(
+            LogCodexVehicleShowcaseDrive,
+            Warning,
+            TEXT("Actor %s has no ControlRigComponent named %s; %s"),
+            *Owner->GetName(),
+            *ControlRigComponentName.ToString(),
+            FirstValidComponent ? TEXT("using the first valid ControlRigComponent fallback") : TEXT("no valid ControlRigComponent is available"));
+        bWarnedControlRigComponentFallback = true;
+    }
+    return FirstValidComponent;
 }
 
 USkeletalMeshComponent* UCodexVehicleShowcaseDriveComponent::FindSkeletalMeshComponent() const
@@ -118,14 +143,37 @@ USkeletalMeshComponent* UCodexVehicleShowcaseDriveComponent::FindSkeletalMeshCom
 
     TArray<USkeletalMeshComponent*> Components;
     Owner->GetComponents(Components);
+    USkeletalMeshComponent* FirstValidComponent = nullptr;
     for (USkeletalMeshComponent* Component : Components)
     {
-        if (IsValid(Component) && (SkeletalMeshComponentName.IsNone() || Component->GetFName() == SkeletalMeshComponentName))
+        if (!IsValid(Component))
+        {
+            continue;
+        }
+
+        if (!FirstValidComponent)
+        {
+            FirstValidComponent = Component;
+        }
+
+        if (SkeletalMeshComponentName.IsNone() || Component->GetFName() == SkeletalMeshComponentName)
         {
             return Component;
         }
     }
-    return Components.Num() > 0 ? Components[0] : nullptr;
+
+    if (!SkeletalMeshComponentName.IsNone() && !bWarnedSkeletalMeshComponentFallback)
+    {
+        UE_LOG(
+            LogCodexVehicleShowcaseDrive,
+            Warning,
+            TEXT("Actor %s has no SkeletalMeshComponent named %s; %s"),
+            *Owner->GetName(),
+            *SkeletalMeshComponentName.ToString(),
+            FirstValidComponent ? TEXT("using the first valid SkeletalMeshComponent fallback") : TEXT("no valid SkeletalMeshComponent is available"));
+        bWarnedSkeletalMeshComponentFallback = true;
+    }
+    return FirstValidComponent;
 }
 
 UAudioComponent* UCodexVehicleShowcaseDriveComponent::FindAudioComponent(FName ComponentName) const

@@ -266,45 +266,16 @@ Commands:
     }
 
     private static Dictionary<string, List<string>> ParseOptions(string[] args)
-    {
-        var result = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        for (var i = 0; i < args.Length; i++)
-        {
-            var token = args[i];
-            if (!token.StartsWith("--", StringComparison.Ordinal))
-            {
-                result.TryAdd("_", []);
-                result["_"].Add(token);
-                continue;
-            }
-
-            var key = token[2..];
-            var value = "true";
-            var equalsIndex = key.IndexOf('=');
-            if (equalsIndex >= 0)
-            {
-                value = key[(equalsIndex + 1)..];
-                key = key[..equalsIndex];
-            }
-            else if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
-            {
-                value = args[++i];
-            }
-
-            result.TryAdd(key, []);
-            result[key].Add(value);
-        }
-        return result;
-    }
+        => CliOptions.Parse(args);
 
     private static string? Get(Dictionary<string, List<string>> options, string key)
-        => options.TryGetValue(key, out var values) && values.Count > 0 ? values[^1] : null;
+        => CliOptions.Get(options, key);
 
     private static bool Has(Dictionary<string, List<string>> options, string key)
-        => options.TryGetValue(key, out var values) && values.Any(v => v.Equals("true", StringComparison.OrdinalIgnoreCase));
+        => CliOptions.Has(options, key);
 
     private static List<string> GetMany(Dictionary<string, List<string>> options, string key)
-        => options.TryGetValue(key, out var values) ? values : [];
+        => CliOptions.GetMany(options, key);
 
     private static int Fail(string message)
     {
@@ -1713,9 +1684,7 @@ Commands:
     }
 
     private static bool IsBuildDocAuditStatusAccepted(string status)
-        => status.Equals("passed", StringComparison.OrdinalIgnoreCase)
-            || status.Equals("passed_with_documented_limits", StringComparison.OrdinalIgnoreCase)
-            || status.Equals("documented_unavailable", StringComparison.OrdinalIgnoreCase);
+        => AuditStatusRules.IsBuildDocAuditStatusAccepted(status);
 
     private static JsonObject BuildBuildDocAuditEvidenceEntry(string evidencePath)
     {
@@ -14767,7 +14736,7 @@ _main()
     }
 
     private static bool IsGameAssetPath(string? assetPath)
-        => !string.IsNullOrWhiteSpace(assetPath) && assetPath.StartsWith("/Game/", StringComparison.Ordinal);
+        => AssetPathRules.IsGameAssetPath(assetPath);
 
     private static double ParseDoubleOption(string value, string optionName)
     {
@@ -25053,26 +25022,10 @@ def bootstrap(activation_source=None):
     }
 
     private static bool IsPathWithinDirectory(string path, string directory)
-    {
-        var fullPath = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var fullDirectory = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        return fullPath.Equals(fullDirectory, StringComparison.OrdinalIgnoreCase)
-            || fullPath.StartsWith(fullDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-            || fullPath.StartsWith(fullDirectory + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
-    }
+        => CodexPathRules.IsPathWithinDirectory(path, directory);
 
     private static bool IsUnsafeRelativePath(string relativePath)
-    {
-        if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath))
-        {
-            return true;
-        }
-
-        var parts = relativePath.Split(
-            new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
-            StringSplitOptions.RemoveEmptyEntries);
-        return parts.Any(part => part.Equals("..", StringComparison.Ordinal));
-    }
+        => CodexPathRules.IsUnsafeRelativePath(relativePath);
 
     private static List<string> ValidateQuarantineMetadataForImport(JsonObject metadata, string requestedFile, string requestedFileHash)
     {
@@ -25289,24 +25242,13 @@ def bootstrap(activation_source=None):
     }
 
     private static bool IsAllExportedSelector(string value)
-        => value.Equals("all-exported", StringComparison.OrdinalIgnoreCase)
-           || value.Equals("all-successful-exports", StringComparison.OrdinalIgnoreCase)
-           || value.Equals("exported", StringComparison.OrdinalIgnoreCase);
+        => UefnPacketSelectorRules.IsAllExportedSelector(value);
 
     private static bool IsAllExportedCurrentUefnContentFilesSelector(string value)
-        => value.Equals("all-exported-current-content", StringComparison.OrdinalIgnoreCase)
-           || value.Equals("all-exported-current-uefn-content", StringComparison.OrdinalIgnoreCase)
-           || value.Equals("all-exported-current-files", StringComparison.OrdinalIgnoreCase)
-           || value.Equals("all-successful-exports-current-content", StringComparison.OrdinalIgnoreCase)
-           || value.Equals("exported-current-content", StringComparison.OrdinalIgnoreCase);
+        => UefnPacketSelectorRules.IsAllExportedCurrentUefnContentFilesSelector(value);
 
     private static bool IsAllExportedCurrentHashBackedUefnContentFilesSelector(string value)
-        => value.Equals("all-exported-current-hash-backed", StringComparison.OrdinalIgnoreCase)
-           || value.Equals("all-exported-current-hashbacked", StringComparison.OrdinalIgnoreCase)
-           || value.Equals("all-exported-current-content-hash-backed", StringComparison.OrdinalIgnoreCase)
-           || value.Equals("all-exported-current-content-hashbacked", StringComparison.OrdinalIgnoreCase)
-           || value.Equals("all-successful-exports-current-hash-backed", StringComparison.OrdinalIgnoreCase)
-           || value.Equals("exported-current-hash-backed", StringComparison.OrdinalIgnoreCase);
+        => UefnPacketSelectorRules.IsAllExportedCurrentHashBackedUefnContentFilesSelector(value);
 
     private static List<string> FilterExportAuditPacketsForCurrentUefnEvidence(
         IReadOnlyList<string> packetPaths,
@@ -27990,37 +27932,10 @@ main()
     }
 
     private static bool IsUnder(string path, string root)
-    {
-        if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(root))
-        {
-            return false;
-        }
-        var fullPath = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        var fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        return fullPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
-    }
+        => CodexPathRules.IsUnder(path, root);
 
     private static string NormalizeHostPathKey(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return "";
-        }
-        try
-        {
-            return Path.GetFullPath(path)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                .Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar)
-                .ToLowerInvariant();
-        }
-        catch
-        {
-            return path.Replace('/', Path.DirectorySeparatorChar)
-                .Replace('\\', Path.DirectorySeparatorChar)
-                .TrimEnd(Path.DirectorySeparatorChar)
-                .ToLowerInvariant();
-        }
-    }
+        => CodexPathRules.NormalizeHostPathKey(path);
 
     private static string HashPacketForApproval(JsonObject packet)
     {
