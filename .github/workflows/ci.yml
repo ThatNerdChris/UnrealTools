@@ -32,13 +32,21 @@ jobs:
       - name: Check source file size budget
         shell: pwsh
         run: |
-          $oversized = Get-ChildItem -LiteralPath .\src -Filter *.cs -Recurse |
-            ForEach-Object {
-              $lineCount = (Get-Content -LiteralPath $_.FullName | Measure-Object -Line).Lines
-              if ($lineCount -gt 1500) {
-                [pscustomobject]@{ File = $_.FullName; Lines = $lineCount }
+          $sourceRoots = @(
+            ".\src",
+            ".\unreal\CodexAssetAutomation\Source"
+          )
+          $sourceExtensions = @(".cs", ".cpp", ".h", ".inl")
+          $oversized = foreach ($root in $sourceRoots) {
+            Get-ChildItem -LiteralPath $root -File -Recurse |
+              Where-Object { $sourceExtensions -contains $_.Extension } |
+              ForEach-Object {
+                $lineCount = (Get-Content -LiteralPath $_.FullName).Count
+                if ($lineCount -gt 1500) {
+                  [pscustomobject]@{ File = $_.FullName; Lines = $lineCount }
+                }
               }
-            }
+          }
           if ($oversized) {
             $oversized | Format-Table -AutoSize
             throw "Source files exceed the 1,500-line budget."
