@@ -321,13 +321,13 @@ Commands:
         {
             throw new InvalidOperationException("Tool config is missing. Run 'dotnet run --project src/CodexUefnTools.Cli -- init --sandbox <uproject> --uefn <uefnproject>'.");
         }
-        return JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        return RuntimeJsonDocuments.LoadConfig(path);
     }
 
     private static void SaveJson(string path, JsonNode node)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, node.ToJsonString(JsonOptions));
+        File.WriteAllText(path, RuntimeJsonDocuments.SerializeForPath(path, node, JsonOptions));
     }
 
     private static JsonObject? TryLoadJsonObject(string path)
@@ -339,7 +339,7 @@ Commands:
 
         try
         {
-            return JsonNode.Parse(File.ReadAllText(path, Encoding.UTF8))?.AsObject();
+            return RuntimeJsonDocuments.LoadForPath(path);
         }
         catch
         {
@@ -2963,7 +2963,7 @@ Commands:
 
         try
         {
-            return JsonNode.Parse(File.ReadAllText(path))?.AsObject();
+            return RuntimeJsonDocuments.LoadConfig(path);
         }
         catch
         {
