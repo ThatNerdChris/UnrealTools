@@ -6,8 +6,13 @@ internal static class Program
 {
     private sealed record TestCase(string Name, Action Body);
 
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if (FakeExternalTool.TryRun(args, out var fakeExitCode))
+        {
+            return fakeExitCode;
+        }
+
         var tests = new TestCase[]
         {
             new("CLI options preserve repeated values, equals values, flags, and positionals", CliOptionsParseCoversGenericForms),
@@ -15,7 +20,9 @@ internal static class Program
             new("Host path keys normalize slash and case differences", HostPathKeysNormalizeEquivalentPaths),
             new("BuildDoc audit accepts only documented completion statuses", BuildDocStatusAcceptanceIsExplicit),
             new("UEFN packet selector aliases stay stable", UefnPacketSelectorAliasesStayStable),
-            new("Game asset path rule accepts only /Game package paths", GameAssetPathRuleIsNarrow)
+            new("Game asset path rule accepts only /Game package paths", GameAssetPathRuleIsNarrow),
+            new("Golden CLI characterization covers the dispatch surface", GoldenCliCharacterization.CoversCommandDispatch),
+            new("Runtime JSON contracts round-trip through typed fixtures", JsonContractRoundTripTests.RoundTripFixtures)
         };
 
         var failures = new List<string>();
