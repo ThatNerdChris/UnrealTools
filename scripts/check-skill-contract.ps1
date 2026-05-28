@@ -48,6 +48,8 @@ $requiredHeadings = @(
 )
 
 $skillsRoot = Join-Path $RepoRoot "skills"
+$agentGuidePath = Join-Path $RepoRoot "AGENTS.md"
+$skillIndexPath = Join-Path $skillsRoot "README.md"
 $failures = New-Object System.Collections.Generic.List[object]
 
 foreach ($skill in $requiredSkills) {
@@ -92,10 +94,95 @@ foreach ($file in $unexpectedSkillFiles) {
     })
 }
 
+if (-not (Test-Path -LiteralPath $agentGuidePath)) {
+    $failures.Add([pscustomobject]@{
+        skill = "project_packaging"
+        path = $agentGuidePath
+        issue = "missing_agents_file"
+        missing_headings = @()
+    })
+}
+else {
+    $agentText = Get-Content -LiteralPath $agentGuidePath -Raw
+    $missingAgentHeadings = @()
+    foreach ($heading in @("Operating Model", "Skill Loading Protocol", "Runtime Boundaries", "Verification", "Change Discipline")) {
+        if ($agentText -notmatch ("(?m)^##\s+" + [regex]::Escape($heading) + "\s*$")) {
+            $missingAgentHeadings += $heading
+        }
+    }
+
+    foreach ($requiredReference in @(
+        @("skills/README.md", "skills\README.md"),
+        @("scripts/check-skill-contract.ps1", "scripts\check-skill-contract.ps1")
+    )) {
+        $hasReference = $false
+        foreach ($requiredText in $requiredReference) {
+            if ($agentText.Contains($requiredText)) {
+                $hasReference = $true
+                break
+            }
+        }
+
+        if (-not $hasReference) {
+            $missingAgentHeadings += "reference: $($requiredReference[0])"
+        }
+    }
+
+    if ($missingAgentHeadings.Count -gt 0) {
+        $failures.Add([pscustomobject]@{
+            skill = "project_packaging"
+            path = $agentGuidePath
+            issue = "missing_agent_instruction"
+            missing_headings = $missingAgentHeadings
+        })
+    }
+}
+
+if (-not (Test-Path -LiteralPath $skillIndexPath)) {
+    $failures.Add([pscustomobject]@{
+        skill = "skill_library"
+        path = $skillIndexPath
+        issue = "missing_skill_library_index"
+        missing_headings = @()
+    })
+}
+else {
+    $indexText = Get-Content -LiteralPath $skillIndexPath -Raw
+    $missingIndexHeadings = @()
+    foreach ($heading in @("Loading Rules", "Shared Workflow Skills", "Domain Index", "Maintenance Contract")) {
+        if ($indexText -notmatch ("(?m)^##\s+" + [regex]::Escape($heading) + "\s*$")) {
+            $missingIndexHeadings += $heading
+        }
+    }
+
+    if ($missingIndexHeadings.Count -gt 0) {
+        $failures.Add([pscustomobject]@{
+            skill = "skill_library"
+            path = $skillIndexPath
+            issue = "missing_skill_library_heading"
+            missing_headings = $missingIndexHeadings
+        })
+    }
+
+    foreach ($skill in $requiredSkills) {
+        $expectedIndexEntry = "skills/$skill/SKILL.md"
+        if (-not $indexText.Contains($expectedIndexEntry)) {
+            $failures.Add([pscustomobject]@{
+                skill = $skill
+                path = $skillIndexPath
+                issue = "missing_skill_index_entry"
+                missing_headings = @()
+            })
+        }
+    }
+}
+
 $result = [pscustomobject]@{
     status = if ($failures.Count -eq 0) { "passed" } else { "failed" }
     checked_skill_count = $requiredSkills.Count
     required_heading_count = $requiredHeadings.Count
+    checked_packaging_file_count = 2
+    checked_skill_index_entry_count = $requiredSkills.Count
     failures = $failures
 }
 

@@ -10,17 +10,19 @@ public class CodexAssetAutomation : ModuleRules
         PublicDependencyModuleNames.AddRange(new[]
         {
             "AssetRegistry",
+            "ControlRig",
             "Core",
             "CoreUObject",
-            "Engine"
+            "Engine",
+            "RigVM"
         });
 
         PrivateDependencyModuleNames.AddRange(new[]
         {
             "AdvancedPreviewScene",
+            "AnimationCore",
             "AssetTools",
             "ApplicationCore",
-            "ControlRig",
             "ControlRigDeveloper",
             "ControlRigEditor",
             "EditorSubsystem",
@@ -39,10 +41,10 @@ public class CodexAssetAutomation : ModuleRules
             "Projects",
             "RenderCore",
             "RHI",
-            "RigVM",
             "RigVMDeveloper",
             "Slate",
             "SlateCore",
+            "SkeletalMeshDescription",
             "StaticMeshDescription",
             "UMG",
             "UMGEditor",

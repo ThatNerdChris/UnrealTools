@@ -22,6 +22,7 @@
 - Final visible-editor inspection passed after the shutdown fix, no `UnrealEditor` or `CrashReportClientEditor` process remained after the settle window, and final crash-status reports stayed passed.
 - A later strict Niagara actual-visual implementation regression created two D3D11 crash folders while reading an LDR render target through the float16 readback path. Those folders were diagnosed, preserved, and archived after the stale `CrashReportClientEditor.exe` handle was released.
 - Archive `20260528015739-8cd5fc35a` moved both D3D11 crash folders with 0 failures. Post-archive `CrashStatus-20260528015743-71da4c335.json` and final `CrashStatus-20260528020841-9d3a7cdd4.json` passed.
+- Final export-only UEFN closeout also has clean crash evidence: `CrashStatus-20260528030113-5fc82c745.json` passed after the selector fix, explicit export audit, and broad current hash-backed export audit.
 
 ## Files/assets changed
 - `C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\Program.cs`
@@ -54,6 +55,7 @@
 - Follow-up archive report inspection: status `passed`, selected `1`, moved `1`, failures `0`.
 - `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- crash-status --json`
 - Post-archive crash status inspection: status `passed`, no real Unreal crash dump directories under active roots.
+- `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- crash-status --json`
 - `Get-CimInstance Win32_Process -Filter "name='CrashReportClientEditor.exe'" | Select-Object ProcessId,Name,CommandLine`
 - `Stop-Process -Id 20792 -Force`
 - `dotnet run --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- archive-crashes --json`
@@ -107,6 +109,7 @@
 - D3D11 crash archive manifest: `C:\Users\user\Desktop\UnrealTools\.codexuefn\crash-archive\20260528015739-8cd5fc35a\manifest.json`.
 - Clean post-archive crash-status: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260528015743-71da4c335.json`.
 - Final clean crash-status: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260528020841-9d3a7cdd4.json`.
+- Final export-only closeout crash-status: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260528030113-5fc82c745.json` (`status: passed`).
 
 ## Failures/blockers
 - Historical crash dump directories are now archived out of active roots, including current UE5 direct `-ExecutePythonScript` crash evidence and older UEFN access violations.
@@ -123,6 +126,7 @@
 - `restore-crashes` has been exercised only as a dry-run; the archived crash folders remain archived to preserve the clean active crash baseline.
 - `crash-status` can return to `attention` if a future UE/UEFN run creates a new real crash dump folder.
 - Crash folders cannot be moved while UE crash reporter processes still hold them open; the required operator action is to wait for or stop the stale reporter, then rerun `archive-crashes`.
+- No new crash folder was created by the final export-only UEFN audit, BuildDoc audit, or final crash-status pass.
 
 ## Next actions
 - No remaining crash archive action for this UE5-only goal closeout.

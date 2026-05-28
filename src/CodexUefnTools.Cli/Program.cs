@@ -166,6 +166,8 @@ internal static class Program
                 "observe" => RunAssetMode("Observe", options),
                 "import" => ImportAssetFiles(options),
                 "author-static-mesh" => AuthorStaticMesh(options),
+                "author-vehicle-skeletal-mesh" => AuthorVehicleSkeletalMesh(options),
+                "author-vehicle-showcase-blueprint" => AuthorVehicleShowcaseBlueprint(options),
                 "author-production-material" => AuthorProductionMaterial(options),
                 "author-skeleton-edit" or "author-bone-edit" => AuthorSkeletonEdit(options),
                 "author-material" => AuthorMaterial(options),
@@ -226,21 +228,25 @@ Commands:
   observe --asset /Game/Path/Asset [--runtime commandlet|editor] [--enable-audio-playback for live SoundWave playback probes]
   import --file <quarantined-file> --dest /Game/Folder [--kind auto|static-mesh|skeletal-mesh|animation] [--skeleton /Game/Path/Skeleton] [--replace-existing] [--fbx-combine-meshes true|false] [--fbx-generate-lightmap-uvs true|false] [--fbx-auto-generate-collision true|false] [--fbx-one-convex-hull-per-ucx true|false] [--fbx-import-materials true|false] [--fbx-import-textures true|false] [--fbx-create-physics-asset true|false]
       auto uses UE import factories for textures, audio, and other supported file types; mesh imports keep material and texture import enabled by default and enforce it for FBX mesh kinds.
-  author-static-mesh --path /Game/Folder/SM_Name [--material /Game/Folder/M_or_MI] [--accent-material /Game/Folder/M_or_MI] [--sides n] [--radius n] [--height n] [--replace-existing]
+  author-static-mesh --path /Game/Folder/SM_Name [--profile faceted-column|vfx-flame-shard|vfx-spark-streak] [--material /Game/Folder/M_or_MI] [--accent-material /Game/Folder/M_or_MI] [--sides n] [--radius n] [--height n] [--replace-existing]
       Authors a closed UE-native static mesh with generated geometry, valid source normals/tangents, two UV channels, material slots, simple collision, and lightmap settings without importing a static mesh file.
-  author-production-material --path /Game/Folder/M_Name [--style hero-sci-fi-panel|oxidized-copper|opal-ceramic] [--replace-existing] [--restart-editor] [--timeout-seconds n] [--json]
+  author-vehicle-skeletal-mesh --path /Game/Folder/SK_Name [--paint-material /Game/Folder/M_or_MI] [--tire-material /Game/Folder/M_or_MI] [--hub-material /Game/Folder/M_or_MI] [--trim-material /Game/Folder/M_or_MI] [--wheel-radius n] [--wheel-width n] [--wheel-sides n] [--replace-existing]
+      Authors a UE-native skeletal car mesh from scratch with body, cabin, wheels, wheel bones, rigid wheel skin weights, a tailpipe socket, material slots, and a generated skeleton asset in the real project.
+  author-vehicle-showcase-blueprint --path /Game/Folder/BP_Name --skeletal-mesh /Game/Path/SK_Car --paint-material /Game/Path/M_Paint --tire-material /Game/Path/M_Tire --hub-material /Game/Path/M_Hub --trim-material /Game/Path/M_Trim --niagara-system /Game/Path/NS_Trail --control-rig /Game/Path/CR_Car --engine-sound /Game/Path/SW_Engine --acceleration-sound /Game/Path/SW_Accel --brake-sound /Game/Path/SW_Brake --hard-turn-sound /Game/Path/SW_Turn [--wheel-radius n] [--replace-existing]
+      Authors a UE-native Actor Blueprint that assembles the from-scratch skeletal car, animated paint material, Control Rig runtime driver, tailpipe Niagara, and engine/acceleration/brake/hard-turn audio components.
+  author-production-material --path /Game/Folder/M_Name [--style hero-sci-fi-panel|oxidized-copper|opal-ceramic|animated-subsurface-car-paint] [--replace-existing] [--restart-editor] [--timeout-seconds n] [--json]
       Uses the visible UE5 editor bridge to create a high-detail procedural material with manually arranged graph lanes, layout scoring, live C++ material validation, rendered graph/preview evidence, and an opened material editor for review.
   author-skeleton-edit --source /Game/Path/SkeletalMesh --path /Game/Folder/SK_Name [--parent-bone BoneName] [--new-bone BoneName] [--renamed-bone BoneName] [--initial-translation x,y,z] [--modified-translation x,y,z] [--tip-translation x,y,z] [--material /Game/Path/Material] [--material-slot-index n] [--replace-existing] [--restart-editor] [--timeout-seconds n] [--json]
       Uses the visible UE5 editor bridge and UE SkeletonModifier to duplicate a skeletal mesh, create/rename/reparent/translate bones, optionally assign a material slot, commit the edited skeleton, record measurements, open the asset editor, and write screenshots/evidence.
-  author-material --path /Game/Folder/M_Name [--base-color r,g,b,a] [--roughness n] [--metallic n] [--emissive-color r,g,b,a] [--opacity n | --opacity-mask n] [--blend-mode opaque|masked|translucent] [--base-color-texture /Game/Texture] [--base-color-function /Game/MaterialFunction] [--normal-texture /Game/NormalTexture] [--orm-texture /Game/MaskTexture] [--world-position-offset x,y,z] [--replace-existing] [--runtime commandlet|editor]
+  author-material --path /Game/Folder/M_Name [--base-color r,g,b,a] [--roughness n] [--metallic n] [--emissive-color r,g,b,a] [--emissive-strength n] [--opacity n | --opacity-mask n] [--blend-mode opaque|masked|translucent|additive] [--shading-model default-lit|unlit] [--used-with-skeletal-mesh] [--used-with-niagara-sprites] [--used-with-niagara-mesh-particles] [--base-color-texture /Game/Texture] [--base-color-function /Game/MaterialFunction] [--normal-texture /Game/NormalTexture] [--orm-texture /Game/MaskTexture] [--world-position-offset x,y,z] [--replace-existing] [--runtime commandlet|editor]
       Use --runtime editor for production material graphs with textures, emissive/opacity, ORM, WPO, or export planning; UE 5.7 commandlet material graph authoring is intentionally gated.
   author-material-function --path /Game/Folder/MF_Name [--kind default|material-layer|material-layer-blend] [--tint r,g,b,a] [--scale n] [--base-color r,g,b,a] [--roughness n] [--metallic n] [--alpha n] [--replace-existing] --runtime editor
       Requires live editor authoring plus a separate live editor validation reload; UE 5.7 commandlets do not expose material-function editor graph expressions reliably, even for stock engine functions.
   author-material-instance --path /Game/Folder/MI_Name --parent /Game/Folder/M_Name [--base-color r,g,b,a] [--roughness n] [--metallic n] [--emissive-color r,g,b,a] [--opacity n] [--opacity-mask n] [--orm-texture /Game/MaskTexture] [--world-position-offset x,y,z] [--scalar Name=n] [--vector Name=r,g,b,a] [--texture Name=/Game/Texture] [--replace-existing] [--runtime commandlet|editor]
       Use --runtime editor when the parent material was live-authored or when planning export for live-authored material graphs.
   author-widget --path /Game/Folder/WBP_Name [--text "Label"] [--with-controller-buttons] [--with-menu-animation] [--primary-label "Accept"] [--secondary-label "Back"] [--replace-existing]
-  author-niagara-system --path /Game/Folder/NS_Name [--emitter-mode empty|default-sprite|stateless-sprite|template] [--emitter-name Name] [--emitter-template /Niagara/DefaultAssets/Templates/Emitters/Fountain.Fountain] [--replace-existing] [--runtime commandlet|editor]
-  author-control-rig --path /Game/Folder/CR_Name [--source /Game/Path/SkeletalMeshOrSkeleton] [--modular] [--include-controls] [--control-target-bone BoneName] [--control-shape-name ShapeName] [--control-shape-translation x,y,z] [--control-shape-rotation pitch,yaw,roll] [--control-shape-scale x,y,z] [--solve-mode root-translation|bone-translation] [--target-bone BoneName] [--translation x,y,z] [--replace-existing]
+  author-niagara-system --path /Game/Folder/NS_Name [--emitter-mode empty|default-sprite|stateless-sprite|template|magenta-fire-trail|magenta-fire-trail-mesh] [--emitter-name Name] [--emitter-template /Niagara/DefaultAssets/Templates/Emitters/Fountain.Fountain] [--renderer-material /Game/Folder/M_Material] [--flame-mesh /Game/Folder/SM_FlameShard] [--spark-mesh /Game/Folder/SM_SparkShard] [--replace-existing] [--runtime commandlet|editor]
+  author-control-rig --path /Game/Folder/CR_Name [--source /Game/Path/SkeletalMeshOrSkeleton] [--modular] [--include-controls] [--control-target-bone BoneName] [--control-shape-name ShapeName] [--control-shape-translation x,y,z] [--control-shape-rotation pitch,yaw,roll] [--control-shape-scale x,y,z] [--solve-mode root-translation|bone-translation|vehicle-wheel-spin-steer] [--target-bone BoneName] [--translation x,y,z] [--wheel-radius Cm] [--drive-distance Cm] [--steer-degrees Degrees] [--replace-existing]
   repair-static-mesh --asset /Game/Folder/SM_Name [--clear-simple-collision] [--add-box-collision] [--collision-complexity default|simple-and-complex|simple-as-complex|complex-as-simple] [--lightmap-coordinate-index n] [--lightmap-resolution n] [--generate-lightmap-uvs] [--lod-count n] [--lod-percent-triangles 1,0.5,...] [--lod-screen-sizes 1,0.5,...] [--auto-compute-lod-screen-size true|false]
   repair-texture --asset /Game/Folder/T_Name [--normal-map] [--srgb true|false] [--compression default|normal-map|masks|grayscale] [--lod-group world|world-normal-map|ui|effects|character] [--mip-gen-settings from-texture-group|no-mipmaps]
   repair-audio --asset /Game/Folder/SW_Name [--looping true|false] [--attenuation-enabled true|false] [--attenuation-path /Game/Folder/SA_Name] [--attenuation-radius n] [--attenuation-falloff n] [--spatialization true|false] [--concurrency-enabled true|false] [--concurrency-path /Game/Folder/SC_Name] [--max-concurrent n] [--resolution-rule prevent-new|stop-oldest|stop-farthest-then-oldest|stop-lowest-priority|stop-quietest] [--virtualization-mode disabled|play-when-silent|restart|seek-restart]
@@ -1232,15 +1238,42 @@ Commands:
         var packetOptions = GetMany(options, "packet")
             .Where(value => !string.IsNullOrWhiteSpace(value))
             .ToList();
-        if (packetOptions.Count == 0)
+        var defaultedToLatest = packetOptions.Count == 0;
+        if (defaultedToLatest)
         {
             packetOptions.Add("latest");
         }
+
+        var hashBackedCurrentUefnContentFilesOnly = packetOptions.Any(IsAllExportedCurrentHashBackedUefnContentFilesSelector);
+        var currentUefnContentFilesOnly = packetOptions.Any(IsAllExportedCurrentUefnContentFilesSelector)
+            || hashBackedCurrentUefnContentFilesOnly;
+        var packetSelection = new JsonObject
+        {
+            ["mode"] = hashBackedCurrentUefnContentFilesOnly
+                ? "all_exported_current_hash_backed_uefn_content_files"
+                : currentUefnContentFilesOnly
+                    ? "all_exported_current_uefn_content_files"
+                    : defaultedToLatest
+                        ? "latest"
+                        : "packet_paths",
+            ["defaulted_to_latest"] = defaultedToLatest,
+            ["current_uefn_content_files_only"] = currentUefnContentFilesOnly,
+            ["hash_backed_current_uefn_content_files_only"] = hashBackedCurrentUefnContentFilesOnly,
+            ["skipped_packets"] = new JsonArray()
+        };
 
         List<string> packetPaths = [];
         try
         {
             packetPaths = ResolveVerificationPacketPaths(packetOptions);
+            if (currentUefnContentFilesOnly)
+            {
+                packetPaths = FilterExportAuditPacketsForCurrentUefnEvidence(
+                    packetPaths,
+                    uefnContentPath,
+                    hashBackedCurrentUefnContentFilesOnly,
+                    packetSelection);
+            }
         }
         catch (Exception ex)
         {
@@ -1553,6 +1586,7 @@ Commands:
                 "UEFN moderation and Creator Portal publishing",
                 "Verse/device authoring and island publishing"),
             ["packet_selectors"] = BuildJsonStringArray(packetOptions),
+            ["packet_selection"] = packetSelection,
             ["allow_skipped_conflicts"] = allowSkippedConflicts,
             ["config_checks"] = configChecks,
             ["uefn_project_verification_boundary"] = BuildUefnProjectVerificationBoundary(config),
@@ -10547,11 +10581,20 @@ Commands:
             return Fail("--height must be positive.");
         }
 
+        var profile = (Get(options, "profile") ?? "faceted-column").Trim();
+        if (!string.Equals(profile, "faceted-column", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(profile, "vfx-flame-shard", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(profile, "vfx-spark-streak", StringComparison.OrdinalIgnoreCase))
+        {
+            return Fail("--profile must be faceted-column, vfx-flame-shard, or vfx-spark-streak.");
+        }
+
         var operation = new JsonObject
         {
             ["operation"] = "create_static_mesh",
             ["asset_path"] = assetPath,
             ["replace_existing"] = Has(options, "replace-existing"),
+            ["profile"] = profile,
             ["sides"] = sides,
             ["radius"] = radius,
             ["height"] = height
@@ -10579,6 +10622,147 @@ Commands:
         return RunAuthorAssetsWithFreshValidation(options, request, assetPath!);
     }
 
+    private static int AuthorVehicleSkeletalMesh(Dictionary<string, List<string>> options)
+    {
+        var assetPath = Get(options, "path") ?? Get(options, "asset");
+        if (!IsGameAssetPath(assetPath))
+        {
+            return Fail("--path must be a /Game/... skeletal mesh asset path.");
+        }
+
+        var wheelRadius = ParseDoubleOption(Get(options, "wheel-radius") ?? "34", "--wheel-radius");
+        if (wheelRadius <= 0.0)
+        {
+            return Fail("--wheel-radius must be positive.");
+        }
+
+        var wheelWidth = ParseDoubleOption(Get(options, "wheel-width") ?? "22", "--wheel-width");
+        if (wheelWidth <= 0.0)
+        {
+            return Fail("--wheel-width must be positive.");
+        }
+
+        var wheelSides = ParseIntOption(Get(options, "wheel-sides") ?? "40", "--wheel-sides");
+        if (wheelSides < 16 || wheelSides > 96)
+        {
+            return Fail("--wheel-sides must be between 16 and 96.");
+        }
+
+        var operation = new JsonObject
+        {
+            ["operation"] = "create_vehicle_skeletal_mesh",
+            ["asset_path"] = assetPath,
+            ["replace_existing"] = Has(options, "replace-existing"),
+            ["wheel_radius"] = wheelRadius,
+            ["wheel_width"] = wheelWidth,
+            ["wheel_sides"] = wheelSides
+        };
+
+        static bool AddMaterialOption(JsonObject operation, Dictionary<string, List<string>> options, string optionName, string fieldName)
+        {
+            var material = Get(options, optionName);
+            if (string.IsNullOrWhiteSpace(material))
+            {
+                return true;
+            }
+            if (!IsGameAssetPath(material))
+            {
+                return false;
+            }
+            operation[fieldName] = material;
+            return true;
+        }
+
+        if (!AddMaterialOption(operation, options, "paint-material", "paint_material"))
+        {
+            return Fail("--paint-material must be a /Game/... material or material-instance asset path.");
+        }
+        if (!AddMaterialOption(operation, options, "tire-material", "tire_material"))
+        {
+            return Fail("--tire-material must be a /Game/... material or material-instance asset path.");
+        }
+        if (!AddMaterialOption(operation, options, "hub-material", "hub_material"))
+        {
+            return Fail("--hub-material must be a /Game/... material or material-instance asset path.");
+        }
+        if (!AddMaterialOption(operation, options, "trim-material", "trim_material"))
+        {
+            return Fail("--trim-material must be a /Game/... material or material-instance asset path.");
+        }
+
+        var request = BaseRequest(options);
+        request["operations"] = new JsonArray(operation);
+        return RunAuthorAssetsWithFreshValidation(options, request, assetPath!);
+    }
+
+    private static int AuthorVehicleShowcaseBlueprint(Dictionary<string, List<string>> options)
+    {
+        var assetPath = Get(options, "path") ?? Get(options, "asset");
+        if (!IsGameAssetPath(assetPath))
+        {
+            return Fail("--path must be a /Game/... Actor Blueprint asset path.");
+        }
+
+        var operation = new JsonObject
+        {
+            ["operation"] = "create_vehicle_showcase_blueprint",
+            ["asset_path"] = assetPath,
+            ["replace_existing"] = Has(options, "replace-existing")
+        };
+
+        static bool AddRequiredAssetOption(JsonObject operation, Dictionary<string, List<string>> options, string optionName, string fieldName, out string error)
+        {
+            error = "";
+            var value = Get(options, optionName);
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                error = $"--{optionName} is required.";
+                return false;
+            }
+            if (!IsGameAssetPath(value))
+            {
+                error = $"--{optionName} must be a /Game/... asset path.";
+                return false;
+            }
+            operation[fieldName] = value;
+            return true;
+        }
+
+        var requiredAssets = new (string option, string field)[]
+        {
+            ("skeletal-mesh", "skeletal_mesh"),
+            ("paint-material", "paint_material"),
+            ("tire-material", "tire_material"),
+            ("hub-material", "hub_material"),
+            ("trim-material", "trim_material"),
+            ("niagara-system", "niagara_system"),
+            ("control-rig", "control_rig"),
+            ("engine-sound", "engine_sound"),
+            ("acceleration-sound", "acceleration_sound"),
+            ("brake-sound", "brake_sound"),
+            ("hard-turn-sound", "hard_turn_sound")
+        };
+
+        foreach (var (option, field) in requiredAssets)
+        {
+            if (!AddRequiredAssetOption(operation, options, option, field, out var error))
+            {
+                return Fail(error);
+            }
+        }
+
+        var wheelRadius = ParseDoubleOption(Get(options, "wheel-radius") ?? "34", "--wheel-radius");
+        if (wheelRadius <= 0.0)
+        {
+            return Fail("--wheel-radius must be positive.");
+        }
+        operation["wheel_radius"] = wheelRadius;
+
+        var request = BaseRequest(options);
+        request["operations"] = new JsonArray(operation);
+        return RunAuthorAssetsWithFreshValidation(options, request, assetPath!);
+    }
+
     private static int AuthorProductionMaterial(Dictionary<string, List<string>> options)
     {
         var assetPath = Get(options, "path") ?? Get(options, "asset");
@@ -10590,7 +10774,7 @@ Commands:
         var style = Get(options, "style") ?? "hero-sci-fi-panel";
         if (!IsSupportedProductionMaterialStyle(style))
         {
-            return Fail("--style must be hero-sci-fi-panel, oxidized-copper, or opal-ceramic.");
+            return Fail("--style must be hero-sci-fi-panel, oxidized-copper, opal-ceramic, or animated-subsurface-car-paint.");
         }
 
         var config = LoadConfig();
@@ -10735,7 +10919,7 @@ Commands:
     }
 
     private static bool IsSupportedProductionMaterialStyle(string style)
-        => style.ToLowerInvariant() is "hero-sci-fi-panel" or "oxidized-copper" or "opal-ceramic";
+        => style.ToLowerInvariant() is "hero-sci-fi-panel" or "oxidized-copper" or "opal-ceramic" or "animated-subsurface-car-paint" or "animated-subsurface-layered-paint";
 
     private static int AuthorSkeletonEdit(Dictionary<string, List<string>> options)
     {
@@ -10938,6 +11122,10 @@ Commands:
         {
             operation["emissive_color"] = ParseColorArray(emissiveColor, "--emissive-color");
         }
+        if (Get(options, "emissive-strength") is string emissiveStrength)
+        {
+            operation["emissive_strength"] = ParseDoubleOption(emissiveStrength, "--emissive-strength");
+        }
         if (Get(options, "opacity") is string opacity)
         {
             operation["opacity"] = ParseDoubleOption(opacity, "--opacity");
@@ -10955,17 +11143,39 @@ Commands:
         {
             if (!IsSupportedBlendMode(blendMode))
             {
-                return Fail("--blend-mode must be opaque, masked, or translucent.");
+                return Fail("--blend-mode must be opaque, masked, translucent, or additive.");
             }
-            if (hasOpacity && !string.Equals(blendMode, "translucent", StringComparison.OrdinalIgnoreCase))
+            if (hasOpacity
+                && !string.Equals(blendMode, "translucent", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(blendMode, "additive", StringComparison.OrdinalIgnoreCase))
             {
-                return Fail("--opacity requires --blend-mode translucent.");
+                return Fail("--opacity requires --blend-mode translucent or additive.");
             }
             if (hasOpacityMask && !string.Equals(blendMode, "masked", StringComparison.OrdinalIgnoreCase))
             {
                 return Fail("--opacity-mask requires --blend-mode masked.");
             }
             operation["blend_mode"] = blendMode;
+        }
+        if (Get(options, "shading-model") is string shadingModel)
+        {
+            if (!IsSupportedMaterialShadingModel(shadingModel))
+            {
+                return Fail("--shading-model must be default-lit or unlit.");
+            }
+            operation["shading_model"] = shadingModel;
+        }
+        if (Has(options, "used-with-niagara-sprites") || Has(options, "niagara-sprites"))
+        {
+            operation["used_with_niagara_sprites"] = true;
+        }
+        if (Has(options, "used-with-niagara-mesh-particles") || Has(options, "niagara-mesh-particles") || Has(options, "niagara-meshes"))
+        {
+            operation["used_with_niagara_mesh_particles"] = true;
+        }
+        if (Has(options, "used-with-skeletal-mesh") || Has(options, "skeletal-mesh") || Has(options, "skeletal-meshes"))
+        {
+            operation["used_with_skeletal_mesh"] = true;
         }
         if (Get(options, "base-color-texture") is string baseColorTexture)
         {
@@ -11107,9 +11317,31 @@ Commands:
         if (!string.Equals(emitterMode, "default-sprite", StringComparison.OrdinalIgnoreCase)
             && !string.Equals(emitterMode, "stateless-sprite", StringComparison.OrdinalIgnoreCase)
             && !string.Equals(emitterMode, "template", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(emitterMode, "magenta-fire-trail", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(emitterMode, "magenta-fire-sparks", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(emitterMode, "codex-magenta-fire-trail", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(emitterMode, "magenta-fire-trail-mesh", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(emitterMode, "magenta-fire-sparks-mesh", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(emitterMode, "codex-magenta-fire-trail-mesh", StringComparison.OrdinalIgnoreCase)
             && !string.Equals(emitterMode, "empty", StringComparison.OrdinalIgnoreCase))
         {
-            return Fail("--emitter-mode must be default-sprite, stateless-sprite, template, or empty.");
+            return Fail("--emitter-mode must be magenta-fire-trail, magenta-fire-trail-mesh, default-sprite, stateless-sprite, template, or empty.");
+        }
+        var isMeshFireTrail = string.Equals(emitterMode, "magenta-fire-trail-mesh", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(emitterMode, "magenta-fire-sparks-mesh", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(emitterMode, "codex-magenta-fire-trail-mesh", StringComparison.OrdinalIgnoreCase);
+        var flameMesh = Get(options, "flame-mesh") ?? Get(options, "flame-static-mesh");
+        var sparkMesh = Get(options, "spark-mesh") ?? Get(options, "spark-static-mesh");
+        if (isMeshFireTrail)
+        {
+            if (!IsGameAssetPath(flameMesh))
+            {
+                return Fail("--flame-mesh is required for magenta-fire-trail-mesh and must be a /Game/... static mesh asset path.");
+            }
+            if (!IsGameAssetPath(sparkMesh))
+            {
+                return Fail("--spark-mesh is required for magenta-fire-trail-mesh and must be a /Game/... static mesh asset path.");
+            }
         }
 
         var operation = new JsonObject
@@ -11120,7 +11352,9 @@ Commands:
             ["emitter_mode"] = emitterMode,
             ["emitter_name"] = Get(options, "emitter-name") ?? "CodexSprite",
             ["emitter_template"] = Get(options, "emitter-template") ?? "/Niagara/DefaultAssets/Templates/Emitters/Fountain.Fountain",
-            ["renderer_material"] = Get(options, "renderer-material") ?? ""
+            ["renderer_material"] = Get(options, "renderer-material") ?? "",
+            ["flame_mesh"] = flameMesh ?? "",
+            ["spark_mesh"] = sparkMesh ?? ""
         };
 
         var runtime = Get(options, "runtime");
@@ -11194,23 +11428,48 @@ Commands:
 
         var solveMode = Get(options, "solve-mode");
         JsonArray? translation = null;
+        double? vehicleWheelRadius = null;
+        double? vehicleDriveDistance = null;
+        double? vehicleSteerDegrees = null;
         if (!string.IsNullOrWhiteSpace(solveMode))
         {
             solveMode = solveMode.Trim().ToLowerInvariant();
-            if (solveMode is not ("root-translation" or "bone-translation"))
+            if (solveMode is not ("root-translation" or "bone-translation" or "vehicle-wheel-spin-steer" or "vehicle_wheel_spin_steer"))
             {
-                return Fail("--solve-mode must be root-translation or bone-translation.");
+                return Fail("--solve-mode must be root-translation, bone-translation, or vehicle-wheel-spin-steer.");
             }
             if (string.IsNullOrWhiteSpace(source))
             {
                 return Fail("--source is required when --solve-mode is used so validation can build an expected frame.");
             }
-            var translationText = Get(options, "translation") ?? Get(options, "translation-offset");
-            if (string.IsNullOrWhiteSpace(translationText))
+            if (solveMode is "root-translation" or "bone-translation")
             {
-                return Fail("--translation must be provided as x,y,z when --solve-mode is used.");
+                var translationText = Get(options, "translation") ?? Get(options, "translation-offset");
+                if (string.IsNullOrWhiteSpace(translationText))
+                {
+                    return Fail("--translation must be provided as x,y,z when --solve-mode root-translation or bone-translation is used.");
+                }
+                translation = ParseVector3Array(translationText, "--translation");
             }
-            translation = ParseVector3Array(translationText, "--translation");
+            else
+            {
+                solveMode = "vehicle-wheel-spin-steer";
+                vehicleWheelRadius = ParseDoubleOption(Get(options, "wheel-radius") ?? Get(options, "vehicle-wheel-radius") ?? "34", "--wheel-radius");
+                vehicleDriveDistance = ParseDoubleOption(Get(options, "drive-distance") ?? Get(options, "vehicle-drive-distance") ?? "150", "--drive-distance");
+                vehicleSteerDegrees = ParseDoubleOption(Get(options, "steer-degrees") ?? Get(options, "vehicle-steer-degrees") ?? "28", "--steer-degrees");
+                if (vehicleWheelRadius <= 0.0)
+                {
+                    return Fail("--wheel-radius must be positive for vehicle-wheel-spin-steer.");
+                }
+                if (Math.Abs(vehicleDriveDistance.Value) < 0.001)
+                {
+                    return Fail("--drive-distance must be non-zero for vehicle-wheel-spin-steer.");
+                }
+                if (vehicleSteerDegrees < -75.0 || vehicleSteerDegrees > 75.0)
+                {
+                    return Fail("--steer-degrees must be between -75 and 75 for vehicle-wheel-spin-steer.");
+                }
+            }
         }
 
         var operation = new JsonObject
@@ -11253,15 +11512,24 @@ Commands:
                     "components must be positive");
             }
         }
-        if (!string.IsNullOrWhiteSpace(solveMode) && translation is not null)
+        if (!string.IsNullOrWhiteSpace(solveMode))
         {
             operation["solve_mode"] = solveMode;
-            operation["translation_offset"] = translation;
-            operation["propagate_to_children"] = !Has(options, "no-propagate-to-children");
-            var targetBone = Get(options, "target-bone") ?? Get(options, "bone");
-            if (!string.IsNullOrWhiteSpace(targetBone))
+            if (translation is not null)
             {
-                operation["target_bone"] = targetBone;
+                operation["translation_offset"] = translation;
+                operation["propagate_to_children"] = !Has(options, "no-propagate-to-children");
+                var targetBone = Get(options, "target-bone") ?? Get(options, "bone");
+                if (!string.IsNullOrWhiteSpace(targetBone))
+                {
+                    operation["target_bone"] = targetBone;
+                }
+            }
+            if (vehicleWheelRadius.HasValue && vehicleDriveDistance.HasValue && vehicleSteerDegrees.HasValue)
+            {
+                operation["vehicle_wheel_radius"] = vehicleWheelRadius.Value;
+                operation["vehicle_drive_distance"] = vehicleDriveDistance.Value;
+                operation["vehicle_steer_degrees"] = vehicleSteerDegrees.Value;
             }
         }
 
@@ -11553,7 +11821,14 @@ Commands:
     private static bool IsSupportedBlendMode(string value)
         => string.Equals(value, "opaque", StringComparison.OrdinalIgnoreCase)
             || string.Equals(value, "masked", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(value, "translucent", StringComparison.OrdinalIgnoreCase);
+            || string.Equals(value, "translucent", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "additive", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsSupportedMaterialShadingModel(string value)
+        => string.Equals(value, "default-lit", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "default_lit", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "lit", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "unlit", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsSupportedMaterialFunctionKind(string value)
         => NormalizeMaterialFunctionKind(value) is "default" or "material-layer" or "material-layer-blend";
@@ -13039,7 +13314,28 @@ def _production_material_palette(style):
             "relief": 0.045,
             "emissive_strength": 0.55,
         },
+        "animated-subsurface-car-paint": {
+            "display_name": "Animated layered subsurface magenta vehicle paint",
+            "base_deep": [0.030, 0.000, 0.16, 1.0],
+            "base_mid": [0.38, 0.000, 0.62, 1.0],
+            "edge": [0.88, 0.04, 0.74, 1.0],
+            "accent": [0.10, 0.70, 0.92, 1.0],
+            "emissive": [0.24, 0.00, 0.26, 1.0],
+            "subsurface": [0.62, 0.00, 0.44, 1.0],
+            "rough_low": 0.16,
+            "rough_high": 0.56,
+            "metallic": 0.04,
+            "specular": 0.68,
+            "relief": 0.035,
+            "emissive_strength": 0.24,
+            "output_base_color_gain": 0.84,
+            "output_emissive_gain": 0.26,
+            "output_relief_gain": 0.42,
+            "animation_speed": 0.62,
+        },
     }
+    if normalized == "animated-subsurface-layered-paint":
+        normalized = "animated-subsurface-car-paint"
     return palettes.get(normalized, palettes["hero-sci-fi-panel"])
 
 def _linear_color(values):
@@ -13507,7 +13803,30 @@ def _production_material_preview_overrides(style):
             },
             "vectors": {},
         },
+        "animated-subsurface-car-paint": {
+            "scalars": {
+                "MacroScale": 5.8,
+                "MicroDetailScale": 88.0,
+                "AccentStripeScale": 28.0,
+                "MicroPittingContrast": 5.4,
+                "EdgeWearContrast": 4.2,
+                "AnimationSpeed": 0.86,
+                "OutputBaseColorGain": 0.84,
+                "OutputEmissiveGain": 0.26,
+                "OutputReliefGain": 0.42,
+            },
+            "vectors": {
+                "BaseDeepColor": [0.030, 0.0, 0.16, 1.0],
+                "BaseMidColor": [0.38, 0.0, 0.62, 1.0],
+                "EdgeWearColor": [0.88, 0.04, 0.74, 1.0],
+                "AccentLineColor": [0.10, 0.70, 0.92, 1.0],
+                "EmissiveTint": [0.24, 0.0, 0.26, 1.0],
+                "SubsurfaceBloomTint": [0.62, 0.0, 0.44, 1.0],
+            },
+        },
     }
+    if normalized == "animated-subsurface-layered-paint":
+        normalized = "animated-subsurface-car-paint"
     return overrides.get(normalized, overrides["hero-sci-fi-panel"])
 
 def _create_production_preview_instance(material, material_path, style, replace_existing, report):
@@ -13557,6 +13876,10 @@ def _create_production_preview_instance(material, material_path, style, replace_
 
 def _create_production_material_graph(material, style, report):
     palette = _production_material_palette(style)
+    normalized_style = str(style or "hero-sci-fi-panel").lower()
+    if normalized_style == "animated-subsurface-layered-paint":
+        normalized_style = "animated-subsurface-car-paint"
+    is_animated_subsurface = normalized_style == "animated-subsurface-car-paint"
     nodes = []
     node_lookup = {}
     edges = []
@@ -13584,6 +13907,11 @@ def _create_production_material_graph(material, style, report):
     macro_contrast = _scalar_parameter(material, -1820, 1520, "MacroContrast", 1.35, "01_controls", nodes, node_lookup, report)
     detail_contrast = _scalar_parameter(material, -1820, 1660, "MicroPittingContrast", 7.5, "01_controls", nodes, node_lookup, report)
     edge_contrast = _scalar_parameter(material, -1820, 1800, "EdgeWearContrast", 5.8, "01_controls", nodes, node_lookup, report)
+    animation_speed = None
+    subsurface_tint = None
+    if is_animated_subsurface:
+        animation_speed = _scalar_parameter(material, -1820, 1940, "AnimationSpeed", palette.get("animation_speed", 0.62), "01_controls", nodes, node_lookup, report)
+        subsurface_tint = _vector_parameter(material, -1820, 2080, "SubsurfaceBloomTint", palette.get("subsurface", palette["emissive"]), "01_controls", nodes, node_lookup, report)
 
     texcoord = _create_material_expression(material, "MaterialExpressionTextureCoordinate", -1400, -420, "SurfaceUVs", "02_coordinates", nodes, node_lookup, report)
     u_mask = _component_mask_expression(material, -1400, -260, "UCoordinate", True, False, False, False, "02_coordinates", nodes, node_lookup, report)
@@ -13686,9 +14014,38 @@ def _create_production_material_graph(material, style, report):
     relief_height = _create_material_expression(material, "MaterialExpressionMultiply", -560, 1420, "ReliefHeightFromDetail", "04_surface_composition", nodes, node_lookup, report)
     vertex_normal = _create_material_expression(material, "MaterialExpressionVertexNormalWS", -560, 1600, "WorldVertexNormal", "04_surface_composition", nodes, node_lookup, report)
     wpo_vector = _create_material_expression(material, "MaterialExpressionMultiply", -560, 1760, "NormalDirectedWorldOffset", "04_surface_composition", nodes, node_lookup, report)
-    base_color_gain = _scalar_parameter(material, -340, -560, "OutputBaseColorGain", 1.35, "05_outputs", nodes, node_lookup, report)
-    emissive_output_gain = _scalar_parameter(material, -340, 1120, "OutputEmissiveGain", 1.0, "05_outputs", nodes, node_lookup, report)
-    relief_output_gain = _scalar_parameter(material, -340, 1640, "OutputReliefGain", 1.0, "05_outputs", nodes, node_lookup, report)
+    animated_emissive_strength = emissive_strength
+    subsurface_output = None
+    if is_animated_subsurface:
+        time_node = _create_material_expression(material, "MaterialExpressionTime", -560, 1940, "TimeDrivenPaintPulse", "04_surface_composition", nodes, node_lookup, report)
+        time_scaled = _create_material_expression(material, "MaterialExpressionMultiply", -560, 2100, "AnimationSpeedScale", "04_surface_composition", nodes, node_lookup, report)
+        pulse_sine = _sine_expression(material, -560, 2260, "AnimatedSubsurfacePulseSine", "04_surface_composition", nodes, node_lookup, report)
+        pulse_bias = _constant_expression(material, -560, 2420, "PulsePositiveBias", 1.0, "04_surface_composition", nodes, node_lookup, report)
+        pulse_half = _constant_expression(material, -560, 2580, "PulseHalfScale", 0.5, "04_surface_composition", nodes, node_lookup, report)
+        pulse_biased = _create_material_expression(material, "MaterialExpressionAdd", -560, 2740, "PulseBiasedPositive", "04_surface_composition", nodes, node_lookup, report)
+        pulse_normalized = _create_material_expression(material, "MaterialExpressionMultiply", -560, 2900, "PulseNormalized", "04_surface_composition", nodes, node_lookup, report)
+        animated_emissive_strength = _create_material_expression(material, "MaterialExpressionMultiply", -560, 3060, "AnimatedEmissiveStrength", "04_surface_composition", nodes, node_lookup, report)
+        subsurface_blend = _create_material_expression(material, "MaterialExpressionLinearInterpolate", -560, 3220, "SubsurfaceLayerBlend", "04_surface_composition", nodes, node_lookup, report)
+        subsurface_pulse = _create_material_expression(material, "MaterialExpressionMultiply", -560, 3380, "AnimatedSubsurfaceTint", "04_surface_composition", nodes, node_lookup, report)
+
+        _connect_expr(time_node, "", time_scaled, "A", edges, node_lookup, report)
+        _connect_expr(animation_speed, "", time_scaled, "B", edges, node_lookup, report)
+        _connect_expr(time_scaled, "", pulse_sine, "Input", edges, node_lookup, report)
+        _connect_expr(pulse_sine, "", pulse_biased, "A", edges, node_lookup, report)
+        _connect_expr(pulse_bias, "", pulse_biased, "B", edges, node_lookup, report)
+        _connect_expr(pulse_biased, "", pulse_normalized, "A", edges, node_lookup, report)
+        _connect_expr(pulse_half, "", pulse_normalized, "B", edges, node_lookup, report)
+        _connect_expr(emissive_strength, "", animated_emissive_strength, "A", edges, node_lookup, report)
+        _connect_expr(pulse_normalized, "", animated_emissive_strength, "B", edges, node_lookup, report)
+        _connect_expr(base_mid, "", subsurface_blend, "A", edges, node_lookup, report)
+        _connect_expr(subsurface_tint, "", subsurface_blend, "B", edges, node_lookup, report)
+        _connect_expr(macro_mask, "", subsurface_blend, "Alpha", edges, node_lookup, report)
+        _connect_expr(subsurface_blend, "", subsurface_pulse, "A", edges, node_lookup, report)
+        _connect_expr(pulse_normalized, "", subsurface_pulse, "B", edges, node_lookup, report)
+        subsurface_output = subsurface_pulse
+    base_color_gain = _scalar_parameter(material, -340, -560, "OutputBaseColorGain", palette.get("output_base_color_gain", 1.35), "05_outputs", nodes, node_lookup, report)
+    emissive_output_gain = _scalar_parameter(material, -340, 1120, "OutputEmissiveGain", palette.get("output_emissive_gain", 1.0), "05_outputs", nodes, node_lookup, report)
+    relief_output_gain = _scalar_parameter(material, -340, 1640, "OutputReliefGain", palette.get("output_relief_gain", 1.0), "05_outputs", nodes, node_lookup, report)
     base_color_output = _create_material_expression(material, "MaterialExpressionMultiply", -160, -420, "OutputBaseColorVectorGain", "05_outputs", nodes, node_lookup, report)
     roughness_output = _create_material_expression(material, "MaterialExpressionClamp", -160, 270, "OutputRoughnessClamp", "05_outputs", nodes, node_lookup, report)
     metallic_output = _create_material_expression(material, "MaterialExpressionClamp", -160, 450, "OutputMetallicClamp", "05_outputs", nodes, node_lookup, report)
@@ -13718,7 +14075,7 @@ def _create_production_material_graph(material, style, report):
     _connect_expr(emissive_tint, "", emissive_color_mul, "A", edges, node_lookup, report)
     _connect_expr(stripe_mask, "", emissive_color_mul, "B", edges, node_lookup, report)
     _connect_expr(emissive_color_mul, "", emissive_final, "A", edges, node_lookup, report)
-    _connect_expr(emissive_strength, "", emissive_final, "B", edges, node_lookup, report)
+    _connect_expr(animated_emissive_strength, "", emissive_final, "B", edges, node_lookup, report)
     _connect_expr(detail_mask, "", relief_height, "A", edges, node_lookup, report)
     _connect_expr(relief, "", relief_height, "B", edges, node_lookup, report)
     _connect_expr(vertex_normal, "", wpo_vector, "A", edges, node_lookup, report)
@@ -13741,10 +14098,17 @@ def _create_production_material_graph(material, style, report):
     _connect_property(ao_output, "", "MP_AMBIENT_OCCLUSION", edges, node_lookup, report, required=False)
     _connect_property(emissive_output, "", "MP_EMISSIVE_COLOR", edges, node_lookup, report)
     _connect_property(wpo_output, "", "MP_WORLD_POSITION_OFFSET", edges, node_lookup, report, required=False)
+    if is_animated_subsurface and subsurface_output is not None:
+        _connect_property(subsurface_output, "", "MP_SUBSURFACE_COLOR", edges, node_lookup, report, required=False)
 
     return {
         "style": style,
         "style_display_name": palette["display_name"],
+        "features": {
+            "animated": bool(is_animated_subsurface),
+            "subsurface": bool(is_animated_subsurface),
+            "layered": True,
+        },
         "nodes": nodes,
         "edges": edges,
         "layout": _evaluate_production_material_layout(nodes, edges),
@@ -14068,11 +14432,37 @@ def _run_author_production_material(request_path, request):
         if material is None:
             raise RuntimeError("failed to create material: {0}".format(material_path))
         _try_set_editor_property_any(material, ["blend_mode"], unreal.BlendMode.BLEND_OPAQUE)
+        style_normalized = str(request.get("style") or "hero-sci-fi-panel").lower()
+        if style_normalized == "animated-subsurface-layered-paint":
+            style_normalized = "animated-subsurface-car-paint"
+        skeletal_usage_set = False
+        if style_normalized == "animated-subsurface-car-paint":
+            skeletal_usage_set = _try_set_editor_property_any(
+                material,
+                ["used_with_skeletal_mesh", "b_used_with_skeletal_mesh"],
+                True) is not None
+            shading_set = False
+            try:
+                shading_enum = getattr(getattr(unreal, "MaterialShadingModel"), "MSM_SUBSURFACE")
+                _try_set_editor_property_any(material, ["shading_model"], shading_enum)
+                shading_set = True
+            except Exception as exc:
+                _add_issue(report, "warning", "material.subsurface_shading_model_set_warning", str(exc))
+            report["requested_material_features"] = {
+                "style": style_normalized,
+                "animated": True,
+                "subsurface": True,
+                "layered": True,
+                "used_with_skeletal_mesh_requested": True,
+                "used_with_skeletal_mesh_property_set": skeletal_usage_set,
+                "shading_model_property_set": shading_set,
+            }
 
         graph_result = _create_production_material_graph(material, request.get("style"), report)
         report["graph_authoring"] = {
             "style": graph_result["style"],
             "style_display_name": graph_result["style_display_name"],
+            "features": graph_result.get("features", {}),
             "authored_node_count": len([node for node in graph_result["nodes"] if node.get("class") != "MaterialExpressionComment"]),
             "authored_comment_count": len([node for node in graph_result["nodes"] if node.get("class") == "MaterialExpressionComment"]),
             "authored_edge_count": len(graph_result["edges"]),
@@ -24918,6 +25308,117 @@ def bootstrap(activation_source=None):
            || value.Equals("all-successful-exports-current-hash-backed", StringComparison.OrdinalIgnoreCase)
            || value.Equals("exported-current-hash-backed", StringComparison.OrdinalIgnoreCase);
 
+    private static List<string> FilterExportAuditPacketsForCurrentUefnEvidence(
+        IReadOnlyList<string> packetPaths,
+        string uefnContentPath,
+        bool requireHashBackedEvidence,
+        JsonObject packetSelection)
+    {
+        var selected = new List<string>();
+        var skippedPackets = packetSelection["skipped_packets"] as JsonArray ?? new JsonArray();
+        packetSelection["candidate_packet_count"] = packetPaths.Count;
+        var selectedExpectedFileCount = 0;
+        var skippedExpectedFileCount = 0;
+
+        foreach (var packetPath in packetPaths)
+        {
+            var packetId = Path.GetFileNameWithoutExtension(packetPath);
+            var packet = TryLoadJsonObject(packetPath);
+            if (packet is null)
+            {
+                skippedPackets.Add(new JsonObject
+                {
+                    ["packet_id"] = packetId,
+                    ["packet_path"] = packetPath,
+                    ["reason"] = "packet_unreadable"
+                });
+                continue;
+            }
+
+            var packageFiles = ((packet["plan"]?["package_files"] as JsonArray) ?? [])
+                .OfType<JsonObject>()
+                .ToList();
+            if (packageFiles.Count == 0)
+            {
+                skippedPackets.Add(new JsonObject
+                {
+                    ["packet_id"] = packetId,
+                    ["packet_path"] = packetPath,
+                    ["reason"] = "no_package_files"
+                });
+                continue;
+            }
+
+            var postExportEvidence = BuildPostExportFileEvidenceByDestination(packet);
+            var reasons = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var packageFile in packageFiles)
+            {
+                var cloned = packageFile.DeepClone().AsObject();
+                ApplyPostExportFileEvidence(cloned, postExportEvidence);
+                RefreshVerificationPackageFileDestinationState(cloned, uefnContentPath);
+
+                var insideContent = (bool?)cloned["destination_inside_uefn_content"] == true;
+                var destinationExists = (bool?)cloned["destination_exists"] == true;
+                var expectedSha256 = ((string?)cloned["expected_destination_sha256"] ?? "").Trim();
+                var currentSha256 = ((string?)cloned["destination_sha256"] ?? "").Trim();
+                var expectedSizeBytes = (long?)cloned["expected_destination_size_bytes"];
+                var currentSizeBytes = (long?)cloned["destination_size_bytes"];
+
+                if (!insideContent)
+                {
+                    reasons.Add("destination_outside_configured_uefn_content");
+                }
+                if (!destinationExists)
+                {
+                    reasons.Add("destination_missing_from_configured_uefn_content");
+                }
+                if (requireHashBackedEvidence)
+                {
+                    if (string.IsNullOrWhiteSpace(expectedSha256))
+                    {
+                        reasons.Add("expected_destination_sha256_missing");
+                    }
+                    else if (destinationExists && !expectedSha256.Equals(currentSha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        reasons.Add("destination_sha256_mismatch");
+                    }
+
+                    if (!expectedSizeBytes.HasValue)
+                    {
+                        reasons.Add("expected_destination_size_bytes_missing");
+                    }
+                    else if (destinationExists && currentSizeBytes.HasValue && currentSizeBytes.Value != expectedSizeBytes.Value)
+                    {
+                        reasons.Add("destination_size_bytes_mismatch");
+                    }
+                }
+            }
+
+            if (reasons.Count == 0)
+            {
+                selected.Add(packetPath);
+                selectedExpectedFileCount += packageFiles.Count;
+                continue;
+            }
+
+            skippedExpectedFileCount += packageFiles.Count;
+            skippedPackets.Add(new JsonObject
+            {
+                ["packet_id"] = packetId,
+                ["packet_path"] = packetPath,
+                ["expected_file_count"] = packageFiles.Count,
+                ["reasons"] = BuildJsonStringArray(reasons)
+            });
+        }
+
+        packetSelection["selected_packet_count"] = selected.Count;
+        packetSelection["skipped_packet_count"] = skippedPackets.Count;
+        packetSelection["selected_expected_file_count"] = selectedExpectedFileCount;
+        packetSelection["skipped_expected_file_count"] = skippedExpectedFileCount;
+        packetSelection["skipped_packets"] = skippedPackets;
+        return selected;
+    }
+
     private static ExportedPacketRecord BuildPacketRecord(string path)
     {
         var info = new FileInfo(path);
@@ -25297,6 +25798,13 @@ def create_material(op):
     material = tools.create_asset(name, folder, unreal.Material, unreal.MaterialFactoryNew())
     if material is None:
         raise RuntimeError(f"failed to create material: {asset_path}")
+    skeletal_usage_set = False
+    if op.get("used_with_skeletal_mesh"):
+        try:
+            set_editor_property_any(material, ["used_with_skeletal_mesh", "b_used_with_skeletal_mesh"], True)
+            skeletal_usage_set = True
+        except Exception:
+            skeletal_usage_set = False
 
     base_color = op.get("base_color", [0.8, 0.8, 0.8, 1.0])
     while len(base_color) < 4:
@@ -25344,6 +25852,8 @@ def create_material(op):
         "asset_path": asset_path,
         "class": material.get_class().get_name(),
         "expression_count": 3,
+        "used_with_skeletal_mesh_requested": bool(op.get("used_with_skeletal_mesh")),
+        "used_with_skeletal_mesh_set": skeletal_usage_set,
         "runtime": "live_unreal_editor_python",
     }
 
@@ -25512,6 +26022,17 @@ def domain_for_asset(asset):
         return "widgets_ui"
     if "ControlRig" in class_name:
         return "control_rig"
+    if class_name == "Blueprint" or class_name.endswith("Blueprint"):
+        generated_class = getattr(asset, "generated_class", None)
+        if callable(generated_class):
+            generated_class = generated_class()
+        generated_name = generated_class.get_name() if generated_class else ""
+        parent_class = getattr(asset, "parent_class", None)
+        if callable(parent_class):
+            parent_class = parent_class()
+        parent_name = parent_class.get_name() if parent_class else ""
+        if "Actor" in generated_name or "Actor" in parent_name or "CodexVehicleShowcase" in asset.get_path_name():
+            return "actor_blueprints"
     if "Niagara" in class_name:
         return "niagara_vfx"
     return "unknown"
@@ -25584,6 +26105,7 @@ def build_domain_report(asset, domain):
         "niagara_vfx": "build_niagara_report_json",
         "audio": "build_audio_report_json",
         "widgets_ui": "build_widget_report_json",
+        "actor_blueprints": "build_actor_blueprint_report_json",
     }
     method_name = method_by_domain.get(domain)
     if not method_name or not hasattr(bridge, method_name):
@@ -25684,6 +26206,22 @@ def render_audio_visuals(asset, output_dir):
             },
         }
     return parse_report(bridge.render_audio_observation_images_json(asset, output_dir), "audio", asset.get_path_name())
+
+
+def render_actor_blueprint_visuals(asset, output_dir):
+    bridge = getattr(unreal, "CodexAssetAutomationBPLibrary", None)
+    if bridge is None or not hasattr(bridge, "render_actor_blueprint_observation_images_json"):
+        return {
+            "status": "failed",
+            "visual_images": [{
+                "kind": "actor_blueprint_lit_preview_scene",
+                "asset": asset.get_path_name() if asset else "",
+                "status": "failed",
+                "reason": "CodexAssetAutomationBPLibrary.render_actor_blueprint_observation_images_json is unavailable",
+            }],
+            "visual_rendered_count": 0,
+        }
+    return parse_report(bridge.render_actor_blueprint_observation_images_json(asset, output_dir), "actor_blueprints", asset.get_path_name())
 
 
 def is_rendered_visual(image):
@@ -25939,6 +26477,23 @@ def main():
                         )
                     for image in audio_visual_report.get("visual_images", []):
                         visual_images.append(image)
+                elif domain == "actor_blueprints":
+                    actor_visual_report = render_actor_blueprint_visuals(asset, output_dir)
+                    actor_preview_frames = [
+                        image for image in actor_visual_report.get("visual_images", [])
+                        if isinstance(image, dict)
+                        and image.get("kind") == "actor_blueprint_lit_preview_scene"
+                        and is_rendered_visual(image)
+                    ]
+                    if len(actor_preview_frames) < 1:
+                        add_issue(
+                            issues,
+                            "error",
+                            "actor_blueprint.live_preview_scene_missing",
+                            "Live Actor Blueprint observation must render the assembled Blueprint through the editor C++ preview-scene bridge",
+                        )
+                    for image in actor_visual_report.get("visual_images", []):
+                        visual_images.append(image)
                 has_rendered_visual = any(
                     is_rendered_visual(image)
                     for image in visual_images[visual_count_before_asset:]
@@ -25978,6 +26533,7 @@ def main():
         niagara_assets = [x for x in validation_assets if x.get("domain") == "niagara_vfx"]
         animation_assets = [x for x in validation_assets if x.get("domain") == "animations"]
         audio_assets = [x for x in validation_assets if x.get("domain") == "audio"]
+        actor_blueprint_assets = [x for x in validation_assets if x.get("domain") == "actor_blueprints"]
         all_assets_have_visuals = assets_with_visuals == len(requested_assets) and assets_with_visuals > 0
         if not validation_ready:
             observation_status = "failed"
@@ -26027,7 +26583,7 @@ def main():
             "visual_failed_count": len(failed_visuals),
             "assets_with_visuals": assets_with_visuals,
             "visual_status": ("rendered_with_warnings" if visual_warning_count > 0 else "rendered") if all_assets_have_visuals and not failed_visuals else ("failed" if failed_visuals and visual_rendered_count == 0 else "partial"),
-            "visual_reason": "Live editor observation uses the CodexAssetAutomation C++ bridge for material graph diagrams, UE material thumbnail previews, material preview-scene renders, material instance override/parent preview comparison diagrams, Niagara emitter/renderer/material/spawn/bounds summary diagrams plus direct 24fps Niagara preview-scene frames through UNiagaraComponent and USceneCaptureComponent2D, UMG FWidgetRenderer Widget Blueprint rendered previews, live Slate virtual-window controller navigation traversal, a quarantined/manual-opt-in PIE gameplay-viewport Widget Blueprint input probe, AnimSequence editor thumbnail renders, explicit start/mid/end animation preview-scene frames through a real USkeletalMeshComponent single-node playback path, and opt-in SoundWave UAudioComponent playback probes when the editor is launched without -NoSound. Other non-editor-only observation views remain covered by commandlet observe.",
+            "visual_reason": "Live editor observation uses the CodexAssetAutomation C++ bridge for material graph diagrams, UE material thumbnail previews, material preview-scene renders, material instance override/parent preview comparison diagrams, Niagara emitter/renderer/material/spawn/bounds summary diagrams plus direct 24fps Niagara preview-scene frames through UNiagaraComponent and USceneCaptureComponent2D, UMG FWidgetRenderer Widget Blueprint rendered previews, live Slate virtual-window controller navigation traversal, a quarantined/manual-opt-in PIE gameplay-viewport Widget Blueprint input probe, AnimSequence editor thumbnail renders, explicit start/mid/end animation preview-scene frames through a real USkeletalMeshComponent single-node playback path, Actor Blueprint assembled preview-scene renders through a generated actor instance, and opt-in SoundWave UAudioComponent playback probes when the editor is launched without -NoSound. Other non-editor-only observation views remain covered by commandlet observe.",
             "required_visual_views": [
                 "front",
                 "back",
@@ -26052,12 +26608,14 @@ def main():
                 "sound_live_playback_probe",
                 "widget_render_1280x720",
                 "widget_render_1920x1080",
+                "actor_blueprint_lit_preview_scene",
             ],
             "widget_asset_count": len(widget_assets),
             "material_asset_count": len(material_assets),
             "niagara_asset_count": len(niagara_assets),
             "animation_asset_count": len(animation_assets),
             "audio_asset_count": len(audio_assets),
+            "actor_blueprint_asset_count": len(actor_blueprint_assets),
             "enable_audio_playback": bool(request.get("enable_audio_playback")),
         }
         write_report(report)
@@ -26136,6 +26694,17 @@ def domain_for_asset(asset):
         return "widgets_ui"
     if "ControlRig" in class_name:
         return "control_rig"
+    if class_name == "Blueprint" or class_name.endswith("Blueprint"):
+        generated_class = getattr(asset, "generated_class", None)
+        if callable(generated_class):
+            generated_class = generated_class()
+        generated_name = generated_class.get_name() if generated_class else ""
+        parent_class = getattr(asset, "parent_class", None)
+        if callable(parent_class):
+            parent_class = parent_class()
+        parent_name = parent_class.get_name() if parent_class else ""
+        if "Actor" in generated_name or "Actor" in parent_name or "CodexVehicleShowcase" in asset.get_path_name():
+            return "actor_blueprints"
     if "Niagara" in class_name:
         return "niagara_vfx"
     return "unknown"
@@ -26178,6 +26747,7 @@ def build_domain_report(asset, domain):
         "niagara_vfx": "build_niagara_report_json",
         "audio": "build_audio_report_json",
         "widgets_ui": "build_widget_report_json",
+        "actor_blueprints": "build_actor_blueprint_report_json",
     }
     method_name = method_by_domain.get(domain)
     if not method_name or not hasattr(bridge, method_name):

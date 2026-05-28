@@ -43,6 +43,9 @@ public:
     static FString BuildWidgetReportJson(UObject* Asset);
 
     UFUNCTION(BlueprintCallable, Category = "Codex Asset Automation")
+    static FString BuildActorBlueprintReportJson(UObject* Asset);
+
+    UFUNCTION(BlueprintCallable, Category = "Codex Asset Automation")
     static FString ConfigureDomainSmokeWidgetJson(UObject* Asset);
 
     UFUNCTION(BlueprintCallable, Category = "Codex Asset Automation")
@@ -59,6 +62,9 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "Codex Asset Automation")
     static FString RenderAudioObservationImagesJson(UObject* Asset, const FString& OutputDir);
+
+    UFUNCTION(BlueprintCallable, Category = "Codex Asset Automation")
+    static FString RenderActorBlueprintObservationImagesJson(UObject* Asset, const FString& OutputDir);
 
     UFUNCTION(BlueprintCallable, Category = "Codex Asset Automation")
     static bool RunLiveEditorAuthoringRequest(const FString& RequestPath, const FString& ReportPath);

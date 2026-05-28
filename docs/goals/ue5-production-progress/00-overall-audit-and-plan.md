@@ -21,20 +21,36 @@
 - Final visible closeout refreshed this again: `Ue5EditorInspect-20260528020114-b0db75778.json` loaded 9/9 representative assets, recorded direct Niagara actual-visual evidence, and wrote a current viewport screenshot.
 - Final release `ue5-production-audit` is `Ue5ProductionAudit-20260528020833-b77e32f4c.json` (`status: passed`, `completion_ready: true`, `production_ready: true`, 9/9 requirements passed).
 - Final clean `crash-status` is `CrashStatus-20260528020841-9d3a7cdd4.json` (`status: passed`).
+- Final export-only UEFN scope pass is complete. The in-scope UEFN requirement is now limited to exporting UE5-created packages into the real configured UEFN Content directory with current host file/hash/size evidence, rollback evidence, and no silent skipped conflicts.
+- Final export-only UEFN audit is `UefnExportAudit-20260528030108-647cf1608.json` (`status: passed`, `completion_ready: true`, `production_ready: true`, 6/6 requirements passed, 0 issues, 0 warnings).
+- Final broad current hash-backed UEFN export audit is `UefnExportAudit-20260528030103-ba7ae3a7d.json` (`status: passed`, selected 16/44 current packets, 33/33 files passed, 0 issues, 15 non-blocking historical approval-expiry warnings).
+- Final post-export production audit is `Ue5ProductionAudit-20260528030113-65618719f.json` (`status: passed`, `completion_ready: true`, `production_ready: true`, 9/9 requirements passed).
+- Final broader BuildDoc audit is `BuildDocAudit-20260528030116-3651fa97b.json` (`status: passed`, `completion_ready: true`, 19/19 requirements accepted, 0 completion blockers, 0 missing evidence).
+- Final clean crash-status is `CrashStatus-20260528030113-5fc82c745.json` (`status: passed`).
 - Authoritative spec remains read-only at `C:\Users\user\Desktop\UnrealTools\docs\goals\ue5-production-grade-full-spec.md`.
 - Real UE5 project target confirmed as `C:\Users\user\Documents\Unreal Projects\Unreal_5_Test_Here`.
+- Real UEFN export target confirmed as `C:\Users\user\Documents\Fortnite Projects\UEFN_Test_Here\Content`.
 
 ## Files/assets changed
 - Created progress directory `C:\Users\user\Desktop\UnrealTools\docs\goals\ue5-production-progress`.
 - Created this progress file.
 - Created per-workflow progress files `01` through `09` in this directory.
 - Source changed: `C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\Program.cs`.
+- Documentation changed: `C:\Users\user\Desktop\UnrealTools\BuildDoc.md`.
+- Documentation changed: `C:\Users\user\Desktop\UnrealTools\docs\uefn-publish-validation-boundary.md`.
+- Documentation changed: `C:\Users\user\Desktop\UnrealTools\docs\material-authoring-ue57-commandlet-blocker.md`.
+- Documentation changed: `C:\Users\user\Desktop\UnrealTools\docs\material-function-authoring-ue57-blocker.md`.
+- Documentation changed: `C:\Users\user\Desktop\UnrealTools\docs\niagara-non-empty-authoring-ue57-commandlet-blocker.md`.
+- Skill changed: `C:\Users\user\Desktop\UnrealTools\skills\uefn_export_import\SKILL.md`.
 - Source changed: `C:\Users\user\Desktop\UnrealTools\scripts\run-real-smoke.ps1`.
 - Created progress file `C:\Users\user\Desktop\UnrealTools\docs\goals\ue5-production-progress\10-crash-history-archive.md`.
 - Real UE5 project bridge refreshed at `C:\Users\user\Documents\Unreal Projects\Unreal_5_Test_Here\Content\Python\codex_ue5_editor_bridge.py`.
 - Current focused smoke authored `/Game/CodexProductionExamples/Skeletal/UniversalBaseCharactersGltf/Superhero_Female_FullBody/Materials/M_CodexSuperheroFemale_Textured_20260527122934`.
 - Current focused smoke edited `/Game/CodexProductionExamples/Skeletal/BoneEditing/SK_CodexMeasuredBoneEdit`.
 - Broad smoke and focused refreshes authored/edited assets under `/Game/CodexAutomationImportRegression`, `/Game/CodexAutomationAuthoring`, and `/Game/CodexProductionExamples`.
+- Final export-only pass authored and exported `/Game/CodexAutomationAuthoring/UefnExportFinal_20260527224821/SM_UefnExportFinal_20260527224821`.
+- Exported source package: `C:\Users\user\Documents\Unreal Projects\Unreal_5_Test_Here\Content\CodexAutomationAuthoring\UefnExportFinal_20260527224821\SM_UefnExportFinal_20260527224821.uasset`.
+- Exported UEFN package: `C:\Users\user\Documents\Fortnite Projects\UEFN_Test_Here\Content\CodexAutomationAuthoring\UefnExportFinal_20260527224821\SM_UefnExportFinal_20260527224821.uasset`.
 
 ## Tests or commands run
 - `Get-Content -Raw C:\Users\user\Desktop\UnrealTools\docs\goals\ue5-production-grade-full-spec.md`
@@ -85,6 +101,17 @@
 - `dotnet run --no-build --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-production-audit --json`
 - `dotnet run --no-build --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-editor-inspect --asset ... --restart-editor --timeout-seconds 900 --json`
 - `dotnet run --no-build --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- crash-status --json`
+- `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- author-static-mesh --path /Game/CodexAutomationAuthoring/UefnExportFinal_20260527224821/SM_UefnExportFinal_20260527224821 --sides 8 --radius 80 --height 120 --replace-existing`
+- `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- validate --asset /Game/CodexAutomationAuthoring/UefnExportFinal_20260527224821/SM_UefnExportFinal_20260527224821 --json`
+- `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- observe --asset /Game/CodexAutomationAuthoring/UefnExportFinal_20260527224821/SM_UefnExportFinal_20260527224821 --json`
+- `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- plan --asset /Game/CodexAutomationAuthoring/UefnExportFinal_20260527224821/SM_UefnExportFinal_20260527224821 --conflict ask --runtime commandlet`
+- `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- approve --packet 20260528024950-e2a92cf61`
+- `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- export --packet 20260528024950-e2a92cf61`
+- `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- uefn-export-audit --packet 20260528024950-e2a92cf61 --json`
+- `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- crash-status --json`
+- `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- ue5-production-audit --json`
+- `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- builddoc-audit --json`
+- `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-skill-contract.ps1`
 
 ## Screenshots/reports/evidence paths
 - Current audit report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5ProductionAudit-20260527161328-79369d1ce.json`
@@ -136,9 +163,23 @@
 - Final visible viewport screenshot viewed in Codex: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\Ue5EditorInspect-20260528020114-b0db75778\ue5-editor-viewport.png`.
 - Final Niagara actual-visual frame viewed in Codex: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\Ue5EditorInspect-20260528020114-b0db75778\_Game_CodexAutomationAuthoring_NiagaraBrightParticle_20260528015130_NS_BrightParticle_20260528015130_niagara_lit_preview_scene_frame_01.png`.
 - Final clean crash-status report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260528020841-9d3a7cdd4.json`.
+- Final export-only UEFN packet: `C:\Users\user\Desktop\UnrealTools\.codexuefn\packets\20260528024950-e2a92cf61.json`.
+- Final export-only UEFN audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\UefnExportAudit-20260528030108-647cf1608.json` (`status: passed`, `completion_ready: true`, `production_ready: true`, `warning_count: 0`, `issue_count: 0`).
+- Final broad current hash-backed UEFN export audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\UefnExportAudit-20260528030103-ba7ae3a7d.json` (`status: passed`, selected 16/44 current packets, 33/33 files passed, 0 issues, 15 non-blocking historical approval-expiry warnings).
+- Resolved export-audit selector regression: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\UefnExportAudit-20260528025448-580cb7f81.json` initially returned `status: attention` because the broad selector included obsolete/pre-hash historical packet evidence; `uefn-export-audit` now filters broad selectors to current UEFN Content/hash-backed evidence and records skipped historical packets.
+- Final export execution report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\ExecuteExport-20260528024950-e2a92cf61.json` (`status: completed`).
+- Final export rollback manifest: `C:\Users\user\Desktop\UnrealTools\.codexuefn\rollback\20260528024950-e2a92cf61\rollback.json`.
+- Final exported mesh author report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\AuthorAssets-20260528024822-485272e76.json` (`status: completed`).
+- Final exported mesh validation report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Validate-20260528024831-8f410a4a4.json` (`status: passed`, `issue_count: 0`).
+- Final exported mesh observation report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Observe-20260528024848-8fd6cef97.json` (`status: observation_bundle_ready`, 14 rendered visual images).
+- Final exported mesh representative visual viewed in Codex: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\20260528024848-cee00c485\_Game_CodexAutomationAuthoring_UefnExportFinal_20260527224821_SM_UefnExportFinal_20260527224821_three_quarter.png`.
+- Final production audit after export-only scope correction: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5ProductionAudit-20260528030113-65618719f.json`.
+- Final BuildDoc audit after export-only scope correction: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\BuildDocAudit-20260528030116-3651fa97b.json`.
+- Final crash-status after export-only scope correction: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260528030113-5fc82c745.json`.
 
 ## Failures/blockers
 - No current production blocker remains for the UE5-only production goal.
+- No current production blocker remains for the clarified export-only UEFN scope.
 - Resolved production blocker: Niagara direct actual-visual evidence was too dark under the strict gate. The bright stateless sprite system now produces reviewable 24fps frames with motion and passes repeated inspections.
 - Resolved audit-quality blocker: broad `contains=material` selectors could match a Niagara renderer-material validation report. The audit now supports and uses JSON domain filters for material evidence.
 - Resolved crash blocker: the D3D11 `Unsupported surface format!` crash from LDR/float16 readback was fixed, the crash evidence was archived with a manifest, and post-fix crash-status passed.
@@ -155,8 +196,10 @@
 ## Remaining limitations
 - UE 5.7 commandlet limitations for complex material graph/function and non-empty Niagara authoring remain routed through live-editor workflows by design.
 - UEFN ingestion, publishing, memory calculation, moderation, Verse/device authoring, and UEFN runtime activation are outside this UE5-only goal.
+- UEFN remains intentionally limited to export-only delivery into the configured UEFN Content directory. UEFN Python/load-asset, live Asset Registry reflection, memory calculation, moderation, Creator Portal, publishing, and Verse/device authoring are not production gates for this goal.
 - Widget PIE viewport input remains quarantined/manual opt-in; the default covered path is FWidgetRenderer plus Slate virtual-window/controller observation.
 - Direct Niagara asset-editor opening during `-ExecutePythonScript` bootstrap is avoided because UE 5.7 crashed in NiagaraEditor. Niagara proof is provided by non-empty native evidence inside visible inspection plus the dedicated observation bundle, and the audit now rejects rendered-but-empty Niagara evidence.
 
 ## Next actions
 - No remaining action for this UE5-only production-goal closeout.
+- No remaining action for the clarified export-only UEFN closeout.

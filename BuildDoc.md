@@ -261,6 +261,8 @@ Required SKILL.md domains:
 
 Each SKILL.md should preserve the same product intent: help GPT-5.5 make better decisions while deterministic tools remain the source of truth.
 
+The repo should also include a root `AGENTS.md` and `skills/README.md` so fresh agents can discover the project operating rules, select only the relevant domain skills, and avoid loading unrelated workflow context for narrow requests.
+
 They should include scope, non-goals, required tools, required observations, required measurements, validators, repair loops, UEFN compatibility notes, Nintendo Switch/current-gen best practices, LLM strengths, LLM weaknesses, failure modes, edge cases, approval requirements, logs, regression tests, stop rules, and examples.
 
 ---

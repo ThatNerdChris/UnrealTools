@@ -1,5 +1,8 @@
 #include "CodexAssetAutomationBPLibrary.h"
 
+#include "CodexVehicleControlRigUnits.h"
+#include "CodexVehicleShowcaseDriveComponent.h"
+
 #include "Animation/AnimCurveTypes.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
 #include "Animation/AnimSingleNodeInstance.h"
@@ -21,6 +24,7 @@
 #include "Components/CanvasPanelSlot.h"
 #include "Components/PanelSlot.h"
 #include "Components/PointLightComponent.h"
+#include "Components/SceneComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -29,6 +33,7 @@
 #include "ContentStreaming.h"
 #include "ControlRig.h"
 #include "ControlRigBlueprintLegacy.h"
+#include "ControlRigComponent.h"
 #include "ControlRigGizmoLibrary.h"
 #include "Dom/JsonObject.h"
 #include "EdGraph/EdGraph.h"
@@ -39,7 +44,9 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetToolsModule.h"
 #include "Engine/Blueprint.h"
+#include "Engine/SCS_Node.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/SimpleConstructionScript.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "Engine/TextureDefines.h"
@@ -83,6 +90,7 @@
 #include "Materials/MaterialExpressionMakeMaterialAttributes.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionParticleColor.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
@@ -104,12 +112,14 @@
 #include "ObjectTools.h"
 #include "PackageTools.h"
 #include "NiagaraComponent.h"
+#include "NiagaraConstants.h"
 #include "NiagaraActor.h"
 #include "NiagaraEmitter.h"
 #include "NiagaraEmitterFactoryNew.h"
 #include "NiagaraEmitterHandle.h"
 #include "NiagaraEmitterInstance.h"
 #include "NiagaraEditorUtilities.h"
+#include "NiagaraMeshRendererProperties.h"
 #include "NiagaraRendererProperties.h"
 #include "NiagaraScript.h"
 #include "NiagaraSpriteRendererProperties.h"
@@ -151,6 +161,14 @@
 #include "Sound/SoundWave.h"
 #include "Stateless/NiagaraStatelessEmitter.h"
 #include "Stateless/NiagaraStatelessEmitterTemplate.h"
+#include "Stateless/Modules/NiagaraStatelessModule_AddVelocity.h"
+#include "Stateless/Modules/NiagaraStatelessModule_CurlNoiseForce.h"
+#include "Stateless/Modules/NiagaraStatelessModule_Drag.h"
+#include "Stateless/Modules/NiagaraStatelessModule_InitializeParticle.h"
+#include "Stateless/Modules/NiagaraStatelessModule_ScaleColor.h"
+#include "Stateless/Modules/NiagaraStatelessModule_ScaleSpriteSize.h"
+#include "Stateless/Modules/NiagaraStatelessModule_ShapeLocation.h"
+#include "Stateless/Modules/NiagaraStatelessModule_SpriteRotationRate.h"
 #include "Stateless/NiagaraStatelessSpawnInfo.h"
 #include "StaticMeshAttributes.h"
 #include "ThumbnailRendering/ThumbnailManager.h"
@@ -165,6 +183,7 @@
 #include "UObject/UObjectHash.h"
 #include "Units/Execution/RigUnit_BeginExecution.h"
 #include "Units/Execution/RigUnit_PrepareForExecution.h"
+#include "Units/Hierarchy/RigUnit_GetControlTransform.h"
 #include "Units/Hierarchy/RigUnit_SetTransform.h"
 #include "ProfilingDebugging/ResourceSize.h"
 #include "RenderingThread.h"
@@ -2382,6 +2401,24 @@ void CompareTransforms(
         && OutScaleDelta <= ScaleTolerance;
 }
 
+FTransform BuildVehicleWheelExpectedTransformForValidation(
+    const FTransform& ReferenceGlobalTransform,
+    const bool bFrontAxle,
+    const double WheelRadiusCm,
+    const double DriveDistanceCm,
+    const double SteerDegrees)
+{
+    FTransform ExpectedGlobalTransform = ReferenceGlobalTransform;
+    const double SpinDegrees = FMath::RadiansToDegrees(DriveDistanceCm / WheelRadiusCm);
+    const FQuat SpinRotation(FVector::YAxisVector, FMath::DegreesToRadians(SpinDegrees));
+    const FQuat SteerRotation = bFrontAxle
+        ? FQuat(FVector::UpVector, FMath::DegreesToRadians(SteerDegrees))
+        : FQuat::Identity;
+    ExpectedGlobalTransform.SetRotation((SteerRotation * SpinRotation * ReferenceGlobalTransform.GetRotation()).GetNormalized());
+    ExpectedGlobalTransform.NormalizeRotation();
+    return ExpectedGlobalTransform;
+}
+
 struct FCodexControlRigExpectedSolve
 {
     bool bPresent = false;
@@ -2393,6 +2430,37 @@ struct FCodexControlRigExpectedSolve
     FTransform ExpectedGlobalTransform = FTransform::Identity;
     bool bPropagateToChildren = true;
     FString SourceAssetPath;
+};
+
+struct FCodexControlRigVehicleWheelSample
+{
+    FName Bone;
+    FString Axle;
+    FTransform ReferenceGlobalTransform = FTransform::Identity;
+    FTransform ExpectedGlobalTransform = FTransform::Identity;
+};
+
+struct FCodexControlRigVehicleWheelSolve
+{
+    bool bPresent = false;
+    bool bValid = false;
+    FString InvalidReason;
+    double WheelRadiusCm = 0.0;
+    double DriveDistanceCm = 0.0;
+    double SteerDegrees = 0.0;
+    double SpinDegrees = 0.0;
+    bool bDynamicControls = false;
+    FName DriveControlName;
+    FName SteerControlName;
+    TArray<FCodexControlRigVehicleWheelSample> Wheels;
+    FString SourceAssetPath;
+};
+
+struct FCodexControlRigVehicleControlSample
+{
+    FString Label;
+    double DriveDistanceCm = 0.0;
+    double SteerDegrees = 0.0;
 };
 
 struct FCodexControlRigControlFixture
@@ -2498,6 +2566,12 @@ FCodexControlRigExpectedSolve ReadControlRigExpectedSolveMetadata(const UObject*
     }
 
     Expected.bPresent = true;
+    if (Expected.Mode.Equals(TEXT("vehicle_wheel_spin_steer"), ESearchCase::IgnoreCase)
+        || Expected.Mode.Equals(TEXT("vehicle-wheel-spin-steer"), ESearchCase::IgnoreCase))
+    {
+        Expected.bPresent = false;
+        return Expected;
+    }
     if (!Expected.Mode.Equals(TEXT("expected_set_transform"), ESearchCase::IgnoreCase))
     {
         Expected.InvalidReason = FString::Printf(TEXT("Unsupported CodexControlRigSolveMode metadata: %s"), *Expected.Mode);
@@ -2531,6 +2605,130 @@ FCodexControlRigExpectedSolve ReadControlRigExpectedSolveMetadata(const UObject*
     Expected.SourceAssetPath = GetAssetMetadataValue(Asset, TEXT("CodexControlRigSourceAsset"));
     Expected.bValid = true;
     return Expected;
+}
+
+bool TryParseMetadataDouble(const FString& Text, double& OutValue)
+{
+    OutValue = 0.0;
+    if (Text.IsEmpty())
+    {
+        return false;
+    }
+    OutValue = FCString::Atod(*Text);
+    return FMath::IsFinite(OutValue);
+}
+
+FCodexControlRigVehicleWheelSolve ReadControlRigVehicleWheelSolveMetadata(const UObject* Asset)
+{
+    FCodexControlRigVehicleWheelSolve Solve;
+    const FString Mode = GetAssetMetadataValue(Asset, TEXT("CodexControlRigSolveMode"));
+    if (!Mode.Equals(TEXT("vehicle_wheel_spin_steer"), ESearchCase::IgnoreCase)
+        && !Mode.Equals(TEXT("vehicle-wheel-spin-steer"), ESearchCase::IgnoreCase))
+    {
+        return Solve;
+    }
+
+    Solve.bPresent = true;
+    if (!TryParseMetadataDouble(GetAssetMetadataValue(Asset, TEXT("CodexControlRigVehicleWheelRadiusCm")), Solve.WheelRadiusCm)
+        || Solve.WheelRadiusCm <= UE_KINDA_SMALL_NUMBER)
+    {
+        Solve.InvalidReason = TEXT("CodexControlRigVehicleWheelRadiusCm metadata is missing, invalid, or non-positive");
+        return Solve;
+    }
+    if (!TryParseMetadataDouble(GetAssetMetadataValue(Asset, TEXT("CodexControlRigVehicleDriveDistanceCm")), Solve.DriveDistanceCm)
+        || FMath::Abs(Solve.DriveDistanceCm) <= UE_KINDA_SMALL_NUMBER)
+    {
+        Solve.InvalidReason = TEXT("CodexControlRigVehicleDriveDistanceCm metadata is missing, invalid, or zero");
+        return Solve;
+    }
+    if (!TryParseMetadataDouble(GetAssetMetadataValue(Asset, TEXT("CodexControlRigVehicleSteerDegrees")), Solve.SteerDegrees)
+        || FMath::Abs(Solve.SteerDegrees) > 75.0)
+    {
+        Solve.InvalidReason = TEXT("CodexControlRigVehicleSteerDegrees metadata is missing, invalid, or outside +/-75 degrees");
+        return Solve;
+    }
+    if (!TryParseMetadataDouble(GetAssetMetadataValue(Asset, TEXT("CodexControlRigVehicleSpinDegrees")), Solve.SpinDegrees))
+    {
+        Solve.InvalidReason = TEXT("CodexControlRigVehicleSpinDegrees metadata is missing or invalid");
+        return Solve;
+    }
+    Solve.bDynamicControls = GetAssetMetadataValue(Asset, TEXT("CodexControlRigVehicleDynamicControls")).Equals(TEXT("true"), ESearchCase::IgnoreCase);
+    if (Solve.bDynamicControls)
+    {
+        const FString DriveControlName = GetAssetMetadataValue(Asset, TEXT("CodexControlRigVehicleDriveControlName"));
+        if (DriveControlName.IsEmpty())
+        {
+            Solve.InvalidReason = TEXT("CodexControlRigVehicleDriveControlName metadata is missing for dynamic vehicle solve");
+            return Solve;
+        }
+        Solve.DriveControlName = FName(*DriveControlName);
+
+        const FString SteerControlName = GetAssetMetadataValue(Asset, TEXT("CodexControlRigVehicleSteerControlName"));
+        if (SteerControlName.IsEmpty())
+        {
+            Solve.InvalidReason = TEXT("CodexControlRigVehicleSteerControlName metadata is missing for dynamic vehicle solve");
+            return Solve;
+        }
+        Solve.SteerControlName = FName(*SteerControlName);
+    }
+
+    const FString WheelCountText = GetAssetMetadataValue(Asset, TEXT("CodexControlRigVehicleWheelCount"));
+    const int32 WheelCount = FCString::Atoi(*WheelCountText);
+    if (WheelCount <= 0 || WheelCount > 8)
+    {
+        Solve.InvalidReason = FString::Printf(TEXT("CodexControlRigVehicleWheelCount metadata is invalid: %s"), *WheelCountText);
+        return Solve;
+    }
+
+    for (int32 Index = 0; Index < WheelCount; ++Index)
+    {
+        FCodexControlRigVehicleWheelSample Sample;
+        const FString BoneName = GetAssetMetadataValue(Asset, *FString::Printf(TEXT("CodexControlRigVehicleWheel%dBone"), Index));
+        if (BoneName.IsEmpty())
+        {
+            Solve.InvalidReason = FString::Printf(TEXT("CodexControlRigVehicleWheel%dBone metadata is missing"), Index);
+            return Solve;
+        }
+        Sample.Bone = FName(*BoneName);
+        Sample.Axle = GetAssetMetadataValue(Asset, *FString::Printf(TEXT("CodexControlRigVehicleWheel%dAxle"), Index));
+        if (!Sample.Axle.Equals(TEXT("front"), ESearchCase::IgnoreCase)
+            && !Sample.Axle.Equals(TEXT("rear"), ESearchCase::IgnoreCase))
+        {
+            Solve.InvalidReason = FString::Printf(TEXT("CodexControlRigVehicleWheel%dAxle metadata must be front or rear"), Index);
+            return Solve;
+        }
+        const FString ReferenceTransformText = GetAssetMetadataValue(Asset, *FString::Printf(TEXT("CodexControlRigVehicleWheel%dReferenceGlobalTransform"), Index));
+        if (!ReferenceTransformText.IsEmpty())
+        {
+            if (!ImportTransformText(ReferenceTransformText, Sample.ReferenceGlobalTransform))
+            {
+                Solve.InvalidReason = FString::Printf(TEXT("CodexControlRigVehicleWheel%dReferenceGlobalTransform metadata could not be parsed: %s"), Index, *ReferenceTransformText);
+                return Solve;
+            }
+            Sample.ReferenceGlobalTransform.NormalizeRotation();
+        }
+        else if (Solve.bDynamicControls)
+        {
+            Solve.InvalidReason = FString::Printf(TEXT("CodexControlRigVehicleWheel%dReferenceGlobalTransform metadata is missing for dynamic vehicle solve"), Index);
+            return Solve;
+        }
+        const FString ExpectedTransformText = GetAssetMetadataValue(Asset, *FString::Printf(TEXT("CodexControlRigVehicleWheel%dExpectedGlobalTransform"), Index));
+        if (!ImportTransformText(ExpectedTransformText, Sample.ExpectedGlobalTransform))
+        {
+            Solve.InvalidReason = FString::Printf(TEXT("CodexControlRigVehicleWheel%dExpectedGlobalTransform metadata could not be parsed: %s"), Index, *ExpectedTransformText);
+            return Solve;
+        }
+        Sample.ExpectedGlobalTransform.NormalizeRotation();
+        if (ReferenceTransformText.IsEmpty())
+        {
+            Sample.ReferenceGlobalTransform = Sample.ExpectedGlobalTransform;
+        }
+        Solve.Wheels.Add(Sample);
+    }
+
+    Solve.SourceAssetPath = GetAssetMetadataValue(Asset, TEXT("CodexControlRigSourceAsset"));
+    Solve.bValid = true;
+    return Solve;
 }
 
 FCodexControlRigControlFixture ReadControlRigControlFixtureMetadata(const UObject* Asset)
@@ -2694,6 +2892,273 @@ void FillControlRigExpectedSetTransformGoldenPoseComparison(
         bOutComparisonPassed
             ? TEXT("Runtime forward-solve pose matched the authored expected global transform within tolerance")
             : TEXT("Runtime forward-solve pose did not match the authored expected global transform within tolerance"));
+}
+
+void FillControlRigVehicleWheelGoldenPoseComparison(
+    const FCodexControlRigVehicleWheelSolve& VehicleSolve,
+    UControlRig* RigInstance,
+    URigHierarchy* RuntimeHierarchy,
+    const TSharedRef<FJsonObject>& OutGoldenPose,
+    bool& bOutComparisonAvailable,
+    bool& bOutComparisonPassed)
+{
+    bOutComparisonAvailable = true;
+    bOutComparisonPassed = false;
+
+    OutGoldenPose->SetStringField(TEXT("method"), VehicleSolve.bDynamicControls
+        ? TEXT("dynamic_vehicle_drive_and_steer_control_samples_vs_expected_wheel_transforms")
+        : TEXT("authored_vehicle_wheel_spin_steer_forward_solve_vs_expected_global_transforms"));
+    OutGoldenPose->SetStringField(TEXT("source"), VehicleSolve.bDynamicControls
+        ? TEXT("Codex-authored FRigUnit_CodexVehicleWheelDrive fed by DriveDistanceCm and SteerDegrees controls; each test frame is evaluated through UControlRig and compared to expected wheel transforms")
+        : TEXT("Codex-authored FRigUnit_SetTransform nodes for four wheel bones compared to URigHierarchy global transforms after BeginExecution"));
+    OutGoldenPose->SetStringField(TEXT("solve_mode"), TEXT("vehicle_wheel_spin_steer"));
+    OutGoldenPose->SetNumberField(TEXT("wheel_radius_cm"), VehicleSolve.WheelRadiusCm);
+    OutGoldenPose->SetNumberField(TEXT("drive_distance_cm"), VehicleSolve.DriveDistanceCm);
+    OutGoldenPose->SetNumberField(TEXT("steer_degrees"), VehicleSolve.SteerDegrees);
+    OutGoldenPose->SetNumberField(TEXT("spin_degrees"), VehicleSolve.SpinDegrees);
+    OutGoldenPose->SetBoolField(TEXT("dynamic_controls"), VehicleSolve.bDynamicControls);
+    OutGoldenPose->SetStringField(TEXT("drive_control_name"), VehicleSolve.DriveControlName.ToString());
+    OutGoldenPose->SetStringField(TEXT("steer_control_name"), VehicleSolve.SteerControlName.ToString());
+    OutGoldenPose->SetStringField(TEXT("source_asset"), VehicleSolve.SourceAssetPath);
+    OutGoldenPose->SetNumberField(TEXT("translation_tolerance_cm"), 0.1);
+    OutGoldenPose->SetNumberField(TEXT("rotation_tolerance_degrees"), 0.1);
+    OutGoldenPose->SetNumberField(TEXT("scale_tolerance"), 0.001);
+
+    if (!VehicleSolve.bValid)
+    {
+        OutGoldenPose->SetStringField(TEXT("status"), TEXT("failed"));
+        OutGoldenPose->SetStringField(TEXT("reason"), VehicleSolve.InvalidReason.IsEmpty() ? TEXT("Vehicle wheel solve metadata is invalid") : VehicleSolve.InvalidReason);
+        return;
+    }
+    if (!IsValid(RuntimeHierarchy))
+    {
+        OutGoldenPose->SetStringField(TEXT("status"), TEXT("failed"));
+        OutGoldenPose->SetStringField(TEXT("reason"), TEXT("Runtime Control Rig hierarchy was unavailable after forward solve"));
+        return;
+    }
+
+    if (VehicleSolve.bDynamicControls)
+    {
+        if (!IsValid(RigInstance))
+        {
+            OutGoldenPose->SetStringField(TEXT("status"), TEXT("failed"));
+            OutGoldenPose->SetStringField(TEXT("reason"), TEXT("Runtime Control Rig instance was unavailable for dynamic vehicle control samples"));
+            return;
+        }
+
+        const FRigElementKey DriveControlKey(VehicleSolve.DriveControlName, ERigElementType::Control);
+        const FRigElementKey SteerControlKey(VehicleSolve.SteerControlName, ERigElementType::Control);
+        const bool bDriveControlFound = RuntimeHierarchy->Contains(DriveControlKey);
+        const bool bSteerControlFound = RuntimeHierarchy->Contains(SteerControlKey);
+        OutGoldenPose->SetBoolField(TEXT("drive_control_found"), bDriveControlFound);
+        OutGoldenPose->SetBoolField(TEXT("steer_control_found"), bSteerControlFound);
+        if (!bDriveControlFound || !bSteerControlFound)
+        {
+            OutGoldenPose->SetStringField(TEXT("status"), TEXT("failed"));
+            OutGoldenPose->SetStringField(TEXT("reason"), TEXT("Dynamic vehicle controls were not present in the runtime hierarchy"));
+            return;
+        }
+
+        TArray<FCodexControlRigVehicleControlSample> ControlSamples;
+        ControlSamples.Add({TEXT("forward_left"), VehicleSolve.DriveDistanceCm, VehicleSolve.SteerDegrees});
+        ControlSamples.Add({TEXT("reverse_left"), -VehicleSolve.DriveDistanceCm, VehicleSolve.SteerDegrees});
+        ControlSamples.Add({TEXT("forward_right"), VehicleSolve.DriveDistanceCm, -VehicleSolve.SteerDegrees});
+        ControlSamples.Add({TEXT("reverse_right"), -VehicleSolve.DriveDistanceCm, -VehicleSolve.SteerDegrees});
+
+        int32 ComparedBoneCount = 0;
+        int32 MissingExpectedBoneCount = 0;
+        int32 MismatchedBoneCount = 0;
+        int32 EvaluatedSampleCount = 0;
+        double MaxTranslationDelta = 0.0;
+        double MaxRotationDelta = 0.0;
+        double MaxScaleDelta = 0.0;
+        TArray<TSharedPtr<FJsonValue>> Samples;
+        TArray<TSharedPtr<FJsonValue>> Mismatches;
+
+        for (const FCodexControlRigVehicleControlSample& ControlSample : ControlSamples)
+        {
+            RigInstance->SetControlValue<float>(VehicleSolve.DriveControlName, static_cast<float>(ControlSample.DriveDistanceCm), false, FRigControlModifiedContext(), false, false);
+            RigInstance->SetControlValue<float>(VehicleSolve.SteerControlName, static_cast<float>(ControlSample.SteerDegrees), false, FRigControlModifiedContext(), false, false);
+            RigInstance->SetEventQueue({FRigUnit_BeginExecution::EventName});
+            RigInstance->Evaluate_AnyThread();
+            ++EvaluatedSampleCount;
+
+            for (const FCodexControlRigVehicleWheelSample& Wheel : VehicleSolve.Wheels)
+            {
+                const FRigElementKey WheelKey(Wheel.Bone, ERigElementType::Bone);
+                if (!RuntimeHierarchy->Contains(WheelKey))
+                {
+                    ++MissingExpectedBoneCount;
+                    TSharedRef<FJsonObject> Mismatch = MakeShared<FJsonObject>();
+                    Mismatch->SetStringField(TEXT("frame"), ControlSample.Label);
+                    Mismatch->SetStringField(TEXT("bone"), Wheel.Bone.ToString());
+                    Mismatch->SetStringField(TEXT("axle"), Wheel.Axle);
+                    Mismatch->SetStringField(TEXT("reason"), TEXT("Runtime hierarchy does not contain expected wheel bone"));
+                    Mismatches.Add(ObjectValue(Mismatch));
+                    continue;
+                }
+
+                const bool bFrontAxle = Wheel.Axle.Equals(TEXT("front"), ESearchCase::IgnoreCase);
+                const FTransform ExpectedGlobalTransform = BuildVehicleWheelExpectedTransformForValidation(
+                    Wheel.ReferenceGlobalTransform,
+                    bFrontAxle,
+                    VehicleSolve.WheelRadiusCm,
+                    ControlSample.DriveDistanceCm,
+                    ControlSample.SteerDegrees);
+                const FTransform RuntimeTransform = RuntimeHierarchy->GetGlobalTransform(WheelKey);
+
+                double TranslationDelta = 0.0;
+                double RotationDeltaDegrees = 0.0;
+                double ScaleDelta = 0.0;
+                bool bMatches = false;
+                CompareTransforms(
+                    ExpectedGlobalTransform,
+                    RuntimeTransform,
+                    TranslationDelta,
+                    RotationDeltaDegrees,
+                    ScaleDelta,
+                    bMatches);
+
+                ++ComparedBoneCount;
+                MaxTranslationDelta = FMath::Max(MaxTranslationDelta, TranslationDelta);
+                MaxRotationDelta = FMath::Max(MaxRotationDelta, RotationDeltaDegrees);
+                MaxScaleDelta = FMath::Max(MaxScaleDelta, ScaleDelta);
+                if (!bMatches)
+                {
+                    ++MismatchedBoneCount;
+                }
+
+                TSharedRef<FJsonObject> Sample = MakeShared<FJsonObject>();
+                Sample->SetStringField(TEXT("frame"), ControlSample.Label);
+                Sample->SetStringField(TEXT("bone"), Wheel.Bone.ToString());
+                Sample->SetStringField(TEXT("axle"), Wheel.Axle);
+                Sample->SetNumberField(TEXT("drive_distance_cm"), ControlSample.DriveDistanceCm);
+                Sample->SetNumberField(TEXT("steer_degrees"), ControlSample.SteerDegrees);
+                Sample->SetNumberField(TEXT("spin_degrees"), FMath::RadiansToDegrees(ControlSample.DriveDistanceCm / VehicleSolve.WheelRadiusCm));
+                Sample->SetNumberField(TEXT("translation_delta_cm"), TranslationDelta);
+                Sample->SetNumberField(TEXT("rotation_delta_degrees"), RotationDeltaDegrees);
+                Sample->SetNumberField(TEXT("scale_delta"), ScaleDelta);
+                Sample->SetBoolField(TEXT("matches"), bMatches);
+                Sample->SetObjectField(TEXT("reference_global"), TransformObject(Wheel.ReferenceGlobalTransform));
+                Sample->SetObjectField(TEXT("expected_global"), TransformObject(ExpectedGlobalTransform));
+                Sample->SetObjectField(TEXT("runtime_global"), TransformObject(RuntimeTransform));
+                Samples.Add(ObjectValue(Sample));
+
+                if (!bMatches)
+                {
+                    Mismatches.Add(ObjectValue(Sample));
+                }
+            }
+        }
+
+        bOutComparisonPassed = EvaluatedSampleCount == ControlSamples.Num()
+            && ComparedBoneCount == ControlSamples.Num() * VehicleSolve.Wheels.Num()
+            && MissingExpectedBoneCount == 0
+            && MismatchedBoneCount == 0;
+
+        OutGoldenPose->SetStringField(TEXT("status"), bOutComparisonPassed ? TEXT("checked") : TEXT("failed"));
+        OutGoldenPose->SetNumberField(TEXT("test_frame_count"), ControlSamples.Num());
+        OutGoldenPose->SetNumberField(TEXT("evaluated_test_frame_count"), EvaluatedSampleCount);
+        OutGoldenPose->SetNumberField(TEXT("expected_bone_count"), ControlSamples.Num() * VehicleSolve.Wheels.Num());
+        OutGoldenPose->SetNumberField(TEXT("runtime_bone_count"), RuntimeHierarchy->GetBoneKeys(true).Num());
+        OutGoldenPose->SetNumberField(TEXT("compared_bone_count"), ComparedBoneCount);
+        OutGoldenPose->SetNumberField(TEXT("missing_expected_bone_count"), MissingExpectedBoneCount);
+        OutGoldenPose->SetNumberField(TEXT("mismatched_bone_count"), MismatchedBoneCount);
+        OutGoldenPose->SetNumberField(TEXT("max_translation_delta_cm"), MaxTranslationDelta);
+        OutGoldenPose->SetNumberField(TEXT("max_rotation_delta_degrees"), MaxRotationDelta);
+        OutGoldenPose->SetNumberField(TEXT("max_scale_delta"), MaxScaleDelta);
+        OutGoldenPose->SetArrayField(TEXT("samples"), Samples);
+        OutGoldenPose->SetArrayField(TEXT("mismatches"), Mismatches);
+        OutGoldenPose->SetStringField(
+            TEXT("reason"),
+            bOutComparisonPassed
+                ? TEXT("Dynamic vehicle controls matched expected forward, reverse, left, and right wheel spin/steer poses within tolerance")
+                : TEXT("Dynamic vehicle controls did not match expected forward, reverse, left, and right wheel spin/steer poses within tolerance"));
+        return;
+    }
+
+    int32 ComparedBoneCount = 0;
+    int32 MissingExpectedBoneCount = 0;
+    int32 MismatchedBoneCount = 0;
+    double MaxTranslationDelta = 0.0;
+    double MaxRotationDelta = 0.0;
+    double MaxScaleDelta = 0.0;
+    TArray<TSharedPtr<FJsonValue>> Samples;
+    TArray<TSharedPtr<FJsonValue>> Mismatches;
+
+    for (const FCodexControlRigVehicleWheelSample& Wheel : VehicleSolve.Wheels)
+    {
+        const FRigElementKey WheelKey(Wheel.Bone, ERigElementType::Bone);
+        if (!RuntimeHierarchy->Contains(WheelKey))
+        {
+            ++MissingExpectedBoneCount;
+            TSharedRef<FJsonObject> Mismatch = MakeShared<FJsonObject>();
+            Mismatch->SetStringField(TEXT("bone"), Wheel.Bone.ToString());
+            Mismatch->SetStringField(TEXT("axle"), Wheel.Axle);
+            Mismatch->SetStringField(TEXT("reason"), TEXT("Runtime hierarchy does not contain expected wheel bone"));
+            Mismatches.Add(ObjectValue(Mismatch));
+            continue;
+        }
+
+        ++ComparedBoneCount;
+        const FTransform RuntimeTransform = RuntimeHierarchy->GetGlobalTransform(WheelKey);
+        double TranslationDelta = 0.0;
+        double RotationDeltaDegrees = 0.0;
+        double ScaleDelta = 0.0;
+        bool bMatches = false;
+        CompareTransforms(
+            Wheel.ExpectedGlobalTransform,
+            RuntimeTransform,
+            TranslationDelta,
+            RotationDeltaDegrees,
+            ScaleDelta,
+            bMatches);
+
+        MaxTranslationDelta = FMath::Max(MaxTranslationDelta, TranslationDelta);
+        MaxRotationDelta = FMath::Max(MaxRotationDelta, RotationDeltaDegrees);
+        MaxScaleDelta = FMath::Max(MaxScaleDelta, ScaleDelta);
+        if (!bMatches)
+        {
+            ++MismatchedBoneCount;
+        }
+
+        TSharedRef<FJsonObject> Sample = MakeShared<FJsonObject>();
+        Sample->SetStringField(TEXT("bone"), Wheel.Bone.ToString());
+        Sample->SetStringField(TEXT("axle"), Wheel.Axle);
+        Sample->SetNumberField(TEXT("translation_delta_cm"), TranslationDelta);
+        Sample->SetNumberField(TEXT("rotation_delta_degrees"), RotationDeltaDegrees);
+        Sample->SetNumberField(TEXT("scale_delta"), ScaleDelta);
+        Sample->SetBoolField(TEXT("matches"), bMatches);
+        Sample->SetObjectField(TEXT("expected_global"), TransformObject(Wheel.ExpectedGlobalTransform));
+        Sample->SetObjectField(TEXT("runtime_global"), TransformObject(RuntimeTransform));
+        Samples.Add(ObjectValue(Sample));
+
+        if (!bMatches)
+        {
+            Mismatches.Add(ObjectValue(Sample));
+        }
+    }
+
+    bOutComparisonPassed = ComparedBoneCount == VehicleSolve.Wheels.Num()
+        && MissingExpectedBoneCount == 0
+        && MismatchedBoneCount == 0;
+
+    OutGoldenPose->SetStringField(TEXT("status"), bOutComparisonPassed ? TEXT("checked") : TEXT("failed"));
+    OutGoldenPose->SetNumberField(TEXT("expected_bone_count"), VehicleSolve.Wheels.Num());
+    OutGoldenPose->SetNumberField(TEXT("runtime_bone_count"), RuntimeHierarchy->GetBoneKeys(true).Num());
+    OutGoldenPose->SetNumberField(TEXT("compared_bone_count"), ComparedBoneCount);
+    OutGoldenPose->SetNumberField(TEXT("missing_expected_bone_count"), MissingExpectedBoneCount);
+    OutGoldenPose->SetNumberField(TEXT("mismatched_bone_count"), MismatchedBoneCount);
+    OutGoldenPose->SetNumberField(TEXT("max_translation_delta_cm"), MaxTranslationDelta);
+    OutGoldenPose->SetNumberField(TEXT("max_rotation_delta_degrees"), MaxRotationDelta);
+    OutGoldenPose->SetNumberField(TEXT("max_scale_delta"), MaxScaleDelta);
+    OutGoldenPose->SetArrayField(TEXT("samples"), Samples);
+    OutGoldenPose->SetArrayField(TEXT("mismatches"), Mismatches);
+    OutGoldenPose->SetStringField(
+        TEXT("reason"),
+        bOutComparisonPassed
+            ? TEXT("Runtime forward-solve wheel pose matched the authored spin and steering test frame within tolerance")
+            : TEXT("Runtime forward-solve wheel pose did not match the authored spin and steering test frame within tolerance"));
 }
 
 void FillControlRigNoOpGoldenPoseComparison(
@@ -2929,6 +3394,8 @@ TSharedRef<FJsonObject> ControlRigRigVMGraphReport(UControlRigBlueprint* Control
     int32 TotalUnitNodeCount = 0;
     bool bContainsBeginExecutionUnit = false;
     bool bContainsSetTransformUnit = false;
+    bool bContainsGetControlFloatUnit = false;
+    bool bContainsCodexVehicleWheelDriveUnit = false;
 
     for (const URigVMGraph* Model : Models)
     {
@@ -2946,6 +3413,8 @@ TSharedRef<FJsonObject> ControlRigRigVMGraphReport(UControlRigBlueprint* Control
         int32 ModelUnitNodeCount = 0;
         int32 ModelSetTransformNodeCount = 0;
         int32 ModelBeginExecutionNodeCount = 0;
+        int32 ModelGetControlFloatNodeCount = 0;
+        int32 ModelCodexVehicleWheelDriveNodeCount = 0;
 
         for (int32 NodeIndex = 0; NodeIndex < Nodes.Num(); ++NodeIndex)
         {
@@ -2962,6 +3431,8 @@ TSharedRef<FJsonObject> ControlRigRigVMGraphReport(UControlRigBlueprint* Control
             const bool bIsUnitNode = UnitNode != nullptr;
             const bool bIsBeginExecution = ScriptStruct == FRigUnit_BeginExecution::StaticStruct();
             const bool bIsSetTransform = ScriptStruct == FRigUnit_SetTransform::StaticStruct();
+            const bool bIsGetControlFloat = ScriptStruct == FRigUnit_GetControlFloat::StaticStruct();
+            const bool bIsCodexVehicleWheelDrive = ScriptStruct == FRigUnit_CodexVehicleWheelDrive::StaticStruct();
             if (bIsUnitNode)
             {
                 ++TotalUnitNodeCount;
@@ -2976,6 +3447,16 @@ TSharedRef<FJsonObject> ControlRigRigVMGraphReport(UControlRigBlueprint* Control
             {
                 bContainsSetTransformUnit = true;
                 ++ModelSetTransformNodeCount;
+            }
+            if (bIsGetControlFloat)
+            {
+                bContainsGetControlFloatUnit = true;
+                ++ModelGetControlFloatNodeCount;
+            }
+            if (bIsCodexVehicleWheelDrive)
+            {
+                bContainsCodexVehicleWheelDriveUnit = true;
+                ++ModelCodexVehicleWheelDriveNodeCount;
             }
 
             if (NodeObjects.Num() >= MaxNodesToSample)
@@ -2996,6 +3477,8 @@ TSharedRef<FJsonObject> ControlRigRigVMGraphReport(UControlRigBlueprint* Control
             NodeObject->SetBoolField(TEXT("is_unit_node"), bIsUnitNode);
             NodeObject->SetBoolField(TEXT("is_begin_execution_unit"), bIsBeginExecution);
             NodeObject->SetBoolField(TEXT("is_set_transform_unit"), bIsSetTransform);
+            NodeObject->SetBoolField(TEXT("is_get_control_float_unit"), bIsGetControlFloat);
+            NodeObject->SetBoolField(TEXT("is_codex_vehicle_wheel_drive_unit"), bIsCodexVehicleWheelDrive);
             NodeObject->SetStringField(TEXT("script_struct"), ScriptStruct ? ScriptStruct->GetPathName() : FString());
             NodeObject->SetStringField(TEXT("method"), UnitNode ? UnitNode->GetMethodName().ToString() : FString());
             NodeObject->SetStringField(TEXT("event_name"), UnitNode ? UnitNode->GetEventName().ToString() : FString());
@@ -3041,6 +3524,8 @@ TSharedRef<FJsonObject> ControlRigRigVMGraphReport(UControlRigBlueprint* Control
         ModelObject->SetNumberField(TEXT("unit_node_count"), ModelUnitNodeCount);
         ModelObject->SetNumberField(TEXT("begin_execution_node_count"), ModelBeginExecutionNodeCount);
         ModelObject->SetNumberField(TEXT("set_transform_node_count"), ModelSetTransformNodeCount);
+        ModelObject->SetNumberField(TEXT("get_control_float_node_count"), ModelGetControlFloatNodeCount);
+        ModelObject->SetNumberField(TEXT("codex_vehicle_wheel_drive_node_count"), ModelCodexVehicleWheelDriveNodeCount);
         ModelObject->SetNumberField(TEXT("node_sample_limit"), MaxNodesToSample);
         ModelObject->SetArrayField(TEXT("nodes"), NodeObjects);
         ModelObjects.Add(ObjectValue(ModelObject));
@@ -3057,6 +3542,8 @@ TSharedRef<FJsonObject> ControlRigRigVMGraphReport(UControlRigBlueprint* Control
     Report->SetNumberField(TEXT("unit_node_count"), TotalUnitNodeCount);
     Report->SetBoolField(TEXT("contains_begin_execution_unit"), bContainsBeginExecutionUnit);
     Report->SetBoolField(TEXT("contains_set_transform_unit"), bContainsSetTransformUnit);
+    Report->SetBoolField(TEXT("contains_get_control_float_unit"), bContainsGetControlFloatUnit);
+    Report->SetBoolField(TEXT("contains_codex_vehicle_wheel_drive_unit"), bContainsCodexVehicleWheelDriveUnit);
     Report->SetArrayField(TEXT("models"), ModelObjects);
     Report->SetStringField(TEXT("coverage_note"), TEXT("Persistent RigVM model inventory including unit node structs, selected pin defaults, and direct pin links. Runtime solve behavior is covered separately by pose_tests."));
     return Report;
@@ -3181,6 +3668,7 @@ void AddControlRigBlueprintQuality(UObject* Asset, const TSharedRef<FJsonObject>
     bool bGoldenPoseComparisonAvailable = false;
     bool bGoldenPoseComparisonPassed = false;
     const FCodexControlRigExpectedSolve ExpectedSolve = ReadControlRigExpectedSolveMetadata(Asset);
+    const FCodexControlRigVehicleWheelSolve VehicleSolve = ReadControlRigVehicleWheelSolveMetadata(Asset);
     const FCodexControlRigControlFixture ControlFixture = ReadControlRigControlFixtureMetadata(Asset);
     bool bControlFixtureControlFound = false;
     bool bControlFixtureTargetBoneFound = false;
@@ -3318,7 +3806,17 @@ void AddControlRigBlueprintQuality(UObject* Asset, const TSharedRef<FJsonObject>
                         AppendRigTransformSamples(RuntimeHierarchy, RuntimeHierarchy->GetControlKeys(true), TEXT("after_forward_solve_event"), TEXT("controls"), RuntimeTransformSamples, SampledTransformCount, InvalidTransformCount);
                         AppendRigTransformSamples(RuntimeHierarchy, RuntimeHierarchy->GetNullKeys(true), TEXT("after_forward_solve_event"), TEXT("nulls"), RuntimeTransformSamples, SampledTransformCount, InvalidTransformCount);
 
-                        if (ExpectedSolve.bPresent)
+                        if (VehicleSolve.bPresent)
+                        {
+                            FillControlRigVehicleWheelGoldenPoseComparison(
+                                VehicleSolve,
+                                RigInstance,
+                                RuntimeHierarchy,
+                                GoldenPose,
+                                bGoldenPoseComparisonAvailable,
+                                bGoldenPoseComparisonPassed);
+                        }
+                        else if (ExpectedSolve.bPresent)
                         {
                             FillControlRigExpectedSetTransformGoldenPoseComparison(
                                 ExpectedSolve,
@@ -3393,9 +3891,17 @@ void AddControlRigBlueprintQuality(UObject* Asset, const TSharedRef<FJsonObject>
     }
     if (bGoldenPoseComparisonAvailable && !bGoldenPoseComparisonPassed)
     {
-        FailureReasons.Add(ExpectedSolve.bPresent
-            ? TEXT("Runtime forward-solve pose did not match the authored expected Control Rig pose")
-            : TEXT("Runtime forward-solve pose did not match the no-op preview reference pose"));
+        FailureReasons.Add(VehicleSolve.bPresent
+            ? (VehicleSolve.bDynamicControls
+                ? TEXT("Runtime dynamic vehicle drive/steer samples did not match the authored wheel spin/steer poses")
+                : TEXT("Runtime forward-solve pose did not match the authored vehicle wheel spin/steer pose"))
+            : (ExpectedSolve.bPresent
+                ? TEXT("Runtime forward-solve pose did not match the authored expected Control Rig pose")
+                : TEXT("Runtime forward-solve pose did not match the no-op preview reference pose")));
+    }
+    if (VehicleSolve.bPresent && !VehicleSolve.bValid)
+    {
+        FailureReasons.Add(FString::Printf(TEXT("Vehicle wheel solve metadata is invalid: %s"), *VehicleSolve.InvalidReason));
     }
     if (ControlFixture.bPresent && !ControlFixture.bValid)
     {
@@ -3489,6 +3995,32 @@ void AddControlRigBlueprintQuality(UObject* Asset, const TSharedRef<FJsonObject>
     ExpectedSolveObject->SetStringField(TEXT("invalid_reason"), ExpectedSolve.InvalidReason);
     PoseTests->SetObjectField(TEXT("expected_solve"), ExpectedSolveObject);
 
+    TSharedRef<FJsonObject> VehicleSolveObject = MakeShared<FJsonObject>();
+    VehicleSolveObject->SetBoolField(TEXT("present"), VehicleSolve.bPresent);
+    VehicleSolveObject->SetBoolField(TEXT("valid"), VehicleSolve.bValid);
+    VehicleSolveObject->SetNumberField(TEXT("wheel_radius_cm"), VehicleSolve.WheelRadiusCm);
+    VehicleSolveObject->SetNumberField(TEXT("drive_distance_cm"), VehicleSolve.DriveDistanceCm);
+    VehicleSolveObject->SetNumberField(TEXT("steer_degrees"), VehicleSolve.SteerDegrees);
+    VehicleSolveObject->SetNumberField(TEXT("spin_degrees"), VehicleSolve.SpinDegrees);
+    VehicleSolveObject->SetBoolField(TEXT("dynamic_controls"), VehicleSolve.bDynamicControls);
+    VehicleSolveObject->SetStringField(TEXT("drive_control_name"), VehicleSolve.DriveControlName.ToString());
+    VehicleSolveObject->SetStringField(TEXT("steer_control_name"), VehicleSolve.SteerControlName.ToString());
+    VehicleSolveObject->SetStringField(TEXT("source_asset"), VehicleSolve.SourceAssetPath);
+    VehicleSolveObject->SetStringField(TEXT("invalid_reason"), VehicleSolve.InvalidReason);
+    TArray<TSharedPtr<FJsonValue>> VehicleWheelObjects;
+    for (const FCodexControlRigVehicleWheelSample& Wheel : VehicleSolve.Wheels)
+    {
+        TSharedRef<FJsonObject> WheelObject = MakeShared<FJsonObject>();
+        WheelObject->SetStringField(TEXT("bone"), Wheel.Bone.ToString());
+        WheelObject->SetStringField(TEXT("axle"), Wheel.Axle);
+        WheelObject->SetObjectField(TEXT("reference_global_transform"), TransformObject(Wheel.ReferenceGlobalTransform));
+        WheelObject->SetObjectField(TEXT("expected_global_transform"), TransformObject(Wheel.ExpectedGlobalTransform));
+        VehicleWheelObjects.Add(ObjectValue(WheelObject));
+    }
+    VehicleSolveObject->SetNumberField(TEXT("wheel_count"), VehicleSolve.Wheels.Num());
+    VehicleSolveObject->SetArrayField(TEXT("wheels"), VehicleWheelObjects);
+    PoseTests->SetObjectField(TEXT("vehicle_wheel_solve"), VehicleSolveObject);
+
     TSharedRef<FJsonObject> ControlFixtureObject = MakeShared<FJsonObject>();
     ControlFixtureObject->SetBoolField(TEXT("present"), ControlFixture.bPresent);
     ControlFixtureObject->SetBoolField(TEXT("valid"), ControlFixture.bValid);
@@ -3527,9 +4059,13 @@ void AddControlRigBlueprintQuality(UObject* Asset, const TSharedRef<FJsonObject>
 
     PoseTests->SetObjectField(TEXT("golden_pose"), GoldenPose);
     PoseTests->SetArrayField(TEXT("failure_reasons"), StringArray(FailureReasons));
-    PoseTests->SetStringField(TEXT("coverage_note"), ExpectedSolve.bPresent
-        ? TEXT("Instantiates the generated Control Rig class, initializes it, runs construction and forward solve events, samples finite runtime hierarchy transforms, and compares the authored SetTransform solve against metadata-backed expected global transform evidence.")
-        : TEXT("Instantiates the generated Control Rig class, initializes it, runs construction and forward solve events, samples finite runtime hierarchy transforms, and when a preview skeletal mesh exists compares the no-op forward-solve pose against the preview reference pose as a golden frame."));
+    PoseTests->SetStringField(TEXT("coverage_note"), VehicleSolve.bPresent
+        ? (VehicleSolve.bDynamicControls
+            ? TEXT("Instantiates the generated Control Rig class, initializes it, runs construction and forward solve events, sets dynamic DriveDistanceCm and SteerDegrees controls through forward, reverse, left, and right samples, and compares every wheel against metadata-backed expected transforms.")
+            : TEXT("Instantiates the generated Control Rig class, initializes it, runs construction and forward solve events, samples finite runtime hierarchy transforms, and compares authored wheel spin/steer SetTransform nodes against metadata-backed expected wheel transforms."))
+        : (ExpectedSolve.bPresent
+            ? TEXT("Instantiates the generated Control Rig class, initializes it, runs construction and forward solve events, samples finite runtime hierarchy transforms, and compares the authored SetTransform solve against metadata-backed expected global transform evidence.")
+            : TEXT("Instantiates the generated Control Rig class, initializes it, runs construction and forward solve events, samples finite runtime hierarchy transforms, and when a preview skeletal mesh exists compares the no-op forward-solve pose against the preview reference pose as a golden frame.")));
     Object->SetObjectField(TEXT("pose_tests"), PoseTests);
 }
 
@@ -3724,6 +4260,54 @@ void AddNiagaraSystemQuality(UObject* Asset, const TSharedRef<FJsonObject>& Obje
                 }
                 RendererObject->SetNumberField(TEXT("used_material_count"), RendererMaterialPaths.Num());
                 RendererObject->SetArrayField(TEXT("used_materials"), RendererMaterialPaths);
+                if (const UNiagaraMeshRendererProperties* MeshRenderer = Cast<UNiagaraMeshRendererProperties>(Renderer))
+                {
+                    TArray<TSharedPtr<FJsonValue>> MeshObjects;
+                    int32 ValidMeshCount = 0;
+                    for (int32 MeshIndex = 0; MeshIndex < MeshRenderer->Meshes.Num(); ++MeshIndex)
+                    {
+                        const FNiagaraMeshRendererMeshProperties& MeshProperties = MeshRenderer->Meshes[MeshIndex];
+                        TSharedRef<FJsonObject> MeshObject = MakeShared<FJsonObject>();
+                        MeshObject->SetNumberField(TEXT("index"), MeshIndex);
+                        MeshObject->SetStringField(TEXT("mesh_path"), IsValid(MeshProperties.Mesh) ? MeshProperties.Mesh->GetPathName() : FString());
+                        MeshObject->SetBoolField(TEXT("valid"), IsValid(MeshProperties.Mesh));
+                        MeshObject->SetNumberField(TEXT("scale_x"), MeshProperties.Scale.X);
+                        MeshObject->SetNumberField(TEXT("scale_y"), MeshProperties.Scale.Y);
+                        MeshObject->SetNumberField(TEXT("scale_z"), MeshProperties.Scale.Z);
+                        MeshObject->SetNumberField(TEXT("lod_level"), MeshProperties.LODLevel);
+                        if (IsValid(MeshProperties.Mesh))
+                        {
+                            ++ValidMeshCount;
+                            MeshObject->SetNumberField(TEXT("material_slot_count"), MeshProperties.Mesh->GetStaticMaterials().Num());
+                            const FStaticMeshRenderData* RenderData = MeshProperties.Mesh->GetRenderData();
+                            MeshObject->SetNumberField(TEXT("render_lod_count"), RenderData ? RenderData->LODResources.Num() : 0);
+                        }
+                        MeshObjects.Add(ObjectValue(MeshObject));
+                    }
+
+                    TArray<TSharedPtr<FJsonValue>> OverrideMaterialObjects;
+                    for (int32 OverrideIndex = 0; OverrideIndex < MeshRenderer->OverrideMaterials.Num(); ++OverrideIndex)
+                    {
+                        const FNiagaraMeshMaterialOverride& MaterialOverride = MeshRenderer->OverrideMaterials[OverrideIndex];
+                        TSharedRef<FJsonObject> OverrideObject = MakeShared<FJsonObject>();
+                        OverrideObject->SetNumberField(TEXT("index"), OverrideIndex);
+                        OverrideObject->SetStringField(TEXT("explicit_material"), IsValid(MaterialOverride.ExplicitMat) ? MaterialOverride.ExplicitMat->GetPathName() : FString());
+                        OverrideMaterialObjects.Add(ObjectValue(OverrideObject));
+                    }
+
+                    RendererObject->SetStringField(TEXT("renderer_detail"), TEXT("mesh"));
+                    RendererObject->SetStringField(TEXT("source_mode"), EnumToString(MeshRenderer->SourceMode));
+                    RendererObject->SetStringField(TEXT("facing_mode"), EnumToString(MeshRenderer->FacingMode));
+                    RendererObject->SetBoolField(TEXT("override_materials_enabled"), MeshRenderer->bOverrideMaterials != 0);
+                    RendererObject->SetNumberField(TEXT("mesh_count"), MeshRenderer->Meshes.Num());
+                    RendererObject->SetNumberField(TEXT("valid_mesh_count"), ValidMeshCount);
+                    RendererObject->SetNumberField(TEXT("override_material_count"), MeshRenderer->OverrideMaterials.Num());
+                    RendererObject->SetNumberField(TEXT("mesh_bounds_scale_x"), MeshRenderer->MeshBoundsScale.X);
+                    RendererObject->SetNumberField(TEXT("mesh_bounds_scale_y"), MeshRenderer->MeshBoundsScale.Y);
+                    RendererObject->SetNumberField(TEXT("mesh_bounds_scale_z"), MeshRenderer->MeshBoundsScale.Z);
+                    RendererObject->SetArrayField(TEXT("meshes"), MeshObjects);
+                    RendererObject->SetArrayField(TEXT("override_materials"), OverrideMaterialObjects);
+                }
                 RendererObjects.Add(ObjectValue(RendererObject));
             }
             HandleObject->SetNumberField(TEXT("renderer_count"), RendererObjects.Num());
@@ -3826,6 +4410,54 @@ void AddNiagaraSystemQuality(UObject* Asset, const TSharedRef<FJsonObject>& Obje
             }
             RendererObject->SetNumberField(TEXT("used_material_count"), RendererMaterialPaths.Num());
             RendererObject->SetArrayField(TEXT("used_materials"), RendererMaterialPaths);
+            if (const UNiagaraMeshRendererProperties* MeshRenderer = Cast<UNiagaraMeshRendererProperties>(Renderer))
+            {
+                TArray<TSharedPtr<FJsonValue>> MeshObjects;
+                int32 ValidMeshCount = 0;
+                for (int32 MeshIndex = 0; MeshIndex < MeshRenderer->Meshes.Num(); ++MeshIndex)
+                {
+                    const FNiagaraMeshRendererMeshProperties& MeshProperties = MeshRenderer->Meshes[MeshIndex];
+                    TSharedRef<FJsonObject> MeshObject = MakeShared<FJsonObject>();
+                    MeshObject->SetNumberField(TEXT("index"), MeshIndex);
+                    MeshObject->SetStringField(TEXT("mesh_path"), IsValid(MeshProperties.Mesh) ? MeshProperties.Mesh->GetPathName() : FString());
+                    MeshObject->SetBoolField(TEXT("valid"), IsValid(MeshProperties.Mesh));
+                    MeshObject->SetNumberField(TEXT("scale_x"), MeshProperties.Scale.X);
+                    MeshObject->SetNumberField(TEXT("scale_y"), MeshProperties.Scale.Y);
+                    MeshObject->SetNumberField(TEXT("scale_z"), MeshProperties.Scale.Z);
+                    MeshObject->SetNumberField(TEXT("lod_level"), MeshProperties.LODLevel);
+                    if (IsValid(MeshProperties.Mesh))
+                    {
+                        ++ValidMeshCount;
+                        MeshObject->SetNumberField(TEXT("material_slot_count"), MeshProperties.Mesh->GetStaticMaterials().Num());
+                        const FStaticMeshRenderData* RenderData = MeshProperties.Mesh->GetRenderData();
+                        MeshObject->SetNumberField(TEXT("render_lod_count"), RenderData ? RenderData->LODResources.Num() : 0);
+                    }
+                    MeshObjects.Add(ObjectValue(MeshObject));
+                }
+
+                TArray<TSharedPtr<FJsonValue>> OverrideMaterialObjects;
+                for (int32 OverrideIndex = 0; OverrideIndex < MeshRenderer->OverrideMaterials.Num(); ++OverrideIndex)
+                {
+                    const FNiagaraMeshMaterialOverride& MaterialOverride = MeshRenderer->OverrideMaterials[OverrideIndex];
+                    TSharedRef<FJsonObject> OverrideObject = MakeShared<FJsonObject>();
+                    OverrideObject->SetNumberField(TEXT("index"), OverrideIndex);
+                    OverrideObject->SetStringField(TEXT("explicit_material"), IsValid(MaterialOverride.ExplicitMat) ? MaterialOverride.ExplicitMat->GetPathName() : FString());
+                    OverrideMaterialObjects.Add(ObjectValue(OverrideObject));
+                }
+
+                RendererObject->SetStringField(TEXT("renderer_detail"), TEXT("mesh"));
+                RendererObject->SetStringField(TEXT("source_mode"), EnumToString(MeshRenderer->SourceMode));
+                RendererObject->SetStringField(TEXT("facing_mode"), EnumToString(MeshRenderer->FacingMode));
+                RendererObject->SetBoolField(TEXT("override_materials_enabled"), MeshRenderer->bOverrideMaterials != 0);
+                RendererObject->SetNumberField(TEXT("mesh_count"), MeshRenderer->Meshes.Num());
+                RendererObject->SetNumberField(TEXT("valid_mesh_count"), ValidMeshCount);
+                RendererObject->SetNumberField(TEXT("override_material_count"), MeshRenderer->OverrideMaterials.Num());
+                RendererObject->SetNumberField(TEXT("mesh_bounds_scale_x"), MeshRenderer->MeshBoundsScale.X);
+                RendererObject->SetNumberField(TEXT("mesh_bounds_scale_y"), MeshRenderer->MeshBoundsScale.Y);
+                RendererObject->SetNumberField(TEXT("mesh_bounds_scale_z"), MeshRenderer->MeshBoundsScale.Z);
+                RendererObject->SetArrayField(TEXT("meshes"), MeshObjects);
+                RendererObject->SetArrayField(TEXT("override_materials"), OverrideMaterialObjects);
+            }
             RendererObjects.Add(ObjectValue(RendererObject));
         }
         HandleObject->SetNumberField(TEXT("renderer_count"), RendererObjects.Num());
@@ -5315,6 +5947,79 @@ FCodexImageBrightStats CodexMeasureImageBrightStats(const FImageView& Image, con
         Stats.BrightPixelFraction = static_cast<double>(Stats.BrightPixelCount) / static_cast<double>(Stats.PixelCount);
     }
     return Stats;
+}
+
+struct FCodexImageMagentaStats
+{
+    int64 PixelCount = 0;
+    int64 BrightCandidatePixelCount = 0;
+    int64 MagentaPixelCount = 0;
+    double MagentaPixelFraction = 0.0;
+    double MagentaBrightPixelFraction = 0.0;
+};
+
+FCodexImageMagentaStats CodexMeasureImageMagentaStats(const FImageView& Image, const double MinimumLuma)
+{
+    FCodexImageMagentaStats Stats;
+    if (Image.RawData == nullptr || Image.GetNumPixels() <= 0)
+    {
+        return Stats;
+    }
+
+    FImage Converted;
+    FImageView BgraView = Image;
+    if (Image.Format != ERawImageFormat::BGRA8)
+    {
+        Image.CopyTo(Converted, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+        BgraView = Converted;
+    }
+
+    for (const FColor& Pixel : BgraView.AsBGRA8())
+    {
+        ++Stats.PixelCount;
+        if (Pixel.A <= 8)
+        {
+            continue;
+        }
+
+        const double R = static_cast<double>(Pixel.R);
+        const double G = static_cast<double>(Pixel.G);
+        const double B = static_cast<double>(Pixel.B);
+        const double Luma = (R + G + B) / 3.0;
+        if (Luma < MinimumLuma)
+        {
+            continue;
+        }
+
+        ++Stats.BrightCandidatePixelCount;
+        const bool bMagentaDominant = R >= 70.0
+            && B >= 60.0
+            && R >= G * 1.25
+            && B >= G * 1.10
+            && FMath::Abs(R - B) <= 110.0;
+        if (bMagentaDominant)
+        {
+            ++Stats.MagentaPixelCount;
+        }
+    }
+
+    if (Stats.PixelCount > 0)
+    {
+        Stats.MagentaPixelFraction = static_cast<double>(Stats.MagentaPixelCount) / static_cast<double>(Stats.PixelCount);
+    }
+    if (Stats.BrightCandidatePixelCount > 0)
+    {
+        Stats.MagentaBrightPixelFraction = static_cast<double>(Stats.MagentaPixelCount) / static_cast<double>(Stats.BrightCandidatePixelCount);
+    }
+    return Stats;
+}
+
+void CodexWriteImageMagentaStats(const TSharedRef<FJsonObject>& Image, const FCodexImageMagentaStats& Stats)
+{
+    Image->SetNumberField(TEXT("magenta_pixel_count"), static_cast<double>(Stats.MagentaPixelCount));
+    Image->SetNumberField(TEXT("magenta_pixel_fraction"), Stats.MagentaPixelFraction);
+    Image->SetNumberField(TEXT("magenta_bright_candidate_pixel_count"), static_cast<double>(Stats.BrightCandidatePixelCount));
+    Image->SetNumberField(TEXT("magenta_bright_pixel_fraction"), Stats.MagentaBrightPixelFraction);
 }
 
 struct FCodexImageDeltaStats
@@ -7656,6 +8361,19 @@ TSharedRef<FJsonObject> CodexRenderNiagaraActualVisualFrames(
     constexpr double ChangedLumaThreshold = 6.0;
     constexpr double MinimumChangedPixelFraction = 0.00005;
     constexpr double MinimumMeanAbsLumaDelta = 0.01;
+    constexpr int64 MinimumMagentaPixels = 24;
+    constexpr double MinimumMagentaBrightPixelFraction = 0.25;
+
+    bool bRequiresMagentaVisual = AssetPathText.Contains(TEXT("Magenta"), ESearchCase::IgnoreCase);
+    if (UPackage* NiagaraPackage = NiagaraSystem->GetOutermost())
+    {
+        const FString NiagaraStyle = NiagaraPackage->GetMetaData().GetValue(NiagaraSystem, TEXT("CodexNiagaraStyle"));
+        bRequiresMagentaVisual = bRequiresMagentaVisual || NiagaraStyle.Contains(TEXT("magenta"), ESearchCase::IgnoreCase);
+        ActualVisual->SetStringField(TEXT("niagara_style"), NiagaraStyle);
+    }
+    ActualVisual->SetBoolField(TEXT("requires_magenta_visual"), bRequiresMagentaVisual);
+    ActualVisual->SetNumberField(TEXT("min_magenta_pixel_count"), static_cast<double>(MinimumMagentaPixels));
+    ActualVisual->SetNumberField(TEXT("min_magenta_bright_pixel_fraction"), MinimumMagentaBrightPixelFraction);
 
     const FName RenderTargetName = MakeUniqueObjectName(GetTransientPackage(), UTextureRenderTarget2D::StaticClass(), TEXT("CodexNiagaraActualVisualRT"));
     UTextureRenderTarget2D* RenderTargetTexture = NewObject<UTextureRenderTarget2D>(GetTransientPackage(), RenderTargetName, RF_Transient);
@@ -7677,6 +8395,86 @@ TSharedRef<FJsonObject> CodexRenderNiagaraActualVisualFrames(
         RenderTargetTexture->RemoveFromRoot();
         return Fail(TEXT("Niagara actual-visual render target resource was unavailable"));
     }
+
+    TArray<UMaterialInterface*> NiagaraVisualMaterials;
+    TSet<FString> NiagaraVisualMaterialPaths;
+    auto AddNiagaraVisualMaterials = [&NiagaraVisualMaterials, &NiagaraVisualMaterialPaths](const UNiagaraRendererProperties* Renderer) -> void
+    {
+        if (!IsValid(Renderer))
+        {
+            return;
+        }
+
+        TArray<UMaterialInterface*> UsedMaterials;
+        Renderer->GetUsedMaterials(nullptr, UsedMaterials);
+        for (UMaterialInterface* Material : UsedMaterials)
+        {
+            if (!IsValid(Material))
+            {
+                continue;
+            }
+
+            const FString MaterialPath = Material->GetPathName();
+            if (!NiagaraVisualMaterialPaths.Contains(MaterialPath))
+            {
+                NiagaraVisualMaterialPaths.Add(MaterialPath);
+                NiagaraVisualMaterials.Add(Material);
+            }
+        }
+    };
+
+    for (const FNiagaraEmitterHandle& Handle : NiagaraSystem->GetEmitterHandles())
+    {
+        if (Handle.GetEmitterMode() == ENiagaraEmitterMode::Stateless)
+        {
+            if (const UNiagaraStatelessEmitter* StatelessEmitter = Handle.GetStatelessEmitter())
+            {
+                for (const UNiagaraRendererProperties* Renderer : StatelessEmitter->GetRenderers())
+                {
+                    AddNiagaraVisualMaterials(Renderer);
+                }
+            }
+            continue;
+        }
+
+        if (FVersionedNiagaraEmitterData* EmitterData = Handle.GetEmitterData())
+        {
+            for (const UNiagaraRendererProperties* Renderer : EmitterData->GetRenderers())
+            {
+                AddNiagaraVisualMaterials(Renderer);
+            }
+        }
+    }
+
+    TArray<TSharedPtr<FJsonValue>> NiagaraVisualMaterialObjects;
+    int32 SynchronouslyCompiledMaterialCount = 0;
+    for (UMaterialInterface* MaterialInterface : NiagaraVisualMaterials)
+    {
+        if (!IsValid(MaterialInterface))
+        {
+            continue;
+        }
+
+        TSharedRef<FJsonObject> MaterialObject = MakeShared<FJsonObject>();
+        MaterialObject->SetStringField(TEXT("path"), MaterialInterface->GetPathName());
+        MaterialObject->SetStringField(TEXT("class"), MaterialInterface->GetClass()->GetName());
+        if (UMaterial* BaseMaterial = MaterialInterface->GetMaterial())
+        {
+            BaseMaterial->ForceRecompileForRendering(EMaterialShaderPrecompileMode::Synchronous);
+            MaterialObject->SetBoolField(TEXT("base_material_valid"), true);
+            MaterialObject->SetStringField(TEXT("base_material"), BaseMaterial->GetPathName());
+            MaterialObject->SetBoolField(TEXT("usage_niagara_mesh_particles"), MaterialInterface->CheckMaterialUsage_Concurrent(MATUSAGE_NiagaraMeshParticles));
+            MaterialObject->SetBoolField(TEXT("usage_niagara_sprites"), MaterialInterface->CheckMaterialUsage_Concurrent(MATUSAGE_NiagaraSprites));
+            ++SynchronouslyCompiledMaterialCount;
+        }
+        else
+        {
+            MaterialObject->SetBoolField(TEXT("base_material_valid"), false);
+        }
+        NiagaraVisualMaterialObjects.Add(ObjectValue(MaterialObject));
+    }
+    ActualVisual->SetNumberField(TEXT("renderer_material_precompile_count"), SynchronouslyCompiledMaterialCount);
+    ActualVisual->SetArrayField(TEXT("renderer_materials_precompiled"), NiagaraVisualMaterialObjects);
 
     FlushAsyncLoading();
     FAssetCompilingManager::Get().FinishAllCompilation();
@@ -7787,6 +8585,20 @@ TSharedRef<FJsonObject> CodexRenderNiagaraActualVisualFrames(
     CaptureComponent->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
     CaptureComponent->ShowOnlyComponents.Empty(1);
     CaptureComponent->ShowOnlyComponents.Add(PreviewComponent);
+    CaptureComponent->ShowFlags.SetMaterials(true);
+    CaptureComponent->ShowFlags.SetLighting(true);
+    CaptureComponent->ShowFlags.SetParticles(true);
+    CaptureComponent->ShowFlags.SetNiagara(true);
+    CaptureComponent->ShowFlags.SetTranslucency(true);
+    CaptureComponent->ShowFlags.SetBillboardSprites(true);
+    CaptureComponent->ShowFlags.SetStaticMeshes(true);
+    CaptureComponent->ShowFlags.SetPostProcessing(false);
+    CaptureComponent->ShowFlags.SetMaterials(true);
+    CaptureComponent->ShowFlags.SetLighting(true);
+    CaptureComponent->ShowFlags.SetParticles(true);
+    CaptureComponent->ShowFlags.SetNiagara(true);
+    CaptureComponent->ShowFlags.SetTranslucency(true);
+    CaptureComponent->ShowFlags.SetBillboardSprites(true);
     CaptureComponent->ProjectionType = ECameraProjectionMode::Orthographic;
 
     auto ReadCaptureRaster = [&RenderTargetTexture, &RenderTargetResource, PreviewSize](FImage& OutRaster, FString& OutError) -> bool
@@ -7980,6 +8792,13 @@ TSharedRef<FJsonObject> CodexRenderNiagaraActualVisualFrames(
     CaptureComponent->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
     CaptureComponent->ShowOnlyComponents.Empty(1);
     CaptureComponent->ShowOnlyComponents.Add(PreviewComponent);
+    CaptureComponent->ShowFlags.SetMaterials(true);
+    CaptureComponent->ShowFlags.SetLighting(true);
+    CaptureComponent->ShowFlags.SetParticles(true);
+    CaptureComponent->ShowFlags.SetNiagara(true);
+    CaptureComponent->ShowFlags.SetTranslucency(true);
+    CaptureComponent->ShowFlags.SetBillboardSprites(true);
+    CaptureComponent->ShowFlags.SetPostProcessing(false);
 
     auto DriveNiagaraToTime = [&PreviewComponent, World](const double SampleTimeSeconds, const double DeltaSeconds) -> bool
     {
@@ -8064,11 +8883,15 @@ TSharedRef<FJsonObject> CodexRenderNiagaraActualVisualFrames(
     ActualVisual->SetBoolField(TEXT("show_only_preview_component"), true);
     ActualVisual->SetBoolField(TEXT("show_flag_particles"), CaptureComponent->ShowFlags.Particles);
     ActualVisual->SetBoolField(TEXT("show_flag_niagara"), CaptureComponent->ShowFlags.Niagara);
+    ActualVisual->SetBoolField(TEXT("show_flag_materials"), CaptureComponent->ShowFlags.Materials);
+    ActualVisual->SetBoolField(TEXT("show_flag_lighting"), CaptureComponent->ShowFlags.Lighting);
     ActualVisual->SetBoolField(TEXT("show_flag_translucency"), CaptureComponent->ShowFlags.Translucency);
     ActualVisual->SetBoolField(TEXT("show_flag_billboard_sprites"), CaptureComponent->ShowFlags.BillboardSprites);
+    ActualVisual->SetBoolField(TEXT("show_flag_static_meshes"), CaptureComponent->ShowFlags.StaticMeshes);
     ActualVisual->SetBoolField(TEXT("show_flag_atmosphere"), CaptureComponent->ShowFlags.Atmosphere);
     ActualVisual->SetBoolField(TEXT("show_flag_fog"), CaptureComponent->ShowFlags.Fog);
     ActualVisual->SetBoolField(TEXT("show_flag_cloud"), CaptureComponent->ShowFlags.Cloud);
+    CaptureComponent->ShowFlags.SetPostProcessing(false);
     ActualVisual->SetBoolField(TEXT("show_flag_post_processing"), CaptureComponent->ShowFlags.PostProcessing);
 
     const UPackage* Package = NiagaraSystem->GetOutermost();
@@ -8079,6 +8902,8 @@ TSharedRef<FJsonObject> CodexRenderNiagaraActualVisualFrames(
     int32 MaxTotalParticleCount = 0;
     double MaxChangedPixelFraction = 0.0;
     double MaxMeanAbsLumaDelta = 0.0;
+    int64 MaxMagentaPixelCount = 0;
+    double MaxMagentaBrightPixelFraction = 0.0;
     FImage PreviousFrame;
     bool bHasPreviousFrame = false;
 
@@ -8125,6 +8950,7 @@ TSharedRef<FJsonObject> CodexRenderNiagaraActualVisualFrames(
         FrameImage->SetBoolField(TEXT("show_flag_niagara"), CaptureComponent->ShowFlags.Niagara);
         FrameImage->SetBoolField(TEXT("show_flag_translucency"), CaptureComponent->ShowFlags.Translucency);
         FrameImage->SetBoolField(TEXT("show_flag_billboard_sprites"), CaptureComponent->ShowFlags.BillboardSprites);
+        FrameImage->SetBoolField(TEXT("show_flag_static_meshes"), CaptureComponent->ShowFlags.StaticMeshes);
         FrameImage->SetBoolField(TEXT("show_flag_atmosphere"), CaptureComponent->ShowFlags.Atmosphere);
         FrameImage->SetBoolField(TEXT("show_flag_fog"), CaptureComponent->ShowFlags.Fog);
         FrameImage->SetBoolField(TEXT("show_flag_cloud"), CaptureComponent->ShowFlags.Cloud);
@@ -8184,9 +9010,12 @@ TSharedRef<FJsonObject> CodexRenderNiagaraActualVisualFrames(
 
         const FCodexImageColorStats ColorStats = CodexMeasureImageColorStats(Raster);
         const FCodexImageBrightStats BrightStats = CodexMeasureImageBrightStats(Raster, BrightLumaThreshold);
+        const FCodexImageMagentaStats MagentaStats = CodexMeasureImageMagentaStats(Raster, BrightLumaThreshold);
         const bool bUsefulFrame = BrightStats.BrightPixelCount >= MinimumBrightPixels
             && ColorStats.MaxLuma >= MinimumFrameMaxLuma
             && ColorStats.LumaStdDev >= MinimumFrameLumaStdDev;
+        const bool bMagentaFrame = MagentaStats.MagentaPixelCount >= MinimumMagentaPixels
+            && MagentaStats.MagentaBrightPixelFraction >= MinimumMagentaBrightPixelFraction;
 
         FrameImage->SetStringField(TEXT("status"), TEXT("rendered"));
         FrameImage->SetStringField(TEXT("path"), PngPath);
@@ -8196,7 +9025,11 @@ TSharedRef<FJsonObject> CodexRenderNiagaraActualVisualFrames(
         FrameImage->SetNumberField(TEXT("bright_pixel_count"), static_cast<double>(BrightStats.BrightPixelCount));
         FrameImage->SetNumberField(TEXT("bright_pixel_fraction"), BrightStats.BrightPixelFraction);
         FrameImage->SetBoolField(TEXT("useful_frame"), bUsefulFrame);
+        FrameImage->SetBoolField(TEXT("magenta_visual_frame"), bMagentaFrame);
         CodexWriteImageColorStats(FrameImage, ColorStats);
+        CodexWriteImageMagentaStats(FrameImage, MagentaStats);
+        MaxMagentaPixelCount = FMath::Max(MaxMagentaPixelCount, MagentaStats.MagentaPixelCount);
+        MaxMagentaBrightPixelFraction = FMath::Max(MaxMagentaBrightPixelFraction, MagentaStats.MagentaBrightPixelFraction);
 
         if (bHasPreviousFrame)
         {
@@ -8232,18 +9065,28 @@ TSharedRef<FJsonObject> CodexRenderNiagaraActualVisualFrames(
     ActualVisual->SetNumberField(TEXT("max_total_particle_count"), MaxTotalParticleCount);
     ActualVisual->SetNumberField(TEXT("max_changed_pixel_fraction"), MaxChangedPixelFraction);
     ActualVisual->SetNumberField(TEXT("max_mean_abs_luma_delta"), MaxMeanAbsLumaDelta);
+    ActualVisual->SetNumberField(TEXT("max_magenta_pixel_count"), static_cast<double>(MaxMagentaPixelCount));
+    ActualVisual->SetNumberField(TEXT("max_magenta_bright_pixel_fraction"), MaxMagentaBrightPixelFraction);
     ActualVisual->SetNumberField(TEXT("min_bright_pixel_count"), static_cast<double>(MinimumBrightPixels));
     ActualVisual->SetNumberField(TEXT("min_changed_pixel_fraction"), MinimumChangedPixelFraction);
     ActualVisual->SetNumberField(TEXT("min_mean_abs_luma_delta"), MinimumMeanAbsLumaDelta);
 
-    if (RenderedFrameCount >= 3 && UsefulFrameCount >= 3 && MotionPairCount >= 1)
+    const bool bPassedVisualGate = RenderedFrameCount >= 3 && UsefulFrameCount >= 3 && MotionPairCount >= 1;
+    const bool bPassedMagentaGate = !bRequiresMagentaVisual
+        || (MaxMagentaPixelCount >= MinimumMagentaPixels && MaxMagentaBrightPixelFraction >= MinimumMagentaBrightPixelFraction);
+    ActualVisual->SetBoolField(TEXT("passed_non_empty_motion_gate"), bPassedVisualGate);
+    ActualVisual->SetBoolField(TEXT("passed_magenta_visual_gate"), bPassedMagentaGate);
+
+    if (bPassedVisualGate && bPassedMagentaGate)
     {
         ActualVisual->SetStringField(TEXT("status"), TEXT("checked"));
     }
     else
     {
         ActualVisual->SetStringField(TEXT("status"), TEXT("failed"));
-        ActualVisual->SetStringField(TEXT("reason"), TEXT("Niagara preview scene did not produce three useful rendered frames with at least one 24fps motion pair"));
+        ActualVisual->SetStringField(TEXT("reason"), bPassedVisualGate
+            ? TEXT("Niagara preview scene rendered and moved, but did not produce enough magenta-dominant pixels for a magenta-tagged effect")
+            : TEXT("Niagara preview scene did not produce three useful rendered frames with at least one 24fps motion pair"));
     }
     return ActualVisual;
 }
@@ -9064,11 +9907,20 @@ UObject* CodexLoadAssetFromPath(IAssetRegistry& AssetRegistry, const FString& As
     if (OutAssetData.IsValid())
     {
         UObject* LoadedAsset = LoadObject<UObject>(nullptr, *OutAssetData.GetSoftObjectPath().ToString(), nullptr, LOAD_EditorOnly);
+        if (LoadedAsset && LoadedAsset->GetOutermost())
+        {
+            LoadedAsset->GetOutermost()->FullyLoad();
+        }
         return LoadedAsset ? LoadedAsset : OutAssetData.GetAsset();
     }
 
     const FString ObjectPath = AssetPath.Contains(TEXT(".")) ? AssetPath : CodexPackageNameToObjectPath(CodexNormalizePackageName(AssetPath));
-    return LoadObject<UObject>(nullptr, *ObjectPath, nullptr, LOAD_EditorOnly);
+    UObject* LoadedAsset = LoadObject<UObject>(nullptr, *ObjectPath, nullptr, LOAD_EditorOnly);
+    if (LoadedAsset && LoadedAsset->GetOutermost())
+    {
+        LoadedAsset->GetOutermost()->FullyLoad();
+    }
+    return LoadedAsset;
 }
 
 UTexture2D* CodexLoadTexture2DFromPath(const FString& AssetPath, FString& OutFailureReason)
@@ -9087,6 +9939,24 @@ UTexture2D* CodexLoadTexture2DFromPath(const FString& AssetPath, FString& OutFai
         return nullptr;
     }
     return Texture;
+}
+
+UStaticMesh* CodexLoadStaticMeshFromPath(const FString& AssetPath, FString& OutFailureReason)
+{
+    if (AssetPath.TrimStartAndEnd().IsEmpty())
+    {
+        OutFailureReason = TEXT("Static mesh asset path is empty");
+        return nullptr;
+    }
+
+    const FString ObjectPath = AssetPath.Contains(TEXT(".")) ? AssetPath : CodexPackageNameToObjectPath(CodexNormalizePackageName(AssetPath));
+    UStaticMesh* StaticMesh = LoadObject<UStaticMesh>(nullptr, *ObjectPath, nullptr, LOAD_EditorOnly);
+    if (!IsValid(StaticMesh))
+    {
+        OutFailureReason = FString::Printf(TEXT("StaticMesh could not be loaded: %s"), *AssetPath);
+        return nullptr;
+    }
+    return StaticMesh;
 }
 
 bool CodexResolveAuthorAssetPath(const FString& InputAssetPath, FString& OutPackageName, FString& OutAssetName, FString& OutFailureReason)
@@ -9152,7 +10022,7 @@ bool CodexPrepareAuthorPackage(
     }
     else
     {
-        OutPackage = bPackageExists ? LoadPackage(nullptr, *OutPackageName, LOAD_None) : CreatePackage(*OutPackageName);
+        OutPackage = bPackageExists ? LoadPackage(nullptr, *OutPackageName, LOAD_EditorOnly) : CreatePackage(*OutPackageName);
     }
 
     if (OutPackage == nullptr)
@@ -9439,7 +10309,7 @@ UMaterialExpressionComponentMask* CodexAddComponentMaskExpression(
     return Expression;
 }
 
-void CodexConnectMaterialProperty(UMaterial* Material, const EMaterialProperty Property, UMaterialExpression* Expression)
+void CodexConnectMaterialProperty(UMaterial* Material, const EMaterialProperty Property, UMaterialExpression* Expression, const int32 OutputIndex = 0)
 {
     UMaterialEditorOnlyData* EditorOnly = Material ? Material->GetEditorOnlyData() : nullptr;
     if (!EditorOnly || !Expression)
@@ -9451,36 +10321,36 @@ void CodexConnectMaterialProperty(UMaterial* Material, const EMaterialProperty P
     switch (Property)
     {
     case MP_BaseColor:
-        Expression->ConnectExpression(&EditorOnly->BaseColor, 0);
+        Expression->ConnectExpression(&EditorOnly->BaseColor, OutputIndex);
         break;
     case MP_Roughness:
-        Expression->ConnectExpression(&EditorOnly->Roughness, 0);
+        Expression->ConnectExpression(&EditorOnly->Roughness, OutputIndex);
         break;
     case MP_Metallic:
-        Expression->ConnectExpression(&EditorOnly->Metallic, 0);
+        Expression->ConnectExpression(&EditorOnly->Metallic, OutputIndex);
         break;
     case MP_EmissiveColor:
-        Expression->ConnectExpression(&EditorOnly->EmissiveColor, 0);
+        Expression->ConnectExpression(&EditorOnly->EmissiveColor, OutputIndex);
         break;
     case MP_Normal:
-        Expression->ConnectExpression(&EditorOnly->Normal, 0);
+        Expression->ConnectExpression(&EditorOnly->Normal, OutputIndex);
         break;
     case MP_Opacity:
-        Expression->ConnectExpression(&EditorOnly->Opacity, 0);
+        Expression->ConnectExpression(&EditorOnly->Opacity, OutputIndex);
         break;
     case MP_OpacityMask:
-        Expression->ConnectExpression(&EditorOnly->OpacityMask, 0);
+        Expression->ConnectExpression(&EditorOnly->OpacityMask, OutputIndex);
         break;
     case MP_AmbientOcclusion:
-        Expression->ConnectExpression(&EditorOnly->AmbientOcclusion, 0);
+        Expression->ConnectExpression(&EditorOnly->AmbientOcclusion, OutputIndex);
         break;
     case MP_WorldPositionOffset:
-        Expression->ConnectExpression(&EditorOnly->WorldPositionOffset, 0);
+        Expression->ConnectExpression(&EditorOnly->WorldPositionOffset, OutputIndex);
         break;
     default:
         if (FExpressionInput* Input = Material->GetExpressionInputForProperty(Property))
         {
-            Expression->ConnectExpression(Input, 0);
+            Expression->ConnectExpression(Input, OutputIndex);
         }
         break;
     }
@@ -9704,6 +10574,8 @@ void CodexFinalizeMaterialEdit(UMaterial* Material)
     UMaterialEditingLibrary::LayoutMaterialExpressions(Material);
     UMaterialEditingLibrary::RecompileMaterial(Material);
     Material->BuildEditorParameterList();
+    Material->ForceRecompileForRendering(EMaterialShaderPrecompileMode::Synchronous);
+    FAssetCompilingManager::Get().FinishAllCompilation();
     Material->MarkPackageDirty();
     if (UMaterialEditorOnlyData* EditorOnly = Material->GetEditorOnlyData())
     {
@@ -9733,6 +10605,29 @@ bool CodexTryParseMaterialBlendMode(FString Value, EBlendMode& OutBlendMode)
     if (Value == TEXT("translucent") || Value == TEXT("transparency"))
     {
         OutBlendMode = BLEND_Translucent;
+        return true;
+    }
+    if (Value == TEXT("additive") || Value == TEXT("add"))
+    {
+        OutBlendMode = BLEND_Additive;
+        return true;
+    }
+    return false;
+}
+
+bool CodexTryParseMaterialShadingModel(FString Value, EMaterialShadingModel& OutShadingModel)
+{
+    Value.TrimStartAndEndInline();
+    Value.ToLowerInline();
+    Value.ReplaceInline(TEXT("_"), TEXT("-"));
+    if (Value.IsEmpty() || Value == TEXT("default-lit") || Value == TEXT("lit"))
+    {
+        OutShadingModel = MSM_DefaultLit;
+        return true;
+    }
+    if (Value == TEXT("unlit"))
+    {
+        OutShadingModel = MSM_Unlit;
         return true;
     }
     return false;
@@ -10321,6 +11216,8 @@ UMaterial* CodexAuthorMaterialAsset(const TSharedPtr<FJsonObject>& Operation, FS
     {
         return nullptr;
     }
+    double EmissiveStrength = 1.0;
+    Operation->TryGetNumberField(TEXT("emissive_strength"), EmissiveStrength);
     FLinearColor WorldPositionOffset = FLinearColor::Black;
     const bool bHasWorldPositionOffset = Operation->HasField(TEXT("world_position_offset"));
     if (bHasWorldPositionOffset && !CodexTryReadVector3Field(Operation, TEXT("world_position_offset"), WorldPositionOffset, OutFailureReason))
@@ -10346,9 +11243,28 @@ UMaterial* CodexAuthorMaterialAsset(const TSharedPtr<FJsonObject>& Operation, FS
     {
         RequestedBlendMode = BLEND_Masked;
     }
-    if (bHasOpacity && RequestedBlendMode != BLEND_Translucent)
+    EMaterialShadingModel RequestedShadingModel = MSM_DefaultLit;
+    FString ShadingModelText;
+    if (Operation->TryGetStringField(TEXT("shading_model"), ShadingModelText))
     {
-        OutFailureReason = TEXT("opacity requires blend_mode translucent");
+        if (!CodexTryParseMaterialShadingModel(ShadingModelText, RequestedShadingModel))
+        {
+            OutFailureReason = FString::Printf(TEXT("Unsupported shading_model: %s"), *ShadingModelText);
+            return nullptr;
+        }
+    }
+
+    bool bUsedWithNiagaraSprites = false;
+    Operation->TryGetBoolField(TEXT("used_with_niagara_sprites"), bUsedWithNiagaraSprites);
+    bool bUsedWithNiagaraMeshParticles = false;
+    Operation->TryGetBoolField(TEXT("used_with_niagara_mesh_particles"), bUsedWithNiagaraMeshParticles);
+    bool bUsedWithSkeletalMesh = false;
+    Operation->TryGetBoolField(TEXT("used_with_skeletal_mesh"), bUsedWithSkeletalMesh);
+    const bool bUsedWithNiagaraRendererParticles = bUsedWithNiagaraSprites || bUsedWithNiagaraMeshParticles;
+
+    if (bHasOpacity && RequestedBlendMode != BLEND_Translucent && RequestedBlendMode != BLEND_Additive)
+    {
+        OutFailureReason = TEXT("opacity requires blend_mode translucent or additive");
         return nullptr;
     }
     if (bHasOpacityMask && RequestedBlendMode != BLEND_Masked)
@@ -10461,7 +11377,27 @@ UMaterial* CodexAuthorMaterialAsset(const TSharedPtr<FJsonObject>& Operation, FS
     Material->PreEditChange(nullptr);
     Material->MaterialDomain = MD_Surface;
     Material->BlendMode = RequestedBlendMode;
-    Material->SetShadingModel(MSM_DefaultLit);
+    Material->SetShadingModel(RequestedShadingModel);
+    if (bUsedWithNiagaraSprites)
+    {
+        Material->bUsedWithNiagaraSprites = true;
+        Material->bUsedWithParticleSprites = true;
+        bool bNeedsUsageRecompile = false;
+        Material->SetMaterialUsage(bNeedsUsageRecompile, MATUSAGE_NiagaraSprites);
+        Material->SetMaterialUsage(bNeedsUsageRecompile, MATUSAGE_ParticleSprites);
+    }
+    if (bUsedWithNiagaraMeshParticles)
+    {
+        Material->bUsedWithNiagaraMeshParticles = true;
+        bool bNeedsUsageRecompile = false;
+        Material->SetMaterialUsage(bNeedsUsageRecompile, MATUSAGE_NiagaraMeshParticles);
+    }
+    if (bUsedWithSkeletalMesh)
+    {
+        Material->bUsedWithSkeletalMesh = true;
+        bool bNeedsUsageRecompile = false;
+        Material->SetMaterialUsage(bNeedsUsageRecompile, MATUSAGE_SkeletalMesh);
+    }
     Material->OpacityMaskClipValue = 0.3333f;
     CodexResetAuthoredMaterialGraph(Material);
 
@@ -10485,9 +11421,10 @@ UMaterial* CodexAuthorMaterialAsset(const TSharedPtr<FJsonObject>& Operation, FS
     }
 
     UMaterialExpression* BaseColorSourceExpression = BaseColorExpression;
+    UMaterialExpressionTextureSampleParameter2D* BaseColorTextureExpression = nullptr;
     if (BaseColorTexture)
     {
-        UMaterialExpressionTextureSampleParameter2D* BaseColorTextureExpression = CodexAddTextureParameterExpression(
+        BaseColorTextureExpression = CodexAddTextureParameterExpression(
             Material,
             TEXT("BaseColorTexture"),
             BaseColorTexture,
@@ -10557,20 +11494,80 @@ UMaterial* CodexAuthorMaterialAsset(const TSharedPtr<FJsonObject>& Operation, FS
         CodexConnectMaterialProperty(Material, MP_Roughness, RoughnessExpression);
         CodexConnectMaterialProperty(Material, MP_Metallic, MetallicExpression);
     }
-    if (bHasEmissiveColor)
+    UMaterialExpressionParticleColor* ParticleColorExpression = nullptr;
+    if (bHasEmissiveColor || (bUsedWithNiagaraRendererParticles && BaseColorTextureExpression != nullptr))
     {
-        UMaterialExpressionVectorParameter* EmissiveExpression = CodexAddVectorParameterExpression(
-            Material,
-            TEXT("EmissiveColor"),
-            EmissiveColor,
-            -400,
-            620);
-        if (!EmissiveExpression)
+        UMaterialExpressionVectorParameter* EmissiveExpression = nullptr;
+        if (bHasEmissiveColor)
         {
-            OutFailureReason = TEXT("Failed to create EmissiveColor parameter expression for authored material");
+            EmissiveExpression = CodexAddVectorParameterExpression(
+                Material,
+                TEXT("EmissiveColor"),
+                EmissiveColor,
+                -400,
+                620);
+            if (!EmissiveExpression)
+            {
+                OutFailureReason = TEXT("Failed to create EmissiveColor parameter expression for authored material");
+                return nullptr;
+            }
+        }
+
+        UMaterialExpression* EmissiveSourceExpression = EmissiveExpression;
+        if (bUsedWithNiagaraRendererParticles && BaseColorTextureExpression != nullptr)
+        {
+            EmissiveSourceExpression = BaseColorTextureExpression;
+            if (EmissiveExpression)
+            {
+                UMaterialExpressionMultiply* TextureTintMultiply = CodexAddMultiplyExpression(Material, -180, 620);
+                if (!TextureTintMultiply)
+                {
+                OutFailureReason = TEXT("Failed to create texture tint graph for Niagara renderer material");
+                    return nullptr;
+                }
+                BaseColorTextureExpression->ConnectExpression(&TextureTintMultiply->A, 0);
+                EmissiveExpression->ConnectExpression(&TextureTintMultiply->B, 0);
+                EmissiveSourceExpression = TextureTintMultiply;
+            }
+        }
+        else if (bUsedWithNiagaraSprites && EmissiveExpression)
+        {
+            ParticleColorExpression = Cast<UMaterialExpressionParticleColor>(
+                UMaterialEditingLibrary::CreateMaterialExpression(Material, UMaterialExpressionParticleColor::StaticClass(), -760, 620));
+            UMaterialExpressionMultiply* ParticleTintMultiply = CodexAddMultiplyExpression(Material, -180, 620);
+            if (!ParticleColorExpression || !ParticleTintMultiply)
+            {
+                OutFailureReason = TEXT("Failed to create ParticleColor tint graph for Niagara renderer material");
+                return nullptr;
+            }
+            ParticleColorExpression->ConnectExpression(&ParticleTintMultiply->A, 0);
+            EmissiveExpression->ConnectExpression(&ParticleTintMultiply->B, 0);
+            EmissiveSourceExpression = ParticleTintMultiply;
+        }
+        if (!EmissiveSourceExpression)
+        {
+            OutFailureReason = TEXT("Failed to resolve emissive source expression for authored material");
             return nullptr;
         }
-        CodexConnectMaterialProperty(Material, MP_EmissiveColor, EmissiveExpression);
+        if (!FMath::IsNearlyEqual(static_cast<float>(EmissiveStrength), 1.0f))
+        {
+            UMaterialExpressionScalarParameter* EmissiveStrengthExpression = CodexAddScalarParameterExpression(
+                Material,
+                TEXT("EmissiveStrength"),
+                static_cast<float>(FMath::Max(0.0, EmissiveStrength)),
+                -400,
+                980);
+            UMaterialExpressionMultiply* EmissiveStrengthMultiply = CodexAddMultiplyExpression(Material, 120, 620);
+            if (!EmissiveStrengthExpression || !EmissiveStrengthMultiply)
+            {
+                OutFailureReason = TEXT("Failed to create EmissiveStrength graph for authored material");
+                return nullptr;
+            }
+            EmissiveSourceExpression->ConnectExpression(&EmissiveStrengthMultiply->A, 0);
+            EmissiveStrengthExpression->ConnectExpression(&EmissiveStrengthMultiply->B, 0);
+            EmissiveSourceExpression = EmissiveStrengthMultiply;
+        }
+        CodexConnectMaterialProperty(Material, MP_EmissiveColor, EmissiveSourceExpression);
     }
     if (bHasOpacity)
     {
@@ -10600,7 +11597,14 @@ UMaterial* CodexAuthorMaterialAsset(const TSharedPtr<FJsonObject>& Operation, FS
             OutFailureReason = TEXT("Failed to create OpacityMask parameter expression for authored material");
             return nullptr;
         }
-        CodexConnectMaterialProperty(Material, MP_OpacityMask, OpacityMaskExpression);
+        if (bUsedWithNiagaraRendererParticles && BaseColorTextureExpression != nullptr)
+        {
+            CodexConnectMaterialProperty(Material, MP_OpacityMask, BaseColorTextureExpression, 4);
+        }
+        else
+        {
+            CodexConnectMaterialProperty(Material, MP_OpacityMask, OpacityMaskExpression);
+        }
     }
     if (NormalTexture)
     {
@@ -10635,6 +11639,11 @@ UMaterial* CodexAuthorMaterialAsset(const TSharedPtr<FJsonObject>& Operation, FS
     }
 
     CodexFinalizeMaterialEdit(Material);
+    if (!Material->GetShadingModels().HasOnlyShadingModel(RequestedShadingModel))
+    {
+        Material->SetShadingModel(RequestedShadingModel);
+        CodexFinalizeMaterialEdit(Material);
+    }
     Package->SetDirtyFlag(true);
     if (bCreated)
     {
@@ -10763,6 +11772,504 @@ UMaterialInstanceConstant* CodexAuthorMaterialInstanceAsset(
     return Instance;
 }
 
+UMaterialInterface* CodexResolveNiagaraRendererMaterial(const FString& RendererMaterialPath, FString& OutFailureReason)
+{
+    UMaterialInterface* RendererMaterial = nullptr;
+    if (!RendererMaterialPath.TrimStartAndEnd().IsEmpty())
+    {
+        FString NormalizedRendererMaterialPath = RendererMaterialPath.TrimStartAndEnd();
+        if (!NormalizedRendererMaterialPath.Contains(TEXT(".")) && NormalizedRendererMaterialPath.StartsWith(TEXT("/")))
+        {
+            NormalizedRendererMaterialPath = CodexPackageNameToObjectPath(CodexNormalizePackageName(NormalizedRendererMaterialPath));
+        }
+        RendererMaterial = Cast<UMaterialInterface>(FSoftObjectPath(NormalizedRendererMaterialPath).TryLoad());
+        if (!IsValid(RendererMaterial))
+        {
+            RendererMaterial = LoadObject<UMaterialInterface>(nullptr, *NormalizedRendererMaterialPath);
+        }
+        if (!IsValid(RendererMaterial))
+        {
+            OutFailureReason = FString::Printf(TEXT("Niagara renderer material could not be loaded: %s"), *RendererMaterialPath);
+            return nullptr;
+        }
+    }
+    if (!IsValid(RendererMaterial))
+    {
+        RendererMaterial = Cast<UMaterialInterface>(FSoftObjectPath(TEXT("Material'/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial'")).TryLoad());
+    }
+    if (!IsValid(RendererMaterial))
+    {
+        OutFailureReason = TEXT("Niagara default sprite material could not be loaded: /Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial");
+        return nullptr;
+    }
+    return RendererMaterial;
+}
+
+UNiagaraStatelessEmitterTemplate* CodexResolveDefaultStatelessEmitterTemplate(FString& OutFailureReason)
+{
+    UClass* TemplateClass = FindObject<UClass>(nullptr, TEXT("/Script/Niagara.NiagaraStatelessEmitterDefault"));
+    if (!TemplateClass)
+    {
+        TemplateClass = LoadObject<UClass>(nullptr, TEXT("/Script/Niagara.NiagaraStatelessEmitterDefault"));
+    }
+    UNiagaraStatelessEmitterTemplate* EmitterTemplate = TemplateClass
+        ? Cast<UNiagaraStatelessEmitterTemplate>(TemplateClass->GetDefaultObject())
+        : nullptr;
+    if (!IsValid(EmitterTemplate))
+    {
+        OutFailureReason = TEXT("Niagara stateless default emitter template class could not be resolved: /Script/Niagara.NiagaraStatelessEmitterDefault");
+        return nullptr;
+    }
+    return EmitterTemplate;
+}
+
+template <typename TModule>
+TModule* CodexGetMutableStatelessModule(UNiagaraStatelessEmitter* StatelessEmitter)
+{
+    return IsValid(StatelessEmitter)
+        ? Cast<TModule>(StatelessEmitter->GetModule(TModule::StaticClass()))
+        : nullptr;
+}
+
+void CodexSetRange(FNiagaraDistributionRangeVector2& Distribution, const FVector2f& MinValue, const FVector2f& MaxValue)
+{
+    Distribution.Mode = ENiagaraDistributionMode::NonUniformRange;
+    Distribution.Min = MinValue;
+    Distribution.Max = MaxValue;
+}
+
+void CodexSetRange(FNiagaraDistributionRangeVector3& Distribution, const FVector3f& MinValue, const FVector3f& MaxValue)
+{
+    Distribution.Mode = ENiagaraDistributionMode::NonUniformRange;
+    Distribution.Min = MinValue;
+    Distribution.Max = MaxValue;
+}
+
+bool CodexConfigureMagentaTrailEmitter(UNiagaraStatelessEmitter* StatelessEmitter, const bool bSparkEmitter, FString& OutFailureReason)
+{
+    if (!IsValid(StatelessEmitter))
+    {
+        OutFailureReason = TEXT("Cannot configure invalid Niagara stateless emitter.");
+        return false;
+    }
+
+    UNiagaraStatelessModule_InitializeParticle* Initialize = CodexGetMutableStatelessModule<UNiagaraStatelessModule_InitializeParticle>(StatelessEmitter);
+    UNiagaraStatelessModule_ShapeLocation* Shape = CodexGetMutableStatelessModule<UNiagaraStatelessModule_ShapeLocation>(StatelessEmitter);
+    UNiagaraStatelessModule_AddVelocity* AddVelocity = CodexGetMutableStatelessModule<UNiagaraStatelessModule_AddVelocity>(StatelessEmitter);
+    UNiagaraStatelessModule_CurlNoiseForce* CurlNoise = CodexGetMutableStatelessModule<UNiagaraStatelessModule_CurlNoiseForce>(StatelessEmitter);
+    UNiagaraStatelessModule_Drag* Drag = CodexGetMutableStatelessModule<UNiagaraStatelessModule_Drag>(StatelessEmitter);
+    UNiagaraStatelessModule_ScaleColor* ScaleColor = CodexGetMutableStatelessModule<UNiagaraStatelessModule_ScaleColor>(StatelessEmitter);
+    UNiagaraStatelessModule_ScaleSpriteSize* ScaleSpriteSize = CodexGetMutableStatelessModule<UNiagaraStatelessModule_ScaleSpriteSize>(StatelessEmitter);
+    UNiagaraStatelessModule_SpriteRotationRate* RotationRate = CodexGetMutableStatelessModule<UNiagaraStatelessModule_SpriteRotationRate>(StatelessEmitter);
+
+    if (!Initialize || !Shape || !AddVelocity || !CurlNoise || !Drag || !ScaleColor || !ScaleSpriteSize || !RotationRate)
+    {
+        OutFailureReason = FString::Printf(
+            TEXT("Niagara stateless default template did not expose required modules for magenta fire trail: Initialize=%d Shape=%d Velocity=%d Curl=%d Drag=%d ScaleColor=%d ScaleSize=%d RotationRate=%d"),
+            Initialize != nullptr,
+            Shape != nullptr,
+            AddVelocity != nullptr,
+            CurlNoise != nullptr,
+            Drag != nullptr,
+            ScaleColor != nullptr,
+            ScaleSpriteSize != nullptr,
+            RotationRate != nullptr);
+        return false;
+    }
+
+    Initialize->SetIsModuleEnabled(true);
+    Shape->SetIsModuleEnabled(true);
+    AddVelocity->SetIsModuleEnabled(true);
+    CurlNoise->SetIsModuleEnabled(true);
+    Drag->SetIsModuleEnabled(true);
+    ScaleColor->SetIsModuleEnabled(true);
+    ScaleSpriteSize->SetIsModuleEnabled(true);
+    RotationRate->SetIsModuleEnabled(true);
+
+    if (bSparkEmitter)
+    {
+        Initialize->LifetimeDistribution = FNiagaraDistributionRangeFloat(0.22f, 0.72f);
+        Initialize->ColorDistribution.InitConstant(FLinearColor(1.0f, 0.05f, 0.95f, 1.0f));
+        CodexSetRange(Initialize->SpriteSizeDistribution, FVector2f(3.0f, 10.0f), FVector2f(9.0f, 26.0f));
+        CodexSetRange(Initialize->MeshScaleDistribution, FVector3f(0.35f, 0.18f, 0.18f), FVector3f(1.15f, 0.48f, 0.48f));
+        Initialize->SpriteRotationDistribution = FNiagaraDistributionRangeFloat(-180.0f, 180.0f);
+
+        Shape->ShapePrimitive = ENSM_ShapePrimitive::Cylinder;
+        Shape->CylinderHeight = FNiagaraDistributionRangeFloat(24.0f);
+        Shape->CylinderRadius = FNiagaraDistributionRangeFloat(16.0f);
+        Shape->CylinderHeightMidpoint = FNiagaraDistributionRangeFloat(0.45f);
+        Shape->bCylinderSurfaceOnly = false;
+        Shape->CoordinateSpace = ENiagaraCoordinateSpace::Local;
+
+        AddVelocity->VelocityType = ENSM_VelocityType::Linear;
+        CodexSetRange(AddVelocity->LinearVelocityDistribution, FVector3f(-720.0f, -170.0f, 70.0f), FVector3f(-260.0f, 170.0f, 360.0f));
+        AddVelocity->LinearVelocityScale = FNiagaraDistributionRangeFloat(1.0f);
+        AddVelocity->CoordinateSpace = ENiagaraCoordinateSpace::Local;
+
+        CurlNoise->NoiseStrength = 80.0f;
+        CurlNoise->NoiseFrequency = 58.0f;
+        Drag->DragDistribution = FNiagaraDistributionRangeFloat(0.08f, 0.55f);
+        ScaleColor->ScaleDistribution.InitConstant(FLinearColor(2.2f, 0.12f, 2.6f, 1.0f));
+        ScaleSpriteSize->ScaleDistribution.InitConstant(FVector2f(0.65f, 0.18f));
+        RotationRate->RotationRateDistribution = FNiagaraDistributionRangeFloat(-540.0f, 540.0f);
+    }
+    else
+    {
+        Initialize->LifetimeDistribution = FNiagaraDistributionRangeFloat(0.46f, 1.05f);
+        Initialize->ColorDistribution.InitConstant(FLinearColor(1.0f, 0.0f, 0.72f, 0.92f));
+        CodexSetRange(Initialize->SpriteSizeDistribution, FVector2f(30.0f, 42.0f), FVector2f(92.0f, 138.0f));
+        CodexSetRange(Initialize->MeshScaleDistribution, FVector3f(0.62f, 0.54f, 0.54f), FVector3f(1.55f, 1.22f, 1.22f));
+        Initialize->SpriteRotationDistribution = FNiagaraDistributionRangeFloat(-80.0f, 80.0f);
+
+        Shape->ShapePrimitive = ENSM_ShapePrimitive::Cylinder;
+        Shape->CylinderHeight = FNiagaraDistributionRangeFloat(52.0f);
+        Shape->CylinderRadius = FNiagaraDistributionRangeFloat(22.0f);
+        Shape->CylinderHeightMidpoint = FNiagaraDistributionRangeFloat(0.38f);
+        Shape->bCylinderSurfaceOnly = false;
+        Shape->CoordinateSpace = ENiagaraCoordinateSpace::Local;
+
+        AddVelocity->VelocityType = ENSM_VelocityType::Linear;
+        CodexSetRange(AddVelocity->LinearVelocityDistribution, FVector3f(-430.0f, -84.0f, 34.0f), FVector3f(-155.0f, 84.0f, 250.0f));
+        AddVelocity->LinearVelocityScale = FNiagaraDistributionRangeFloat(1.0f);
+        AddVelocity->CoordinateSpace = ENiagaraCoordinateSpace::Local;
+
+        CurlNoise->NoiseStrength = 54.0f;
+        CurlNoise->NoiseFrequency = 32.0f;
+        Drag->DragDistribution = FNiagaraDistributionRangeFloat(0.65f, 1.45f);
+        ScaleColor->ScaleDistribution.InitConstant(FLinearColor(1.55f, 0.08f, 1.95f, 0.88f));
+        ScaleSpriteSize->ScaleDistribution.InitConstant(FVector2f(1.18f, 1.42f));
+        RotationRate->RotationRateDistribution = FNiagaraDistributionRangeFloat(-220.0f, 220.0f);
+    }
+
+    return true;
+}
+
+bool CodexAddStatelessSpriteEmitterToSystem(
+    UNiagaraSystem* NiagaraSystem,
+    const FString& EmitterName,
+    UMaterialInterface* RendererMaterial,
+    const float SpawnRate,
+    const bool bSparkEmitter,
+    FString& OutFailureReason)
+{
+    if (!IsValid(NiagaraSystem))
+    {
+        OutFailureReason = TEXT("Cannot add Niagara emitter to an invalid system.");
+        return false;
+    }
+    if (!IsValid(RendererMaterial))
+    {
+        OutFailureReason = FString::Printf(TEXT("Cannot add Niagara emitter '%s' without a valid renderer material."), *EmitterName);
+        return false;
+    }
+    if (UMaterial* BaseRendererMaterial = RendererMaterial->GetMaterial())
+    {
+        BaseRendererMaterial->Modify();
+        BaseRendererMaterial->bUsedWithNiagaraSprites = true;
+        BaseRendererMaterial->bUsedWithParticleSprites = true;
+        bool bNeedsUsageRecompile = false;
+        BaseRendererMaterial->SetMaterialUsage(bNeedsUsageRecompile, MATUSAGE_NiagaraSprites, RendererMaterial);
+        BaseRendererMaterial->SetMaterialUsage(bNeedsUsageRecompile, MATUSAGE_ParticleSprites, RendererMaterial);
+        BaseRendererMaterial->ForceRecompileForRendering(EMaterialShaderPrecompileMode::Synchronous);
+        FAssetCompilingManager::Get().FinishAllCompilation();
+        BaseRendererMaterial->MarkPackageDirty();
+        CodexSaveAuthoredAssetPackage(BaseRendererMaterial);
+    }
+    if (!RendererMaterial->CheckMaterialUsage_Concurrent(MATUSAGE_NiagaraSprites))
+    {
+        OutFailureReason = FString::Printf(
+            TEXT("Renderer material '%s' does not pass MATUSAGE_NiagaraSprites; UE would render the default material instead."),
+            *RendererMaterial->GetPathName());
+        return false;
+    }
+
+    UNiagaraStatelessEmitter* StatelessEmitter = NewObject<UNiagaraStatelessEmitter>(
+        NiagaraSystem,
+        MakeUniqueObjectName(NiagaraSystem, UNiagaraStatelessEmitter::StaticClass(), FName(*FString::Printf(TEXT("Stateless_%s"), *EmitterName))),
+        RF_Transactional);
+    if (!IsValid(StatelessEmitter))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to create Niagara stateless sprite emitter: %s"), *EmitterName);
+        return false;
+    }
+
+    StatelessEmitter->SetUniqueEmitterName(*EmitterName);
+
+    FNiagaraStatelessSpawnInfo& SpawnInfo = StatelessEmitter->AddSpawnInfo();
+    SpawnInfo.Type = ENiagaraStatelessSpawnInfoType::Rate;
+    SpawnInfo.Rate = FNiagaraDistributionRangeFloat(SpawnRate);
+    SpawnInfo.bEnabled = true;
+
+    UNiagaraStatelessEmitterTemplate* EmitterTemplate = CodexResolveDefaultStatelessEmitterTemplate(OutFailureReason);
+    if (!IsValid(EmitterTemplate))
+    {
+        return false;
+    }
+    StatelessEmitter->SetEmitterTemplate(EmitterTemplate);
+
+    if (!CodexConfigureMagentaTrailEmitter(StatelessEmitter, bSparkEmitter, OutFailureReason))
+    {
+        return false;
+    }
+
+    UNiagaraSpriteRendererProperties* Renderer = NewObject<UNiagaraSpriteRendererProperties>(
+        StatelessEmitter,
+        MakeUniqueObjectName(StatelessEmitter, UNiagaraSpriteRendererProperties::StaticClass(), FName(*FString::Printf(TEXT("Renderer_%s"), *EmitterName))),
+        RF_Transactional);
+    if (!IsValid(Renderer))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to create Niagara sprite renderer for emitter: %s"), *EmitterName);
+        return false;
+    }
+    Renderer->Material = RendererMaterial;
+    Renderer->PositionBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_POSITION);
+    Renderer->ColorBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_COLOR);
+    Renderer->VelocityBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_VELOCITY);
+    Renderer->SpriteRotationBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SPRITE_ROTATION);
+    Renderer->SpriteSizeBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SPRITE_SIZE);
+    Renderer->SpriteFacingBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SPRITE_FACING);
+    Renderer->SpriteAlignmentBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SPRITE_ALIGNMENT);
+    Renderer->SubImageIndexBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SUB_IMAGE_INDEX);
+    Renderer->DynamicMaterialBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_DYNAMIC_MATERIAL_PARAM);
+    Renderer->DynamicMaterial1Binding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_DYNAMIC_MATERIAL_PARAM_1);
+    Renderer->DynamicMaterial2Binding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_DYNAMIC_MATERIAL_PARAM_2);
+    Renderer->DynamicMaterial3Binding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_DYNAMIC_MATERIAL_PARAM_3);
+    Renderer->CameraOffsetBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_CAMERA_OFFSET);
+    Renderer->UVScaleBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_UV_SCALE);
+    Renderer->PivotOffsetBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_PIVOT_OFFSET);
+    Renderer->MaterialRandomBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_MATERIAL_RANDOM);
+    Renderer->NormalizedAgeBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_NORMALIZED_AGE);
+    Renderer->RendererVisibilityTagBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_VISIBILITY_TAG);
+    Renderer->CustomSortingBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_AGE);
+    StatelessEmitter->AddRenderer(Renderer, FGuid());
+
+    UNiagaraEmitter* EmptyEmitter = NewObject<UNiagaraEmitter>(
+        GetTransientPackage(),
+        MakeUniqueObjectName(GetTransientPackage(), UNiagaraEmitter::StaticClass(), FName(*EmitterName)),
+        RF_Transactional);
+    if (!IsValid(EmptyEmitter))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to create Niagara backing emitter for stateless sprite emitter: %s"), *EmitterName);
+        return false;
+    }
+    UNiagaraEmitterFactoryNew::InitializeEmitter(EmptyEmitter, false);
+    EmptyEmitter->SetUniqueEmitterName(EmitterName);
+    EmptyEmitter->bIsInheritable = false;
+
+    const FGuid AddedEmitterId = FNiagaraEditorUtilities::AddEmitterToSystem(
+        *NiagaraSystem,
+        *EmptyEmitter,
+        FGuid(),
+        true);
+    if (!AddedEmitterId.IsValid() || NiagaraSystem->GetNumEmitters() == 0)
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to add Niagara stateless sprite emitter to system: %s"), *EmitterName);
+        return false;
+    }
+
+    FNiagaraEmitterHandle* AddedHandle = nullptr;
+    for (FNiagaraEmitterHandle& Handle : NiagaraSystem->GetEmitterHandles())
+    {
+        if (Handle.GetId() == AddedEmitterId)
+        {
+            AddedHandle = &Handle;
+            break;
+        }
+    }
+    if (AddedHandle == nullptr)
+    {
+        OutFailureReason = FString::Printf(TEXT("Niagara system did not expose newly-added emitter handle: %s"), *AddedEmitterId.ToString(EGuidFormats::DigitsWithHyphens));
+        return false;
+    }
+    AddedHandle->SetName(FName(*EmitterName), *NiagaraSystem);
+    AddedHandle->SetStatelessEmitter(StatelessEmitter);
+    AddedHandle->SetEmitterMode(*NiagaraSystem, ENiagaraEmitterMode::Stateless);
+    return true;
+}
+
+bool CodexAddStatelessMeshEmitterToSystem(
+    UNiagaraSystem* NiagaraSystem,
+    const FString& EmitterName,
+    UMaterialInterface* RendererMaterial,
+    UStaticMesh* ParticleMesh,
+    const float SpawnRate,
+    const bool bSparkEmitter,
+    FString& OutFailureReason)
+{
+    if (!IsValid(NiagaraSystem))
+    {
+        OutFailureReason = TEXT("Cannot add Niagara mesh emitter to an invalid system.");
+        return false;
+    }
+    if (!IsValid(RendererMaterial))
+    {
+        OutFailureReason = FString::Printf(TEXT("Cannot add Niagara mesh emitter '%s' without a valid renderer material."), *EmitterName);
+        return false;
+    }
+    if (!IsValid(ParticleMesh))
+    {
+        OutFailureReason = FString::Printf(TEXT("Cannot add Niagara mesh emitter '%s' without a valid particle mesh."), *EmitterName);
+        return false;
+    }
+    if (UMaterial* BaseRendererMaterial = RendererMaterial->GetMaterial())
+    {
+        BaseRendererMaterial->Modify();
+        BaseRendererMaterial->bUsedWithNiagaraMeshParticles = true;
+        bool bNeedsUsageRecompile = false;
+        BaseRendererMaterial->SetMaterialUsage(bNeedsUsageRecompile, MATUSAGE_NiagaraMeshParticles, RendererMaterial);
+        BaseRendererMaterial->ForceRecompileForRendering(EMaterialShaderPrecompileMode::Synchronous);
+        FAssetCompilingManager::Get().FinishAllCompilation();
+        BaseRendererMaterial->MarkPackageDirty();
+        CodexSaveAuthoredAssetPackage(BaseRendererMaterial);
+    }
+    if (!RendererMaterial->CheckMaterialUsage_Concurrent(MATUSAGE_NiagaraMeshParticles))
+    {
+        OutFailureReason = FString::Printf(
+            TEXT("Renderer material '%s' does not pass MATUSAGE_NiagaraMeshParticles; UE would render the default material instead."),
+            *RendererMaterial->GetPathName());
+        return false;
+    }
+
+    UNiagaraStatelessEmitter* StatelessEmitter = NewObject<UNiagaraStatelessEmitter>(
+        NiagaraSystem,
+        MakeUniqueObjectName(NiagaraSystem, UNiagaraStatelessEmitter::StaticClass(), FName(*FString::Printf(TEXT("Stateless_%s"), *EmitterName))),
+        RF_Transactional);
+    if (!IsValid(StatelessEmitter))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to create Niagara stateless mesh emitter: %s"), *EmitterName);
+        return false;
+    }
+
+    StatelessEmitter->SetUniqueEmitterName(*EmitterName);
+
+    FNiagaraStatelessSpawnInfo& SpawnInfo = StatelessEmitter->AddSpawnInfo();
+    SpawnInfo.Type = ENiagaraStatelessSpawnInfoType::Rate;
+    SpawnInfo.Rate = FNiagaraDistributionRangeFloat(SpawnRate);
+    SpawnInfo.bEnabled = true;
+
+    UNiagaraStatelessEmitterTemplate* EmitterTemplate = CodexResolveDefaultStatelessEmitterTemplate(OutFailureReason);
+    if (!IsValid(EmitterTemplate))
+    {
+        return false;
+    }
+    StatelessEmitter->SetEmitterTemplate(EmitterTemplate);
+
+    if (!CodexConfigureMagentaTrailEmitter(StatelessEmitter, bSparkEmitter, OutFailureReason))
+    {
+        return false;
+    }
+
+    UNiagaraMeshRendererProperties* Renderer = NewObject<UNiagaraMeshRendererProperties>(
+        StatelessEmitter,
+        MakeUniqueObjectName(StatelessEmitter, UNiagaraMeshRendererProperties::StaticClass(), FName(*FString::Printf(TEXT("Renderer_%s"), *EmitterName))),
+        RF_Transactional);
+    if (!IsValid(Renderer))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to create Niagara mesh renderer for emitter: %s"), *EmitterName);
+        return false;
+    }
+
+    Renderer->Modify();
+    Renderer->Meshes.Reset();
+    Renderer->OverrideMaterials.Reset();
+
+    FNiagaraMeshRendererMeshProperties& MeshProperties = Renderer->Meshes.AddDefaulted_GetRef();
+    MeshProperties.Mesh = ParticleMesh;
+    MeshProperties.Scale = bSparkEmitter ? FVector(0.82, 0.72, 0.72) : FVector(1.0, 1.0, 1.0);
+    MeshProperties.Rotation = FRotator(0.0, 90.0, 0.0);
+    MeshProperties.PivotOffset = FVector::ZeroVector;
+    MeshProperties.PivotOffsetSpace = ENiagaraMeshPivotOffsetSpace::Mesh;
+    MeshProperties.LODMode = ENiagaraMeshLODMode::LODLevel;
+    MeshProperties.LODLevel = 0;
+
+    Renderer->SourceMode = ENiagaraRendererSourceDataMode::Particles;
+    Renderer->FacingMode = ENiagaraMeshFacingMode::Velocity;
+    Renderer->MeshBoundsScale = FVector(2.75, 2.75, 2.75);
+    Renderer->bOverrideMaterials = true;
+    Renderer->bEnableFrustumCulling = false;
+    Renderer->bEnableCameraDistanceCulling = false;
+    Renderer->bCastShadows = 0;
+    Renderer->RendererVisibility = 0;
+    const int32 MaterialSlotCount = FMath::Max(1, ParticleMesh->GetStaticMaterials().Num());
+    Renderer->OverrideMaterials.Reserve(MaterialSlotCount);
+    for (int32 SlotIndex = 0; SlotIndex < MaterialSlotCount; ++SlotIndex)
+    {
+        FNiagaraMeshMaterialOverride& MaterialOverride = Renderer->OverrideMaterials.AddDefaulted_GetRef();
+        MaterialOverride.ExplicitMat = RendererMaterial;
+    }
+
+    StatelessEmitter->AddRenderer(Renderer, FGuid());
+
+    // UNiagaraStatelessEmitter::AddRenderer resets renderer bindings to CDO defaults.
+    // Re-apply explicit particle bindings afterwards so reload validation and runtime draw data agree.
+    Renderer->PositionBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_POSITION);
+    Renderer->ColorBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_COLOR);
+    Renderer->VelocityBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_VELOCITY);
+    Renderer->MeshOrientationBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_MESH_ORIENTATION);
+    Renderer->ScaleBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SCALE);
+    Renderer->SubImageIndexBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SUB_IMAGE_INDEX);
+    Renderer->DynamicMaterialBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_DYNAMIC_MATERIAL_PARAM);
+    Renderer->DynamicMaterial1Binding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_DYNAMIC_MATERIAL_PARAM_1);
+    Renderer->DynamicMaterial2Binding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_DYNAMIC_MATERIAL_PARAM_2);
+    Renderer->DynamicMaterial3Binding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_DYNAMIC_MATERIAL_PARAM_3);
+    Renderer->MaterialRandomBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_MATERIAL_RANDOM);
+    Renderer->NormalizedAgeBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_NORMALIZED_AGE);
+    Renderer->CameraOffsetBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_CAMERA_OFFSET);
+    Renderer->RendererVisibilityTagBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_VISIBILITY_TAG);
+    Renderer->MeshIndexBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_MESH_INDEX);
+    Renderer->CustomSortingBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_AGE);
+    Renderer->UpdateMICs();
+#if WITH_EDITOR
+    Renderer->CheckMaterialUsage();
+    Renderer->OnMeshChanged();
+    Renderer->PostEditChange();
+    StatelessEmitter->PostEditChange();
+#endif
+
+    UNiagaraEmitter* EmptyEmitter = NewObject<UNiagaraEmitter>(
+        GetTransientPackage(),
+        MakeUniqueObjectName(GetTransientPackage(), UNiagaraEmitter::StaticClass(), FName(*EmitterName)),
+        RF_Transactional);
+    if (!IsValid(EmptyEmitter))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to create Niagara backing emitter for stateless mesh emitter: %s"), *EmitterName);
+        return false;
+    }
+    UNiagaraEmitterFactoryNew::InitializeEmitter(EmptyEmitter, false);
+    EmptyEmitter->SetUniqueEmitterName(EmitterName);
+    EmptyEmitter->bIsInheritable = false;
+
+    const FGuid AddedEmitterId = FNiagaraEditorUtilities::AddEmitterToSystem(
+        *NiagaraSystem,
+        *EmptyEmitter,
+        FGuid(),
+        true);
+    if (!AddedEmitterId.IsValid() || NiagaraSystem->GetNumEmitters() == 0)
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to add Niagara stateless mesh emitter to system: %s"), *EmitterName);
+        return false;
+    }
+
+    FNiagaraEmitterHandle* AddedHandle = nullptr;
+    for (FNiagaraEmitterHandle& Handle : NiagaraSystem->GetEmitterHandles())
+    {
+        if (Handle.GetId() == AddedEmitterId)
+        {
+            AddedHandle = &Handle;
+            break;
+        }
+    }
+    if (AddedHandle == nullptr)
+    {
+        OutFailureReason = FString::Printf(TEXT("Niagara system did not expose newly-added mesh emitter handle: %s"), *AddedEmitterId.ToString(EGuidFormats::DigitsWithHyphens));
+        return false;
+    }
+    AddedHandle->SetName(FName(*EmitterName), *NiagaraSystem);
+    AddedHandle->SetStatelessEmitter(StatelessEmitter);
+    AddedHandle->SetEmitterMode(*NiagaraSystem, ENiagaraEmitterMode::Stateless);
+    return true;
+}
+
 UNiagaraSystem* CodexAuthorNiagaraSystemAsset(const TSharedPtr<FJsonObject>& Operation, FString& OutFailureReason)
 {
     FString AssetPathText;
@@ -10799,7 +12306,16 @@ UNiagaraSystem* CodexAuthorNiagaraSystemAsset(const TSharedPtr<FJsonObject>& Ope
     Operation->TryGetStringField(TEXT("renderer_material"), RendererMaterialPath);
     RendererMaterialPath = RendererMaterialPath.TrimStartAndEnd();
 
-    const bool bRequiresNonEmptyEmitter = EmitterMode.Equals(TEXT("default-sprite"), ESearchCase::IgnoreCase)
+    const bool bIsMagentaMeshFireTrail = EmitterMode.Equals(TEXT("magenta-fire-trail-mesh"), ESearchCase::IgnoreCase)
+        || EmitterMode.Equals(TEXT("magenta-fire-sparks-mesh"), ESearchCase::IgnoreCase)
+        || EmitterMode.Equals(TEXT("codex-magenta-fire-trail-mesh"), ESearchCase::IgnoreCase);
+    const bool bIsMagentaFireTrail = EmitterMode.Equals(TEXT("magenta-fire-trail"), ESearchCase::IgnoreCase)
+        || EmitterMode.Equals(TEXT("magenta-fire-sparks"), ESearchCase::IgnoreCase)
+        || EmitterMode.Equals(TEXT("codex-magenta-fire-trail"), ESearchCase::IgnoreCase)
+        || bIsMagentaMeshFireTrail;
+
+    const bool bRequiresNonEmptyEmitter = bIsMagentaFireTrail
+        || EmitterMode.Equals(TEXT("default-sprite"), ESearchCase::IgnoreCase)
         || EmitterMode.Equals(TEXT("stateless-sprite"), ESearchCase::IgnoreCase)
         || EmitterMode.Equals(TEXT("template"), ESearchCase::IgnoreCase);
 
@@ -10844,7 +12360,71 @@ UNiagaraSystem* CodexAuthorNiagaraSystemAsset(const TSharedPtr<FJsonObject>& Ope
     NiagaraSystem->Modify();
 
     bool bAuthoredStatelessEmitter = false;
-    if (EmitterMode.Equals(TEXT("default-sprite"), ESearchCase::IgnoreCase)
+    if (bIsMagentaFireTrail)
+    {
+        if (NiagaraSystem->GetNumEmitters() == 0)
+        {
+            UMaterialInterface* RendererMaterial = CodexResolveNiagaraRendererMaterial(RendererMaterialPath, OutFailureReason);
+            if (!IsValid(RendererMaterial))
+            {
+                return nullptr;
+            }
+
+            const bool bUsingDefaultEmitterName = EmitterName.Equals(TEXT("CodexSprite"), ESearchCase::CaseSensitive);
+            const FString FlameEmitterName = bUsingDefaultEmitterName ? TEXT("MagentaFlamePlumes") : FString::Printf(TEXT("%s_Flames"), *EmitterName);
+            const FString SparkEmitterName = bUsingDefaultEmitterName ? TEXT("MagentaSparkStreaks") : FString::Printf(TEXT("%s_Sparks"), *EmitterName);
+            if (bIsMagentaMeshFireTrail)
+            {
+                FString FlameMeshPath;
+                Operation->TryGetStringField(TEXT("flame_mesh"), FlameMeshPath);
+                FString SparkMeshPath;
+                Operation->TryGetStringField(TEXT("spark_mesh"), SparkMeshPath);
+                UStaticMesh* FlameMesh = CodexLoadStaticMeshFromPath(FlameMeshPath, OutFailureReason);
+                if (!IsValid(FlameMesh))
+                {
+                    return nullptr;
+                }
+                UStaticMesh* SparkMesh = CodexLoadStaticMeshFromPath(SparkMeshPath, OutFailureReason);
+                if (!IsValid(SparkMesh))
+                {
+                    return nullptr;
+                }
+                if (!CodexAddStatelessMeshEmitterToSystem(NiagaraSystem, FlameEmitterName, RendererMaterial, FlameMesh, 145.0f, false, OutFailureReason))
+                {
+                    return nullptr;
+                }
+                if (!CodexAddStatelessMeshEmitterToSystem(NiagaraSystem, SparkEmitterName, RendererMaterial, SparkMesh, 135.0f, true, OutFailureReason))
+                {
+                    return nullptr;
+                }
+            }
+            else
+            {
+                if (!CodexAddStatelessSpriteEmitterToSystem(NiagaraSystem, FlameEmitterName, RendererMaterial, 165.0f, false, OutFailureReason))
+                {
+                    return nullptr;
+                }
+                if (!CodexAddStatelessSpriteEmitterToSystem(NiagaraSystem, SparkEmitterName, RendererMaterial, 115.0f, true, OutFailureReason))
+                {
+                    return nullptr;
+                }
+            }
+            bAuthoredStatelessEmitter = true;
+        }
+
+        NiagaraSystem->bFixedBounds = true;
+        NiagaraSystem->SetFixedBounds(FBox(FVector(-620.0, -220.0, -100.0), FVector(190.0, 220.0, 380.0)));
+        if (Package != nullptr)
+        {
+            Package->GetMetaData().SetValue(NiagaraSystem, TEXT("CodexNiagaraStyle"), bIsMagentaMeshFireTrail ? TEXT("magenta_fire_trail_two_emitter_stateless_mesh") : TEXT("magenta_fire_trail_two_emitter_stateless_sprite"));
+        }
+        if (NiagaraSystem->GetNumEmitters() < 2)
+        {
+            OutFailureReason = FString::Printf(TEXT("Magenta fire trail requires at least two emitters after authoring, but found %d."), NiagaraSystem->GetNumEmitters());
+            return nullptr;
+        }
+    }
+    else if (EmitterMode.Equals(TEXT("default-sprite"), ESearchCase::IgnoreCase)
         || EmitterMode.Equals(TEXT("stateless-sprite"), ESearchCase::IgnoreCase))
     {
         if (NiagaraSystem->GetNumEmitters() == 0)
@@ -10997,7 +12577,7 @@ UNiagaraSystem* CodexAuthorNiagaraSystemAsset(const TSharedPtr<FJsonObject>& Ope
     }
     else if (!EmitterMode.Equals(TEXT("empty"), ESearchCase::IgnoreCase))
     {
-        OutFailureReason = FString::Printf(TEXT("Unsupported Niagara emitter_mode '%s'. Supported modes are default-sprite, stateless-sprite, template, and empty."), *EmitterMode);
+        OutFailureReason = FString::Printf(TEXT("Unsupported Niagara emitter_mode '%s'. Supported modes are magenta-fire-trail, magenta-fire-trail-mesh, default-sprite, stateless-sprite, template, and empty."), *EmitterMode);
         return nullptr;
     }
 
@@ -11585,6 +13165,18 @@ FString UCodexAssetAutomationBPLibrary::BuildMaterialReportJson(UObject* Asset)
     {
         Object->SetStringField(TEXT("material_domain"), EnumToString(static_cast<EMaterialDomain>(BaseMaterial->MaterialDomain.GetValue())));
         Object->SetStringField(TEXT("blend_mode"), EnumToString(static_cast<EBlendMode>(BaseMaterial->BlendMode.GetValue())));
+        Object->SetStringField(TEXT("shading_models"), GetShadingModelFieldString(BaseMaterial->GetShadingModels()));
+        Object->SetStringField(TEXT("shading_model"), GetShadingModelString(BaseMaterial->GetShadingModels().GetFirstShadingModel()));
+        Object->SetBoolField(TEXT("shading_model_unlit"), BaseMaterial->GetShadingModels().IsUnlit());
+        Object->SetBoolField(TEXT("shading_model_lit"), BaseMaterial->GetShadingModels().IsLit());
+        Object->SetBoolField(TEXT("used_with_particle_sprites"), BaseMaterial->bUsedWithParticleSprites);
+        Object->SetBoolField(TEXT("used_with_skeletal_mesh"), BaseMaterial->bUsedWithSkeletalMesh);
+        Object->SetBoolField(TEXT("used_with_niagara_sprites"), BaseMaterial->bUsedWithNiagaraSprites);
+        Object->SetBoolField(TEXT("used_with_niagara_mesh_particles"), BaseMaterial->bUsedWithNiagaraMeshParticles);
+        Object->SetBoolField(TEXT("check_usage_particle_sprites"), MaterialInterface->CheckMaterialUsage_Concurrent(MATUSAGE_ParticleSprites));
+        Object->SetBoolField(TEXT("check_usage_skeletal_mesh"), MaterialInterface->CheckMaterialUsage_Concurrent(MATUSAGE_SkeletalMesh));
+        Object->SetBoolField(TEXT("check_usage_niagara_sprites"), MaterialInterface->CheckMaterialUsage_Concurrent(MATUSAGE_NiagaraSprites));
+        Object->SetBoolField(TEXT("check_usage_niagara_mesh_particles"), MaterialInterface->CheckMaterialUsage_Concurrent(MATUSAGE_NiagaraMeshParticles));
         Object->SetNumberField(TEXT("opacity_mask_clip_value"), BaseMaterial->OpacityMaskClipValue);
     }
     Object->SetObjectField(TEXT("graph"), BuildMaterialGraphObject(BaseMaterial));
@@ -12012,6 +13604,225 @@ FString UCodexAssetAutomationBPLibrary::BuildWidgetReportJson(UObject* Asset)
     return WriteJson(Object);
 }
 
+FString UCodexAssetAutomationBPLibrary::BuildActorBlueprintReportJson(UObject* Asset)
+{
+    UBlueprint* Blueprint = Cast<UBlueprint>(Asset);
+    if (!Blueprint)
+    {
+        return WriteJson(ErrorObject(TEXT("actor_blueprints"), AssetPath(Asset), TEXT("asset is not a UBlueprint")));
+    }
+
+    TSharedRef<FJsonObject> Object = MakeShared<FJsonObject>();
+    Object->SetStringField(TEXT("domain"), TEXT("actor_blueprints"));
+    Object->SetStringField(TEXT("asset_path"), AssetPath(Blueprint));
+    Object->SetStringField(TEXT("asset_class"), Blueprint->GetClass()->GetName());
+    Object->SetStringField(TEXT("parent_class"), IsValid(Blueprint->ParentClass) ? Blueprint->ParentClass->GetPathName() : FString());
+    Object->SetStringField(TEXT("generated_class"), IsValid(Blueprint->GeneratedClass) ? Blueprint->GeneratedClass->GetPathName() : FString());
+    Object->SetStringField(TEXT("blueprint_status"), BlueprintStatusToString(static_cast<EBlueprintStatus>(Blueprint->Status.GetValue())));
+    Object->SetBoolField(TEXT("generated_class_is_actor"), Blueprint->GeneratedClass && Blueprint->GeneratedClass->IsChildOf(AActor::StaticClass()));
+    Object->SetStringField(TEXT("compile_status"), (Blueprint->GeneratedClass && Blueprint->Status.GetValue() != BS_Error) ? TEXT("passed") : TEXT("failed"));
+
+    const FString ShowcaseMetadata = GetAssetMetadataValue(Blueprint, TEXT("CodexVehicleShowcaseBlueprint"));
+    const bool bRequiresVehicleContract = ShowcaseMetadata.Equals(TEXT("true"), ESearchCase::IgnoreCase)
+        || Blueprint->GetPathName().Contains(TEXT("CodexVehicleShowcase"), ESearchCase::IgnoreCase);
+    Object->SetBoolField(TEXT("codex_vehicle_showcase_contract_required"), bRequiresVehicleContract);
+    Object->SetStringField(TEXT("codex_authoring_source"), GetAssetMetadataValue(Blueprint, TEXT("CodexAuthoringSource")));
+
+    const FString ExpectedSkeletalMeshPath = GetAssetMetadataValue(Blueprint, TEXT("CodexVehicleSkeletalMesh"));
+    const FString ExpectedPaintMaterialPath = GetAssetMetadataValue(Blueprint, TEXT("CodexVehiclePaintMaterial"));
+    const FString ExpectedNiagaraPath = GetAssetMetadataValue(Blueprint, TEXT("CodexVehicleNiagaraSystem"));
+    const FString ExpectedControlRigPath = GetAssetMetadataValue(Blueprint, TEXT("CodexVehicleControlRig"));
+    const FString ExpectedTailpipeSocket = GetAssetMetadataValue(Blueprint, TEXT("CodexVehicleTailpipeSocket"));
+
+    TSharedRef<FJsonObject> Expected = MakeShared<FJsonObject>();
+    Expected->SetStringField(TEXT("skeletal_mesh"), ExpectedSkeletalMeshPath);
+    Expected->SetStringField(TEXT("paint_material"), ExpectedPaintMaterialPath);
+    Expected->SetStringField(TEXT("niagara_system"), ExpectedNiagaraPath);
+    Expected->SetStringField(TEXT("control_rig"), ExpectedControlRigPath);
+    Expected->SetStringField(TEXT("tailpipe_socket"), ExpectedTailpipeSocket);
+    Object->SetObjectField(TEXT("expected_assets"), Expected);
+
+    TArray<TSharedPtr<FJsonValue>> ComponentObjects;
+    TArray<FString> ContractFailures;
+    int32 SceneComponentCount = 0;
+    int32 SkeletalMeshComponentCount = 0;
+    int32 ControlRigComponentCount = 0;
+    int32 NiagaraComponentCount = 0;
+    int32 AudioComponentCount = 0;
+    int32 RuntimeDriverComponentCount = 0;
+
+    bool bHasCarMesh = false;
+    bool bCarMeshUsesExpectedMesh = false;
+    bool bCarMeshUsesPaintMaterial = false;
+    bool bHasControlRig = false;
+    bool bControlRigUsesExpectedClass = false;
+    bool bHasTailpipeNiagara = false;
+    bool bNiagaraUsesExpectedSystem = false;
+    bool bNiagaraUsesTailpipeSocket = false;
+    bool bHasRuntimeDriver = false;
+    bool bHasEngineLoopAudio = false;
+    bool bHasAccelerationAudio = false;
+    bool bHasBrakeAudio = false;
+    bool bHasHardTurnAudio = false;
+
+    TArray<USCS_Node*> Nodes;
+    if (Blueprint->SimpleConstructionScript)
+    {
+        Nodes = Blueprint->SimpleConstructionScript->GetAllNodes();
+    }
+
+    for (USCS_Node* Node : Nodes)
+    {
+        UActorComponent* ComponentTemplate = Node ? Node->ComponentTemplate.Get() : nullptr;
+        if (!IsValid(ComponentTemplate))
+        {
+            continue;
+        }
+
+        TSharedRef<FJsonObject> Component = MakeShared<FJsonObject>();
+        const FString VariableName = Node->GetVariableName().ToString();
+        Component->SetStringField(TEXT("variable_name"), VariableName);
+        Component->SetStringField(TEXT("component_class"), ComponentTemplate->GetClass() ? ComponentTemplate->GetClass()->GetName() : FString());
+        Component->SetStringField(TEXT("template_name"), ComponentTemplate->GetName());
+        Component->SetStringField(TEXT("attach_to_name"), Node->AttachToName.ToString());
+        Component->SetBoolField(TEXT("auto_activate"), ComponentTemplate->bAutoActivate);
+
+        if (USceneComponent* SceneComponent = Cast<USceneComponent>(ComponentTemplate))
+        {
+            ++SceneComponentCount;
+            Component->SetNumberField(TEXT("relative_location_x"), SceneComponent->GetRelativeLocation().X);
+            Component->SetNumberField(TEXT("relative_location_y"), SceneComponent->GetRelativeLocation().Y);
+            Component->SetNumberField(TEXT("relative_location_z"), SceneComponent->GetRelativeLocation().Z);
+            Component->SetNumberField(TEXT("relative_rotation_pitch"), SceneComponent->GetRelativeRotation().Pitch);
+            Component->SetNumberField(TEXT("relative_rotation_yaw"), SceneComponent->GetRelativeRotation().Yaw);
+            Component->SetNumberField(TEXT("relative_rotation_roll"), SceneComponent->GetRelativeRotation().Roll);
+        }
+        if (USkeletalMeshComponent* MeshComponent = Cast<USkeletalMeshComponent>(ComponentTemplate))
+        {
+            ++SkeletalMeshComponentCount;
+            bHasCarMesh = bHasCarMesh || VariableName.Equals(TEXT("CarMesh"), ESearchCase::IgnoreCase);
+            USkeletalMesh* SkeletalMesh = MeshComponent->GetSkeletalMeshAsset();
+            const FString MeshPath = AssetPath(SkeletalMesh);
+            Component->SetStringField(TEXT("skeletal_mesh"), MeshPath);
+            bCarMeshUsesExpectedMesh = bCarMeshUsesExpectedMesh || (!ExpectedSkeletalMeshPath.IsEmpty() && MeshPath == ExpectedSkeletalMeshPath);
+
+            TArray<TSharedPtr<FJsonValue>> MaterialSlots;
+            const int32 MaterialCount = MeshComponent->GetNumMaterials();
+            for (int32 MaterialIndex = 0; MaterialIndex < MaterialCount; ++MaterialIndex)
+            {
+                UMaterialInterface* Material = MeshComponent->GetMaterial(MaterialIndex);
+                TSharedRef<FJsonObject> Slot = MakeShared<FJsonObject>();
+                Slot->SetNumberField(TEXT("index"), MaterialIndex);
+                Slot->SetStringField(TEXT("material"), AssetPath(Material));
+                MaterialSlots.Add(ObjectValue(Slot));
+                if (MaterialIndex == 0 && !ExpectedPaintMaterialPath.IsEmpty() && AssetPath(Material) == ExpectedPaintMaterialPath)
+                {
+                    bCarMeshUsesPaintMaterial = true;
+                }
+            }
+            Component->SetArrayField(TEXT("materials"), MaterialSlots);
+        }
+        if (UControlRigComponent* ControlRigComponent = Cast<UControlRigComponent>(ComponentTemplate))
+        {
+            ++ControlRigComponentCount;
+            bHasControlRig = true;
+            UClass* ControlRigClass = ControlRigComponent->ControlRigClass.Get();
+            UObject* GeneratedBy = ControlRigClass ? ControlRigClass->ClassGeneratedBy : nullptr;
+            const FString ControlRigBlueprintPath = AssetPath(GeneratedBy);
+            Component->SetStringField(TEXT("control_rig_class"), IsValid(ControlRigClass) ? ControlRigClass->GetPathName() : FString());
+            Component->SetStringField(TEXT("control_rig_blueprint"), ControlRigBlueprintPath);
+            Component->SetBoolField(TEXT("update_rig_on_tick"), ControlRigComponent->bUpdateRigOnTick);
+            Component->SetBoolField(TEXT("update_in_editor"), ControlRigComponent->bUpdateInEditor);
+            bControlRigUsesExpectedClass = bControlRigUsesExpectedClass || (!ExpectedControlRigPath.IsEmpty() && ControlRigBlueprintPath == ExpectedControlRigPath);
+        }
+        if (UNiagaraComponent* NiagaraComponent = Cast<UNiagaraComponent>(ComponentTemplate))
+        {
+            ++NiagaraComponentCount;
+            bHasTailpipeNiagara = bHasTailpipeNiagara || VariableName.Equals(TEXT("TailpipeFireSparks"), ESearchCase::IgnoreCase);
+            const FString NiagaraPath = AssetPath(NiagaraComponent->GetAsset());
+            Component->SetStringField(TEXT("niagara_system"), NiagaraPath);
+            bNiagaraUsesExpectedSystem = bNiagaraUsesExpectedSystem || (!ExpectedNiagaraPath.IsEmpty() && NiagaraPath == ExpectedNiagaraPath);
+            bNiagaraUsesTailpipeSocket = bNiagaraUsesTailpipeSocket || (!ExpectedTailpipeSocket.IsEmpty() && Node->AttachToName.ToString() == ExpectedTailpipeSocket);
+        }
+        if (UAudioComponent* AudioComponent = Cast<UAudioComponent>(ComponentTemplate))
+        {
+            ++AudioComponentCount;
+            Component->SetStringField(TEXT("sound"), AssetPath(AudioComponent->GetSound()));
+            bHasEngineLoopAudio = bHasEngineLoopAudio || VariableName.Equals(TEXT("EngineLoopAudio"), ESearchCase::IgnoreCase);
+            bHasAccelerationAudio = bHasAccelerationAudio || VariableName.Equals(TEXT("AccelerationAudio"), ESearchCase::IgnoreCase);
+            bHasBrakeAudio = bHasBrakeAudio || VariableName.Equals(TEXT("BrakeAudio"), ESearchCase::IgnoreCase);
+            bHasHardTurnAudio = bHasHardTurnAudio || VariableName.Equals(TEXT("HardTurnAudio"), ESearchCase::IgnoreCase);
+        }
+        if (UCodexVehicleShowcaseDriveComponent* DriveComponent = Cast<UCodexVehicleShowcaseDriveComponent>(ComponentTemplate))
+        {
+            ++RuntimeDriverComponentCount;
+            bHasRuntimeDriver = true;
+            Component->SetStringField(TEXT("drive_distance_control"), DriveComponent->DriveDistanceControlName.ToString());
+            Component->SetStringField(TEXT("steer_control"), DriveComponent->SteerControlName.ToString());
+            Component->SetNumberField(TEXT("wheel_radius_cm"), DriveComponent->WheelRadiusCm);
+            Component->SetBoolField(TEXT("auto_preview_motion_when_stationary"), DriveComponent->bAutoPreviewMotionWhenStationary);
+            Component->SetNumberField(TEXT("preview_drive_speed_cm_per_second"), DriveComponent->PreviewDriveSpeedCmPerSecond);
+            Component->SetNumberField(TEXT("preview_steer_amplitude_degrees"), DriveComponent->PreviewSteerAmplitudeDegrees);
+        }
+        ComponentObjects.Add(ObjectValue(Component));
+    }
+
+    TSharedRef<FJsonObject> Components = MakeShared<FJsonObject>();
+    Components->SetNumberField(TEXT("total_count"), Nodes.Num());
+    Components->SetNumberField(TEXT("scene_component_count"), SceneComponentCount);
+    Components->SetNumberField(TEXT("skeletal_mesh_component_count"), SkeletalMeshComponentCount);
+    Components->SetNumberField(TEXT("control_rig_component_count"), ControlRigComponentCount);
+    Components->SetNumberField(TEXT("niagara_component_count"), NiagaraComponentCount);
+    Components->SetNumberField(TEXT("audio_component_count"), AudioComponentCount);
+    Components->SetNumberField(TEXT("runtime_driver_component_count"), RuntimeDriverComponentCount);
+    Components->SetArrayField(TEXT("items"), ComponentObjects);
+    Object->SetObjectField(TEXT("components"), Components);
+
+    auto Require = [&ContractFailures](const bool bCondition, const FString& Failure)
+    {
+        if (!bCondition)
+        {
+            ContractFailures.Add(Failure);
+        }
+    };
+
+    if (bRequiresVehicleContract)
+    {
+        Require(Blueprint->GeneratedClass && Blueprint->GeneratedClass->IsChildOf(AActor::StaticClass()), TEXT("Blueprint generated class is not an Actor"));
+        Require(Blueprint->Status.GetValue() != BS_Error, TEXT("Blueprint compile status is error"));
+        Require(bHasCarMesh, TEXT("Missing CarMesh skeletal mesh component"));
+        Require(bCarMeshUsesExpectedMesh, TEXT("CarMesh does not reference the expected from-scratch skeletal mesh"));
+        Require(bCarMeshUsesPaintMaterial, TEXT("CarMesh material slot 0 does not reference the expected animated paint material"));
+        Require(bHasControlRig, TEXT("Missing VehicleControlRig component"));
+        Require(bControlRigUsesExpectedClass, TEXT("VehicleControlRig does not reference the expected Control Rig Blueprint generated class"));
+        Require(bHasTailpipeNiagara, TEXT("Missing TailpipeFireSparks Niagara component"));
+        Require(bNiagaraUsesExpectedSystem, TEXT("TailpipeFireSparks does not reference the expected Niagara system"));
+        Require(bNiagaraUsesTailpipeSocket, TEXT("TailpipeFireSparks is not attached to the expected tailpipe socket"));
+        Require(bHasRuntimeDriver, TEXT("Missing runtime drive component that applies movement to Control Rig controls"));
+        Require(bHasEngineLoopAudio && bHasAccelerationAudio && bHasBrakeAudio && bHasHardTurnAudio, TEXT("Missing one or more required vehicle audio components"));
+    }
+
+    TSharedRef<FJsonObject> Contract = MakeShared<FJsonObject>();
+    Contract->SetStringField(TEXT("status"), ContractFailures.Num() == 0 ? TEXT("checked") : TEXT("failed"));
+    Contract->SetBoolField(TEXT("ready"), ContractFailures.Num() == 0);
+    Contract->SetArrayField(TEXT("failures"), StringArray(ContractFailures));
+    Contract->SetBoolField(TEXT("has_car_mesh"), bHasCarMesh);
+    Contract->SetBoolField(TEXT("car_mesh_uses_expected_mesh"), bCarMeshUsesExpectedMesh);
+    Contract->SetBoolField(TEXT("car_mesh_uses_paint_material"), bCarMeshUsesPaintMaterial);
+    Contract->SetBoolField(TEXT("has_control_rig"), bHasControlRig);
+    Contract->SetBoolField(TEXT("control_rig_uses_expected_class"), bControlRigUsesExpectedClass);
+    Contract->SetBoolField(TEXT("has_tailpipe_niagara"), bHasTailpipeNiagara);
+    Contract->SetBoolField(TEXT("niagara_uses_expected_system"), bNiagaraUsesExpectedSystem);
+    Contract->SetBoolField(TEXT("niagara_uses_tailpipe_socket"), bNiagaraUsesTailpipeSocket);
+    Contract->SetBoolField(TEXT("has_runtime_driver"), bHasRuntimeDriver);
+    Contract->SetBoolField(TEXT("has_all_audio_components"), bHasEngineLoopAudio && bHasAccelerationAudio && bHasBrakeAudio && bHasHardTurnAudio);
+    Object->SetObjectField(TEXT("vehicle_showcase_contract"), Contract);
+
+    Object->SetBoolField(TEXT("ready"), ContractFailures.Num() == 0 && Blueprint->GeneratedClass && Blueprint->Status.GetValue() != BS_Error);
+    Object->SetStringField(TEXT("status"), ContractFailures.Num() == 0 ? TEXT("extracted") : TEXT("failed"));
+    return WriteJson(Object);
+}
+
 FString UCodexAssetAutomationBPLibrary::ConfigureDomainSmokeWidgetJson(UObject* Asset)
 {
     if (!IsValid(Asset))
@@ -12076,6 +13887,504 @@ FString UCodexAssetAutomationBPLibrary::ConfigureDomainSmokeWidgetJson(UObject* 
     Object->SetArrayField(TEXT("changes"), Changes);
     Object->SetStringField(TEXT("method"), TEXT("domain_smoke_widget_text_seed"));
     return WriteJson(Object);
+}
+
+TSharedRef<FJsonObject> CodexRenderActorBlueprintPreviewImage(UObject* Asset, const FString& OutputDir)
+{
+    const FString AssetPathText = IsValid(Asset) ? Asset->GetPathName() : FString();
+    TSharedRef<FJsonObject> Image = CodexBuildImageRecord(TEXT("actor_blueprint_lit_preview_scene"), AssetPathText, TEXT("assembled_vehicle_preview"));
+    Image->SetStringField(TEXT("runtime"), TEXT("live_unreal_editor_cpp_bridge"));
+    Image->SetStringField(TEXT("renderer"), TEXT("FAdvancedPreviewScene + generated Actor Blueprint instance + USceneCaptureComponent2D"));
+    Image->SetStringField(TEXT("source"), TEXT("Live editor preview scene with a transient generated Actor Blueprint instance, real component templates, Control Rig control samples, Niagara activation, and UE scene capture"));
+    Image->SetBoolField(TEXT("uses_generated_actor_instance"), true);
+    Image->SetBoolField(TEXT("uses_scene_capture_component"), true);
+
+    auto Fail = [&Image](const FString& Reason) -> TSharedRef<FJsonObject>
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), Reason);
+        return Image;
+    };
+
+    UBlueprint* Blueprint = Cast<UBlueprint>(Asset);
+    if (!IsValid(Blueprint) || !Blueprint->GeneratedClass || !Blueprint->GeneratedClass->IsChildOf(AActor::StaticClass()))
+    {
+        return Fail(TEXT("Asset is not a compiled Actor Blueprint"));
+    }
+    if (OutputDir.IsEmpty())
+    {
+        return Fail(TEXT("No observation_output_dir was provided"));
+    }
+    if (IsRunningCommandlet())
+    {
+        return Fail(TEXT("Actor Blueprint preview rendering requires live UnrealEditor.exe runtime, not commandlet runtime"));
+    }
+    if (!FApp::CanEverRender() || GEditor == nullptr)
+    {
+        return Fail(TEXT("UE editor preview-scene rendering is not available in this runtime"));
+    }
+    if (!GIsRHIInitialized)
+    {
+        return Fail(TEXT("RHI is not initialized for Actor Blueprint preview-scene rendering"));
+    }
+
+    constexpr uint32 PreviewSize = 960;
+    constexpr float FrameDelta = 1.0f / 24.0f;
+
+    const FName RenderTargetName = MakeUniqueObjectName(GetTransientPackage(), UTextureRenderTarget2D::StaticClass(), TEXT("CodexActorBlueprintPreviewRT"));
+    UTextureRenderTarget2D* RenderTargetTexture = NewObject<UTextureRenderTarget2D>(GetTransientPackage(), RenderTargetName, RF_Transient);
+    if (!RenderTargetTexture)
+    {
+        return Fail(TEXT("Failed to create transient Actor Blueprint preview render target"));
+    }
+    const FLinearColor PreviewBackgroundColor(0.070f, 0.074f, 0.084f, 1.0f);
+    RenderTargetTexture->ClearColor = PreviewBackgroundColor;
+    RenderTargetTexture->RenderTargetFormat = ETextureRenderTargetFormat::RTF_RGBA8_SRGB;
+    RenderTargetTexture->TargetGamma = GEngine ? GEngine->GetDisplayGamma() : 2.2f;
+    RenderTargetTexture->InitAutoFormat(PreviewSize, PreviewSize);
+    RenderTargetTexture->UpdateResourceImmediate(true);
+    RenderTargetTexture->AddToRoot();
+
+    FTextureRenderTargetResource* RenderTargetResource = RenderTargetTexture->GameThread_GetRenderTargetResource();
+    if (!RenderTargetResource)
+    {
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Actor Blueprint preview render target resource was unavailable"));
+    }
+
+    FlushAsyncLoading();
+    FAssetCompilingManager::Get().FinishAllCompilation();
+    UTexture::ForceUpdateTextureStreaming();
+    IStreamingManager::Get().StreamAllResources();
+
+    TSharedPtr<FAdvancedPreviewScene> PreviewScene = MakeShareable(new FAdvancedPreviewScene(FPreviewScene::ConstructionValues()));
+    UWorld* PreviewWorld = PreviewScene->GetWorld();
+    if (!PreviewWorld)
+    {
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Actor Blueprint preview scene world was unavailable"));
+    }
+    PreviewScene->SetFloorVisibility(false);
+
+    FActorSpawnParameters SpawnParameters;
+    SpawnParameters.ObjectFlags = RF_Transient;
+    SpawnParameters.Name = MakeUniqueObjectName(PreviewWorld, Blueprint->GeneratedClass, TEXT("CodexActorBlueprintPreview"));
+    AActor* PreviewActor = PreviewWorld->SpawnActor<AActor>(Blueprint->GeneratedClass, FTransform::Identity, SpawnParameters);
+    if (!IsValid(PreviewActor))
+    {
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Failed to spawn a transient instance of the Actor Blueprint in the preview scene"));
+    }
+    PreviewActor->RegisterAllComponents();
+
+    TArray<USkeletalMeshComponent*> MeshComponents;
+    PreviewActor->GetComponents(MeshComponents);
+    TArray<UControlRigComponent*> ControlRigComponents;
+    PreviewActor->GetComponents(ControlRigComponents);
+    TArray<TSharedPtr<FJsonValue>> MeshMaterialReports;
+    int32 SynchronouslyCompiledMaterialCount = 0;
+    auto PrecompileMaterialForActorPreview = [&SynchronouslyCompiledMaterialCount](UMaterialInterface* MaterialInterface, const EMaterialUsage Usage) -> bool
+    {
+        if (!IsValid(MaterialInterface))
+        {
+            return false;
+        }
+        const bool bUsagePass = MaterialInterface->CheckMaterialUsage_Concurrent(Usage);
+        if (UMaterial* BaseMaterial = MaterialInterface->GetMaterial())
+        {
+            BaseMaterial->ForceRecompileForRendering(EMaterialShaderPrecompileMode::Synchronous);
+            ++SynchronouslyCompiledMaterialCount;
+        }
+        return bUsagePass;
+    };
+    for (USkeletalMeshComponent* MeshComponent : MeshComponents)
+    {
+        if (!IsValid(MeshComponent))
+        {
+            continue;
+        }
+        const int32 MaterialCount = MeshComponent->GetNumMaterials();
+        for (int32 MaterialIndex = 0; MaterialIndex < MaterialCount; ++MaterialIndex)
+        {
+            UMaterialInterface* MaterialInterface = MeshComponent->GetMaterial(MaterialIndex);
+            const bool bSkeletalUsagePass = PrecompileMaterialForActorPreview(MaterialInterface, MATUSAGE_SkeletalMesh);
+            TSharedRef<FJsonObject> MaterialReport = MakeShared<FJsonObject>();
+            MaterialReport->SetStringField(TEXT("component"), MeshComponent->GetName());
+            MaterialReport->SetNumberField(TEXT("index"), MaterialIndex);
+            MaterialReport->SetStringField(TEXT("material"), IsValid(MaterialInterface) ? MaterialInterface->GetPathName() : FString());
+            MaterialReport->SetBoolField(TEXT("check_usage_skeletal_mesh"), bSkeletalUsagePass);
+            if (UMaterial* BaseMaterial = IsValid(MaterialInterface) ? MaterialInterface->GetMaterial() : nullptr)
+            {
+                MaterialReport->SetStringField(TEXT("base_material"), BaseMaterial->GetPathName());
+            }
+            MeshMaterialReports.Add(ObjectValue(MaterialReport));
+        }
+    }
+    for (UControlRigComponent* ControlRigComponent : ControlRigComponents)
+    {
+        if (!IsValid(ControlRigComponent))
+        {
+            continue;
+        }
+        if (MeshComponents.Num() > 0 && IsValid(MeshComponents[0]))
+        {
+            ControlRigComponent->Initialize();
+            ControlRigComponent->ClearMappedElements();
+            ControlRigComponent->AddMappedCompleteSkeletalMesh(MeshComponents[0], EControlRigComponentMapDirection::Output);
+        }
+        ControlRigComponent->SetControlFloat(TEXT("DriveDistanceCm"), 160.0f);
+        ControlRigComponent->SetControlFloat(TEXT("SteerDegrees"), 24.0f);
+        ControlRigComponent->Update(FrameDelta);
+    }
+
+    TArray<UNiagaraComponent*> NiagaraComponents;
+    PreviewActor->GetComponents(NiagaraComponents);
+    for (UNiagaraComponent* NiagaraComponent : NiagaraComponents)
+    {
+        if (IsValid(NiagaraComponent))
+        {
+            NiagaraComponent->SetAllowScalability(false);
+            NiagaraComponent->SetForceSolo(true);
+            NiagaraComponent->SetAgeUpdateMode(ENiagaraAgeUpdateMode::DesiredAge);
+            NiagaraComponent->SetSeekDelta(static_cast<float>(FrameDelta));
+            NiagaraComponent->SetLockDesiredAgeDeltaTimeToSeekDelta(true);
+            NiagaraComponent->SetCanRenderWhileSeeking(true);
+            NiagaraComponent->SetRenderingEnabled(true);
+            NiagaraComponent->SetVisibility(true, true);
+            NiagaraComponent->SetHiddenInGame(false);
+            if (UNiagaraSystem* NiagaraSystem = NiagaraComponent->GetAsset())
+            {
+                for (const FNiagaraEmitterHandle& Handle : NiagaraSystem->GetEmitterHandles())
+                {
+                    if (Handle.GetEmitterMode() == ENiagaraEmitterMode::Stateless)
+                    {
+                        if (const UNiagaraStatelessEmitter* StatelessEmitter = Handle.GetStatelessEmitter())
+                        {
+                            for (const UNiagaraRendererProperties* Renderer : StatelessEmitter->GetRenderers())
+                            {
+                                TArray<UMaterialInterface*> UsedMaterials;
+                                Renderer->GetUsedMaterials(nullptr, UsedMaterials);
+                                for (UMaterialInterface* MaterialInterface : UsedMaterials)
+                                {
+                                    PrecompileMaterialForActorPreview(MaterialInterface, MATUSAGE_NiagaraMeshParticles);
+                                    PrecompileMaterialForActorPreview(MaterialInterface, MATUSAGE_NiagaraSprites);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    if (FVersionedNiagaraEmitterData* EmitterData = Handle.GetEmitterData())
+                    {
+                        for (const UNiagaraRendererProperties* Renderer : EmitterData->GetRenderers())
+                        {
+                            TArray<UMaterialInterface*> UsedMaterials;
+                            Renderer->GetUsedMaterials(nullptr, UsedMaterials);
+                            for (UMaterialInterface* MaterialInterface : UsedMaterials)
+                            {
+                                PrecompileMaterialForActorPreview(MaterialInterface, MATUSAGE_NiagaraMeshParticles);
+                                PrecompileMaterialForActorPreview(MaterialInterface, MATUSAGE_NiagaraSprites);
+                            }
+                        }
+                    }
+                }
+            }
+            NiagaraComponent->SetAutoActivate(true);
+            NiagaraComponent->Activate(true);
+            NiagaraComponent->TickComponent(FrameDelta, LEVELTICK_All, nullptr);
+        }
+    }
+    FAssetCompilingManager::Get().FinishAllCompilation();
+    FlushRenderingCommands();
+
+    auto DriveNiagaraComponentsToTime = [&NiagaraComponents, PreviewWorld](const double SampleTimeSeconds, const double DeltaSeconds) -> void
+    {
+        if (!PreviewWorld)
+        {
+            return;
+        }
+
+        const float DeltaTime = static_cast<float>(DeltaSeconds);
+        const float SampleTime = static_cast<float>(SampleTimeSeconds);
+        PreviewWorld->TimeSeconds = SampleTime;
+        PreviewWorld->UnpausedTimeSeconds = SampleTime;
+        PreviewWorld->RealTimeSeconds = SampleTime;
+        PreviewWorld->DeltaRealTimeSeconds = DeltaTime;
+        PreviewWorld->DeltaTimeSeconds = DeltaTime;
+
+        for (UNiagaraComponent* NiagaraComponent : NiagaraComponents)
+        {
+            if (!IsValid(NiagaraComponent))
+            {
+                continue;
+            }
+            if (!NiagaraComponent->IsActive() || SampleTimeSeconds + UE_SMALL_NUMBER < NiagaraComponent->GetDesiredAge())
+            {
+                NiagaraComponent->ReinitializeSystem();
+                NiagaraComponent->Activate(true);
+            }
+            NiagaraComponent->SetSeekDelta(DeltaTime);
+            NiagaraComponent->SeekToDesiredAge(SampleTime);
+            NiagaraComponent->TickComponent(DeltaTime, LEVELTICK_All, nullptr);
+            NiagaraComponent->SetLastRenderTime(SampleTime);
+            if (FNiagaraSystemInstanceControllerPtr Controller = NiagaraComponent->GetSystemInstanceController())
+            {
+                if (Controller->IsValid())
+                {
+                    Controller->SetForceSolo(true);
+                    Controller->SetPaused(false);
+                    Controller->SetLastRenderTime(SampleTime);
+                }
+            }
+            NiagaraComponent->UpdateBounds();
+            NiagaraComponent->MarkRenderDynamicDataDirty();
+        }
+
+        PreviewWorld->SendAllEndOfFrameUpdates();
+        if (FNiagaraWorldManager* WorldManager = FNiagaraWorldManager::Get(PreviewWorld))
+        {
+            WorldManager->FlushComputeAndDeferredQueues(false);
+        }
+        FlushRenderingCommands();
+    };
+
+    for (int32 TickIndex = 0; TickIndex < 12; ++TickIndex)
+    {
+        const double SampleTimeSeconds = static_cast<double>(TickIndex + 1) * static_cast<double>(FrameDelta);
+        PreviewWorld->Tick(LEVELTICK_All, FrameDelta);
+        DriveNiagaraComponentsToTime(SampleTimeSeconds, FrameDelta);
+        for (UNiagaraComponent* NiagaraComponent : NiagaraComponents)
+        {
+            if (IsValid(NiagaraComponent))
+            {
+                NiagaraComponent->TickComponent(FrameDelta, LEVELTICK_All, nullptr);
+            }
+        }
+        for (UControlRigComponent* ControlRigComponent : ControlRigComponents)
+        {
+            if (IsValid(ControlRigComponent))
+            {
+                ControlRigComponent->Update(FrameDelta);
+            }
+        }
+    }
+
+    PreviewActor->UpdateComponentTransforms();
+    FBox Bounds(EForceInit::ForceInit);
+    for (USkeletalMeshComponent* MeshComponent : MeshComponents)
+    {
+        if (IsValid(MeshComponent))
+        {
+            Bounds += MeshComponent->Bounds.GetBox();
+        }
+    }
+    int32 PrimitiveComponentCount = 0;
+    TArray<UPrimitiveComponent*> PrimitiveComponents;
+    PreviewActor->GetComponents(PrimitiveComponents);
+    if (!Bounds.IsValid)
+    {
+        for (UPrimitiveComponent* PrimitiveComponent : PrimitiveComponents)
+        {
+            if (!IsValid(PrimitiveComponent))
+            {
+                continue;
+            }
+            Bounds += PrimitiveComponent->Bounds.GetBox();
+        }
+    }
+    for (UPrimitiveComponent* PrimitiveComponent : PrimitiveComponents)
+    {
+        if (IsValid(PrimitiveComponent))
+        {
+            PrimitiveComponent->SetVisibility(true, true);
+            PrimitiveComponent->SetHiddenInGame(false);
+            PrimitiveComponent->MarkRenderStateDirty();
+            ++PrimitiveComponentCount;
+        }
+    }
+    if (!Bounds.IsValid)
+    {
+        Bounds = FBox(FVector(-230.0, -120.0, 0.0), FVector(185.0, 120.0, 170.0));
+    }
+
+    const FVector Center = Bounds.GetCenter();
+    const FVector Extent = Bounds.GetExtent();
+    const double Radius = FMath::Max(60.0, FMath::Max3(Extent.X, Extent.Y, Extent.Z));
+    TArray<UPrimitiveComponent*> CapturePrimitiveComponents = PrimitiveComponents;
+    UStaticMeshComponent* FloorComponent = nullptr;
+    if (UStaticMesh* FloorMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")))
+    {
+        FloorComponent = NewObject<UStaticMeshComponent>(GetTransientPackage(), NAME_None, RF_Transient);
+        if (FloorComponent)
+        {
+            FloorComponent->SetStaticMesh(FloorMesh);
+            FloorComponent->SetMobility(EComponentMobility::Movable);
+            FloorComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            FloorComponent->SetVisibility(true, true);
+            FloorComponent->SetHiddenInGame(false);
+            const double FloorScale = FMath::Max(5.5, Radius * 0.034);
+            const FVector FloorLocation(Center.X - Radius * 0.14, Center.Y, Bounds.Min.Z - 1.5);
+            PreviewScene->AddComponent(FloorComponent, FTransform(FRotator::ZeroRotator, FloorLocation, FVector(FloorScale, FloorScale, 1.0)));
+            FloorComponent->MarkRenderStateDirty();
+            CapturePrimitiveComponents.Add(FloorComponent);
+            Image->SetBoolField(TEXT("neutral_floor_added"), true);
+        }
+    }
+    UStaticMeshComponent* BackdropComponent = nullptr;
+    if (UStaticMesh* BackdropMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+    {
+        BackdropComponent = NewObject<UStaticMeshComponent>(GetTransientPackage(), NAME_None, RF_Transient);
+        if (BackdropComponent)
+        {
+            BackdropComponent->SetStaticMesh(BackdropMesh);
+            BackdropComponent->SetMobility(EComponentMobility::Movable);
+            BackdropComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            BackdropComponent->SetVisibility(true, true);
+            BackdropComponent->SetHiddenInGame(false);
+            const double BackdropWidthScale = FMath::Max(3.2, Radius * 0.026);
+            const double BackdropHeightScale = FMath::Max(1.9, Radius * 0.017);
+            const FVector BackdropLocation(Center.X - Radius * 1.90, Center.Y + Radius * 0.34, Bounds.Min.Z + Radius * 0.92);
+            PreviewScene->AddComponent(
+                BackdropComponent,
+                FTransform(FRotator::ZeroRotator, BackdropLocation, FVector(0.035, BackdropWidthScale, BackdropHeightScale)));
+            BackdropComponent->MarkRenderStateDirty();
+            CapturePrimitiveComponents.Add(BackdropComponent);
+            Image->SetBoolField(TEXT("neutral_backdrop_added"), true);
+        }
+    }
+
+    const FVector CameraTarget = Center + FVector(-Radius * 0.06, -Radius * 0.02, Radius * 0.10);
+    const FVector CameraLocation = CameraTarget + FVector(Radius * 3.10, -Radius * 2.45, Radius * 1.36);
+    const FRotator CameraRotation = FRotationMatrix::MakeFromX(CameraTarget - CameraLocation).Rotator();
+
+    UPointLightComponent* FillLight = NewObject<UPointLightComponent>(GetTransientPackage(), NAME_None, RF_Transient);
+    if (FillLight)
+    {
+        FillLight->SetWorldLocation(CameraLocation + FVector(0.0, 0.0, Radius * 0.72));
+        FillLight->Intensity = 76000.0f;
+        FillLight->AttenuationRadius = Radius * 14.0f;
+        FillLight->LightColor = FColor(255, 255, 255);
+        PreviewScene->AddComponent(FillLight, FTransform(CameraRotation, CameraLocation));
+    }
+    UPointLightComponent* RimLight = NewObject<UPointLightComponent>(GetTransientPackage(), NAME_None, RF_Transient);
+    if (RimLight)
+    {
+        const FVector RimLocation = Center + FVector(-Radius * 1.8, Radius * 2.2, Radius * 2.1);
+        RimLight->SetWorldLocation(RimLocation);
+        RimLight->Intensity = 42000.0f;
+        RimLight->AttenuationRadius = Radius * 9.0f;
+        RimLight->LightColor = FColor(210, 230, 255);
+        PreviewScene->AddComponent(RimLight, FTransform(FRotator::ZeroRotator, RimLocation));
+    }
+
+    USceneCaptureComponent2D* CaptureComponent = NewObject<USceneCaptureComponent2D>(GetTransientPackage(), NAME_None, RF_Transient);
+    if (!CaptureComponent)
+    {
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Failed to create transient scene capture component for Actor Blueprint preview"));
+    }
+    CaptureComponent->TextureTarget = RenderTargetTexture;
+    CaptureComponent->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
+    CaptureComponent->FOVAngle = 42.0f;
+    CaptureComponent->ProjectionType = ECameraProjectionMode::Orthographic;
+    CaptureComponent->OrthoWidth = static_cast<float>(Radius * 4.10);
+    CaptureComponent->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
+    CaptureComponent->ShowOnlyComponents.Empty(CapturePrimitiveComponents.Num());
+    for (UPrimitiveComponent* PrimitiveComponent : CapturePrimitiveComponents)
+    {
+        if (IsValid(PrimitiveComponent))
+        {
+            CaptureComponent->ShowOnlyComponents.Add(PrimitiveComponent);
+        }
+    }
+    CaptureComponent->ShowFlags.SetMaterials(true);
+    CaptureComponent->ShowFlags.SetLighting(true);
+    CaptureComponent->ShowFlags.SetParticles(true);
+    CaptureComponent->ShowFlags.SetNiagara(true);
+    CaptureComponent->ShowFlags.SetTranslucency(true);
+    CaptureComponent->ShowFlags.SetStaticMeshes(true);
+    CaptureComponent->ShowFlags.SetPostProcessing(false);
+    CaptureComponent->bCaptureEveryFrame = false;
+    CaptureComponent->bCaptureOnMovement = false;
+    PreviewScene->AddComponent(CaptureComponent, FTransform(CameraRotation, CameraLocation));
+    FCanvas Canvas(RenderTargetResource, nullptr, FGameTime::CreateUndilated(0.0f, FrameDelta), GMaxRHIFeatureLevel);
+    Canvas.Clear(PreviewBackgroundColor);
+    Canvas.Flush_GameThread();
+    CaptureComponent->CaptureScene();
+    FlushRenderingCommands();
+
+    TArray<FColor> SurfacePixels;
+    const FIntRect ReadRect(0, 0, static_cast<int32>(PreviewSize), static_cast<int32>(PreviewSize));
+    if (!RenderTargetResource->ReadPixels(SurfacePixels, FReadSurfaceDataFlags(), ReadRect) || SurfacePixels.Num() != static_cast<int32>(PreviewSize * PreviewSize))
+    {
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Actor Blueprint scene capture did not return readable pixels"));
+    }
+
+    FImage Raster(static_cast<int32>(PreviewSize), static_cast<int32>(PreviewSize), ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+    TArrayView64<FColor> OutputPixels = Raster.AsBGRA8();
+    for (int32 Index = 0; Index < SurfacePixels.Num(); ++Index)
+    {
+        OutputPixels[Index] = SurfacePixels[Index];
+    }
+
+    const FCodexImageColorStats ColorStats = CodexMeasureImageColorStats(Raster);
+    const FCodexImageMagentaStats MagentaStats = CodexMeasureImageMagentaStats(Raster, 24.0);
+    CodexWriteImageColorStats(Image, ColorStats);
+    CodexWriteImageMagentaStats(Image, MagentaStats);
+    const bool bRequiresMagentaVisual = AssetPathText.Contains(TEXT("CodexMagenta"), ESearchCase::IgnoreCase)
+        || AssetPathText.Contains(TEXT("CodexVehicleShowcase"), ESearchCase::IgnoreCase);
+    Image->SetBoolField(TEXT("requires_magenta_visual"), bRequiresMagentaVisual);
+    Image->SetNumberField(TEXT("min_magenta_pixel_count"), 24.0);
+    Image->SetNumberField(TEXT("synchronously_compiled_material_count"), SynchronouslyCompiledMaterialCount);
+
+    const UPackage* Package = Blueprint->GetOutermost();
+    const FString PackageName = Package ? Package->GetName() : Blueprint->GetPathName();
+    const FString PngPath = FPaths::Combine(OutputDir, CodexSanitizeObservationFileName(PackageName + TEXT("_actor_blueprint_lit_preview_scene")) + TEXT(".png"));
+    int64 Bytes = 0;
+    FString Error;
+    if (!CodexSaveImagePng(Raster, PngPath, Bytes, Error))
+    {
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(Error);
+    }
+
+    Image->SetStringField(TEXT("path"), PngPath);
+    Image->SetNumberField(TEXT("width"), PreviewSize);
+    Image->SetNumberField(TEXT("height"), PreviewSize);
+    Image->SetNumberField(TEXT("bytes"), static_cast<double>(Bytes));
+    Image->SetNumberField(TEXT("primitive_component_count"), PrimitiveComponentCount);
+    Image->SetNumberField(TEXT("captured_primitive_component_count"), CapturePrimitiveComponents.Num());
+    Image->SetNumberField(TEXT("skeletal_mesh_component_count"), MeshComponents.Num());
+    Image->SetNumberField(TEXT("control_rig_component_count"), ControlRigComponents.Num());
+    Image->SetNumberField(TEXT("niagara_component_count"), NiagaraComponents.Num());
+    Image->SetNumberField(TEXT("sampled_drive_distance_cm"), 160.0);
+    Image->SetNumberField(TEXT("sampled_steer_degrees"), 24.0);
+    Image->SetNumberField(TEXT("frame_rate"), 24.0);
+    Image->SetNumberField(TEXT("ortho_width"), CaptureComponent->OrthoWidth);
+    Image->SetArrayField(TEXT("mesh_materials"), MeshMaterialReports);
+
+    if (ColorStats.LumaStdDev < 0.85 || ColorStats.MaxLuma < 18.0)
+    {
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Actor Blueprint preview scene returned no useful visible detail"));
+    }
+    if (bRequiresMagentaVisual && MagentaStats.MagentaPixelCount < 24)
+    {
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Actor Blueprint preview did not contain enough magenta pixels to prove the expected paint/VFX rendered in the assembled asset"));
+    }
+    Image->SetNumberField(TEXT("max_magenta_bright_pixel_fraction_for_readable_showcase"), 0.58);
+    if (bRequiresMagentaVisual && MagentaStats.MagentaBrightPixelFraction > 0.58)
+    {
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Actor Blueprint preview is dominated by overbright magenta pixels instead of a readable assembled vehicle showcase"));
+    }
+
+    Image->SetStringField(TEXT("status"), TEXT("rendered"));
+
+    RenderTargetTexture->RemoveFromRoot();
+    return Image;
 }
 
 FString UCodexAssetAutomationBPLibrary::RenderWidgetPreviewImagesJson(UObject* Asset, const FString& OutputDir)
@@ -12418,6 +14727,44 @@ FString UCodexAssetAutomationBPLibrary::RenderAudioObservationImagesJson(UObject
     Object->SetNumberField(TEXT("visual_warning_count"), WarningCount);
     Object->SetArrayField(TEXT("failures"), Failures);
     Object->SetStringField(TEXT("status"), RenderedCount == Images.Num() ? (WarningCount > 0 ? TEXT("rendered_with_warnings") : TEXT("rendered")) : (RenderedCount > 0 ? TEXT("partial") : TEXT("failed")));
+    return WriteJson(Object);
+}
+
+FString UCodexAssetAutomationBPLibrary::RenderActorBlueprintObservationImagesJson(UObject* Asset, const FString& OutputDir)
+{
+    TSharedRef<FJsonObject> Object = MakeShared<FJsonObject>();
+    Object->SetStringField(TEXT("domain"), TEXT("actor_blueprints"));
+    Object->SetStringField(TEXT("asset_path"), IsValid(Asset) ? Asset->GetPathName() : FString());
+    Object->SetStringField(TEXT("asset_class"), IsValid(Asset) && Asset->GetClass() ? Asset->GetClass()->GetName() : FString());
+    Object->SetStringField(TEXT("runtime"), TEXT("live_unreal_editor_cpp_bridge"));
+    Object->SetStringField(TEXT("observation_output_dir"), OutputDir);
+
+    TArray<TSharedPtr<FJsonValue>> Images;
+    Images.Add(ObjectValue(CodexRenderActorBlueprintPreviewImage(Asset, OutputDir)));
+
+    int32 RenderedCount = 0;
+    TArray<TSharedPtr<FJsonValue>> Failures;
+    for (const TSharedPtr<FJsonValue>& ImageValue : Images)
+    {
+        const TSharedPtr<FJsonObject> Image = ImageValue.IsValid() && ImageValue->Type == EJson::Object
+            ? ImageValue->AsObject()
+            : nullptr;
+        FString Status;
+        if (Image.IsValid() && Image->TryGetStringField(TEXT("status"), Status) && Status == TEXT("rendered"))
+        {
+            ++RenderedCount;
+        }
+        else if (Image.IsValid())
+        {
+            Failures.Add(ImageValue);
+        }
+    }
+
+    Object->SetArrayField(TEXT("visual_images"), Images);
+    Object->SetNumberField(TEXT("visual_image_count"), Images.Num());
+    Object->SetNumberField(TEXT("visual_rendered_count"), RenderedCount);
+    Object->SetArrayField(TEXT("failures"), Failures);
+    Object->SetStringField(TEXT("status"), RenderedCount == Images.Num() ? TEXT("rendered") : (RenderedCount > 0 ? TEXT("partial") : TEXT("failed")));
     return WriteJson(Object);
 }
 

@@ -1,6 +1,8 @@
 #include "CodexAssetAutomationCommandlet.h"
 
 #include "CodexAssetAutomationBPLibrary.h"
+#include "CodexVehicleControlRigUnits.h"
+#include "CodexVehicleShowcaseDriveComponent.h"
 
 #include "Animation/AnimSequence.h"
 #include "Animation/Skeleton.h"
@@ -8,25 +10,34 @@
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "AssetCompilingManager.h"
 #include "AssetImportTask.h"
 #include "AssetToolsModule.h"
+#include "BoneWeights.h"
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetNavigation.h"
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
 #include "Blueprint/WidgetTree.h"
 #include "Channels/MovieSceneFloatChannel.h"
+#include "Components/AudioComponent.h"
 #include "Components/Button.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/SceneComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/TextBlock.h"
 #include "Components/Widget.h"
 #include "ControlRig.h"
+#include "ControlRigComponent.h"
 #include "ControlRigBlueprintFactory.h"
 #include "ControlRigBlueprintLegacy.h"
 #include "ControlRigGizmoLibrary.h"
 #include "Dom/JsonObject.h"
 #include "Engine/Blueprint.h"
+#include "Engine/SCS_Node.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/SkeletalMeshSocket.h"
+#include "Engine/SimpleConstructionScript.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture.h"
 #include "Engine/Texture2D.h"
@@ -40,10 +51,12 @@
 #include "Factories/FbxStaticMeshImportData.h"
 #include "Factories/MaterialFactoryNew.h"
 #include "Framework/Application/SlateApplication.h"
+#include "GameFramework/Actor.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "IAssetTools.h"
 #include "ImageUtils.h"
+#include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "MaterialExpressionIO.h"
 #include "MaterialEditingLibrary.h"
@@ -68,6 +81,7 @@
 #include "Modules/ModuleManager.h"
 #include "ModularRig.h"
 #include "MovieScene.h"
+#include "NiagaraComponent.h"
 #include "NiagaraEmitter.h"
 #include "NiagaraEmitterFactoryNew.h"
 #include "NiagaraEditorSettings.h"
@@ -97,6 +111,8 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "Sections/MovieSceneFloatSection.h"
+#include "SkeletalMeshAttributes.h"
+#include "SkeletalMeshOperations.h"
 #include "SkeletalMeshTypes.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
@@ -120,6 +136,7 @@
 #include "UObject/UnrealType.h"
 #include "Units/Execution/RigUnit_BeginExecution.h"
 #include "Units/Execution/RigUnit_PrepareForExecution.h"
+#include "Units/Hierarchy/RigUnit_GetControlTransform.h"
 #include "Units/Hierarchy/RigUnit_SetTransform.h"
 #include "WidgetBlueprint.h"
 #include "WidgetBlueprintFactory.h"
@@ -257,6 +274,8 @@ FString PackageNameToObjectPath(const FString& PackageName)
     return PackageName + TEXT(".") + FPackageName::GetLongPackageAssetName(PackageName);
 }
 
+bool SaveAuthoredAssetPackage(UObject* AuthoredAsset);
+
 FString DomainForAsset(UObject* Asset)
 {
     if (!IsValid(Asset))
@@ -300,6 +319,14 @@ FString DomainForAsset(UObject* Asset)
     if (ClassName.Contains(TEXT("ControlRig")))
     {
         return TEXT("control_rig");
+    }
+    if (UBlueprint* Blueprint = Cast<UBlueprint>(Asset))
+    {
+        if ((Blueprint->GeneratedClass && Blueprint->GeneratedClass->IsChildOf(AActor::StaticClass()))
+            || (Blueprint->ParentClass && Blueprint->ParentClass->IsChildOf(AActor::StaticClass())))
+        {
+            return TEXT("actor_blueprints");
+        }
     }
     if (ClassName.Contains(TEXT("Niagara")))
     {
@@ -347,6 +374,10 @@ TSharedPtr<FJsonObject> BuildDomainReport(UObject* Asset)
     else if (Domain == TEXT("widgets_ui"))
     {
         ReportText = UCodexAssetAutomationBPLibrary::BuildWidgetReportJson(Asset);
+    }
+    else if (Domain == TEXT("actor_blueprints"))
+    {
+        ReportText = UCodexAssetAutomationBPLibrary::BuildActorBlueprintReportJson(Asset);
     }
     else
     {
@@ -876,11 +907,20 @@ UObject* LoadAssetFromPath(IAssetRegistry& AssetRegistry, const FString& AssetPa
     if (OutAssetData.IsValid())
     {
         UObject* LoadedAsset = LoadObject<UObject>(nullptr, *OutAssetData.GetSoftObjectPath().ToString(), nullptr, LOAD_EditorOnly);
+        if (LoadedAsset && LoadedAsset->GetOutermost())
+        {
+            LoadedAsset->GetOutermost()->FullyLoad();
+        }
         return LoadedAsset ? LoadedAsset : OutAssetData.GetAsset();
     }
 
     const FString ObjectPath = AssetPath.Contains(TEXT(".")) ? AssetPath : PackageNameToObjectPath(NormalizePackageName(AssetPath));
-    return LoadObject<UObject>(nullptr, *ObjectPath, nullptr, LOAD_EditorOnly);
+    UObject* LoadedAsset = LoadObject<UObject>(nullptr, *ObjectPath, nullptr, LOAD_EditorOnly);
+    if (LoadedAsset && LoadedAsset->GetOutermost())
+    {
+        LoadedAsset->GetOutermost()->FullyLoad();
+    }
+    return LoadedAsset;
 }
 
 UAssetImportData* GetAssetImportDataForObject(UObject* Asset)
@@ -5779,7 +5819,7 @@ bool PrepareAuthorPackage(
     }
     else
     {
-        OutPackage = bPackageExists ? LoadPackage(nullptr, *OutPackageName, LOAD_None) : CreatePackage(*OutPackageName);
+        OutPackage = bPackageExists ? LoadPackage(nullptr, *OutPackageName, LOAD_EditorOnly) : CreatePackage(*OutPackageName);
     }
     if (OutPackage == nullptr)
     {
@@ -6137,6 +6177,8 @@ UMaterial* AuthorMaterialAsset(const TSharedPtr<FJsonObject>& Operation, FString
     Operation->TryGetNumberField(TEXT("roughness"), Roughness);
     double Metallic = 0.0;
     Operation->TryGetNumberField(TEXT("metallic"), Metallic);
+    bool bUsedWithSkeletalMesh = false;
+    Operation->TryGetBoolField(TEXT("used_with_skeletal_mesh"), bUsedWithSkeletalMesh);
 
     UPackage* Package = nullptr;
     UObject* ExistingObject = nullptr;
@@ -6182,6 +6224,12 @@ UMaterial* AuthorMaterialAsset(const TSharedPtr<FJsonObject>& Operation, FString
     Material->MaterialDomain = MD_Surface;
     Material->BlendMode = BLEND_Opaque;
     Material->SetShadingModel(MSM_DefaultLit);
+    if (bUsedWithSkeletalMesh)
+    {
+        Material->bUsedWithSkeletalMesh = true;
+        bool bNeedsUsageRecompile = false;
+        Material->SetMaterialUsage(bNeedsUsageRecompile, MATUSAGE_SkeletalMesh);
+    }
     ResetAuthoredMaterialGraph(Material);
 
     UMaterialExpressionVectorParameter* BaseColorExpression = AddVectorParameterExpression(Material, TEXT("BaseColor"), BaseColor, -400, -120);
@@ -6611,6 +6659,280 @@ UWidgetBlueprint* AuthorWidgetBlueprintAsset(const TSharedPtr<FJsonObject>& Oper
     return WidgetBlueprint;
 }
 
+UBlueprint* AuthorVehicleShowcaseBlueprintAsset(
+    const TSharedPtr<FJsonObject>& Operation,
+    IAssetRegistry& AssetRegistry,
+    FString& OutFailureReason)
+{
+    FString AssetPath;
+    if (!Operation->TryGetStringField(TEXT("asset_path"), AssetPath) || AssetPath.IsEmpty())
+    {
+        OutFailureReason = TEXT("create_vehicle_showcase_blueprint requires asset_path");
+        return nullptr;
+    }
+
+    bool bReplaceExisting = false;
+    Operation->TryGetBoolField(TEXT("replace_existing"), bReplaceExisting);
+
+    auto LoadRequiredAsset = [&AssetRegistry, &OutFailureReason](const TSharedPtr<FJsonObject>& SourceOperation, const TCHAR* FieldName, UClass* ExpectedClass) -> UObject*
+    {
+        FString Path;
+        SourceOperation->TryGetStringField(FieldName, Path);
+        if (Path.TrimStartAndEnd().IsEmpty())
+        {
+            OutFailureReason = FString::Printf(TEXT("create_vehicle_showcase_blueprint requires %s"), FieldName);
+            return nullptr;
+        }
+
+        FAssetData AssetData;
+        UObject* LoadedAsset = LoadAssetFromPath(AssetRegistry, Path, AssetData);
+        if (!IsValid(LoadedAsset) || !LoadedAsset->IsA(ExpectedClass))
+        {
+            OutFailureReason = FString::Printf(
+                TEXT("%s could not be loaded as %s: %s"),
+                FieldName,
+                ExpectedClass ? *ExpectedClass->GetName() : TEXT("expected asset class"),
+                *Path);
+            return nullptr;
+        }
+        return LoadedAsset;
+    };
+
+    USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(LoadRequiredAsset(Operation, TEXT("skeletal_mesh"), USkeletalMesh::StaticClass()));
+    if (!IsValid(SkeletalMesh))
+    {
+        return nullptr;
+    }
+    UMaterialInterface* PaintMaterial = Cast<UMaterialInterface>(LoadRequiredAsset(Operation, TEXT("paint_material"), UMaterialInterface::StaticClass()));
+    if (!IsValid(PaintMaterial))
+    {
+        return nullptr;
+    }
+    UMaterialInterface* TireMaterial = Cast<UMaterialInterface>(LoadRequiredAsset(Operation, TEXT("tire_material"), UMaterialInterface::StaticClass()));
+    if (!IsValid(TireMaterial))
+    {
+        return nullptr;
+    }
+    UMaterialInterface* HubMaterial = Cast<UMaterialInterface>(LoadRequiredAsset(Operation, TEXT("hub_material"), UMaterialInterface::StaticClass()));
+    if (!IsValid(HubMaterial))
+    {
+        return nullptr;
+    }
+    UMaterialInterface* TrimMaterial = Cast<UMaterialInterface>(LoadRequiredAsset(Operation, TEXT("trim_material"), UMaterialInterface::StaticClass()));
+    if (!IsValid(TrimMaterial))
+    {
+        return nullptr;
+    }
+    UNiagaraSystem* NiagaraSystem = Cast<UNiagaraSystem>(LoadRequiredAsset(Operation, TEXT("niagara_system"), UNiagaraSystem::StaticClass()));
+    if (!IsValid(NiagaraSystem))
+    {
+        return nullptr;
+    }
+    UBlueprint* ControlRigBlueprint = Cast<UBlueprint>(LoadRequiredAsset(Operation, TEXT("control_rig"), UBlueprint::StaticClass()));
+    if (!IsValid(ControlRigBlueprint) || !ControlRigBlueprint->GeneratedClass || !ControlRigBlueprint->GeneratedClass->IsChildOf(UControlRig::StaticClass()))
+    {
+        OutFailureReason = TEXT("control_rig must be a compiled Control Rig Blueprint with a generated UControlRig class");
+        return nullptr;
+    }
+    USoundBase* EngineSound = Cast<USoundBase>(LoadRequiredAsset(Operation, TEXT("engine_sound"), USoundBase::StaticClass()));
+    if (!IsValid(EngineSound))
+    {
+        return nullptr;
+    }
+    USoundBase* AccelerationSound = Cast<USoundBase>(LoadRequiredAsset(Operation, TEXT("acceleration_sound"), USoundBase::StaticClass()));
+    if (!IsValid(AccelerationSound))
+    {
+        return nullptr;
+    }
+    USoundBase* BrakeSound = Cast<USoundBase>(LoadRequiredAsset(Operation, TEXT("brake_sound"), USoundBase::StaticClass()));
+    if (!IsValid(BrakeSound))
+    {
+        return nullptr;
+    }
+    USoundBase* HardTurnSound = Cast<USoundBase>(LoadRequiredAsset(Operation, TEXT("hard_turn_sound"), USoundBase::StaticClass()));
+    if (!IsValid(HardTurnSound))
+    {
+        return nullptr;
+    }
+
+    double NumberValue = 0.0;
+    float WheelRadiusCm = 34.0f;
+    if (Operation->TryGetNumberField(TEXT("wheel_radius"), NumberValue))
+    {
+        WheelRadiusCm = FMath::Clamp(static_cast<float>(NumberValue), 1.0f, 250.0f);
+    }
+
+    UPackage* Package = nullptr;
+    UObject* ExistingObject = nullptr;
+    FString PackageName;
+    FString AssetName;
+    if (!PrepareAuthorPackage(AssetPath, bReplaceExisting, UBlueprint::StaticClass(), Package, ExistingObject, PackageName, AssetName, OutFailureReason))
+    {
+        return nullptr;
+    }
+
+    if (ExistingObject && bReplaceExisting)
+    {
+        if (!MoveExistingObjectAsideForReplacement(ExistingObject, AssetName, OutFailureReason))
+        {
+            return nullptr;
+        }
+        ExistingObject = nullptr;
+    }
+
+    UBlueprint* Blueprint = Cast<UBlueprint>(ExistingObject);
+    const bool bCreated = Blueprint == nullptr;
+    if (Blueprint == nullptr)
+    {
+        Blueprint = FKismetEditorUtilities::CreateBlueprint(
+            AActor::StaticClass(),
+            Package,
+            FName(*AssetName),
+            BPTYPE_Normal,
+            UBlueprint::StaticClass(),
+            UBlueprintGeneratedClass::StaticClass());
+    }
+    if (!IsValid(Blueprint) || !Blueprint->SimpleConstructionScript)
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to create Actor Blueprint: %s"), *AssetPath);
+        return nullptr;
+    }
+
+    Blueprint->Modify();
+    USimpleConstructionScript* SCS = Blueprint->SimpleConstructionScript;
+    SCS->Modify();
+
+    const FName TailpipeSocketName(TEXT("TailpipeSocket"));
+    auto CreateNode = [&SCS, &OutFailureReason](UClass* ComponentClass, const FName VariableName) -> USCS_Node*
+    {
+        USCS_Node* Node = SCS->CreateNode(ComponentClass, VariableName);
+        if (!IsValid(Node) || !IsValid(Node->ComponentTemplate))
+        {
+            OutFailureReason = FString::Printf(TEXT("Failed to create Blueprint component node: %s"), *VariableName.ToString());
+            return nullptr;
+        }
+        Node->ComponentTemplate->ComponentTags.AddUnique(TEXT("CodexVehicleShowcase"));
+        return Node;
+    };
+
+    USCS_Node* RootNode = CreateNode(USceneComponent::StaticClass(), TEXT("SceneRoot"));
+    if (!RootNode)
+    {
+        return nullptr;
+    }
+    USceneComponent* RootComponent = Cast<USceneComponent>(RootNode->ComponentTemplate);
+    RootComponent->Mobility = EComponentMobility::Movable;
+    SCS->AddNode(RootNode);
+
+    USCS_Node* MeshNode = CreateNode(USkeletalMeshComponent::StaticClass(), TEXT("CarMesh"));
+    if (!MeshNode)
+    {
+        return nullptr;
+    }
+    USkeletalMeshComponent* MeshComponent = Cast<USkeletalMeshComponent>(MeshNode->ComponentTemplate);
+    MeshComponent->SetSkeletalMesh(SkeletalMesh);
+    MeshComponent->SetMaterial(0, PaintMaterial);
+    MeshComponent->SetMaterial(1, TireMaterial);
+    MeshComponent->SetMaterial(2, HubMaterial);
+    MeshComponent->SetMaterial(3, TrimMaterial);
+    MeshComponent->SetRelativeLocation(FVector::ZeroVector);
+    MeshComponent->SetRelativeRotation(FRotator::ZeroRotator);
+    RootNode->AddChildNode(MeshNode);
+
+    USCS_Node* ControlRigNode = CreateNode(UControlRigComponent::StaticClass(), TEXT("VehicleControlRig"));
+    if (!ControlRigNode)
+    {
+        return nullptr;
+    }
+    UControlRigComponent* ControlRigComponent = Cast<UControlRigComponent>(ControlRigNode->ComponentTemplate);
+    ControlRigComponent->SetControlRigClass(TSubclassOf<UControlRig>(ControlRigBlueprint->GeneratedClass));
+    ControlRigComponent->bUpdateRigOnTick = true;
+    ControlRigComponent->bUpdateInEditor = true;
+    ControlRigComponent->bDrawBones = false;
+    ControlRigComponent->bAutoActivate = true;
+    MeshNode->AddChildNode(ControlRigNode);
+
+    USCS_Node* NiagaraNode = CreateNode(UNiagaraComponent::StaticClass(), TEXT("TailpipeFireSparks"));
+    if (!NiagaraNode)
+    {
+        return nullptr;
+    }
+    UNiagaraComponent* NiagaraComponent = Cast<UNiagaraComponent>(NiagaraNode->ComponentTemplate);
+    NiagaraComponent->SetAsset(NiagaraSystem);
+    NiagaraComponent->bAutoActivate = true;
+    NiagaraComponent->SetRelativeLocation(FVector(-18.0f, 0.0f, 0.0f));
+    NiagaraComponent->SetRelativeRotation(FRotator(0.0f, 180.0f, 0.0f));
+    NiagaraComponent->SetRelativeScale3D(FVector(0.48f, 0.48f, 0.48f));
+    NiagaraNode->AttachToName = TailpipeSocketName;
+    MeshNode->AddChildNode(NiagaraNode);
+
+    auto AddAudioNode = [&CreateNode, &MeshNode](const FName NodeName, USoundBase* Sound, const bool bAutoActivate, const FVector& RelativeLocation) -> UAudioComponent*
+    {
+        USCS_Node* AudioNode = CreateNode(UAudioComponent::StaticClass(), NodeName);
+        if (!AudioNode)
+        {
+            return nullptr;
+        }
+        UAudioComponent* AudioComponent = Cast<UAudioComponent>(AudioNode->ComponentTemplate);
+        AudioComponent->SetSound(Sound);
+        AudioComponent->bAutoActivate = bAutoActivate;
+        AudioComponent->VolumeMultiplier = bAutoActivate ? 0.55f : 0.82f;
+        AudioComponent->SetRelativeLocation(RelativeLocation);
+        MeshNode->AddChildNode(AudioNode);
+        return AudioComponent;
+    };
+
+    if (!AddAudioNode(TEXT("EngineLoopAudio"), EngineSound, true, FVector(24.0f, 0.0f, 78.0f))
+        || !AddAudioNode(TEXT("AccelerationAudio"), AccelerationSound, false, FVector(64.0f, 0.0f, 70.0f))
+        || !AddAudioNode(TEXT("BrakeAudio"), BrakeSound, false, FVector(-40.0f, 0.0f, 54.0f))
+        || !AddAudioNode(TEXT("HardTurnAudio"), HardTurnSound, false, FVector(0.0f, 0.0f, 82.0f)))
+    {
+        OutFailureReason = TEXT("Failed to create one or more vehicle audio components");
+        return nullptr;
+    }
+
+    USCS_Node* DriveNode = CreateNode(UCodexVehicleShowcaseDriveComponent::StaticClass(), TEXT("VehicleDriveRuntime"));
+    if (!DriveNode)
+    {
+        return nullptr;
+    }
+    UCodexVehicleShowcaseDriveComponent* DriveComponent = Cast<UCodexVehicleShowcaseDriveComponent>(DriveNode->ComponentTemplate);
+    DriveComponent->WheelRadiusCm = WheelRadiusCm;
+    DriveComponent->bAutoPreviewMotionWhenStationary = true;
+    DriveComponent->PreviewDriveSpeedCmPerSecond = 180.0f;
+    DriveComponent->PreviewSteerAmplitudeDegrees = 26.0f;
+    SCS->AddNode(DriveNode);
+
+#if WITH_METADATA
+    Package->GetMetaData().SetValue(Blueprint, TEXT("CodexVehicleShowcaseBlueprint"), TEXT("true"));
+    Package->GetMetaData().SetValue(Blueprint, TEXT("CodexAuthoringSource"), TEXT("ue_native_from_scratch_actor_blueprint"));
+    Package->GetMetaData().SetValue(Blueprint, TEXT("CodexVehicleSkeletalMesh"), *SkeletalMesh->GetPathName());
+    Package->GetMetaData().SetValue(Blueprint, TEXT("CodexVehiclePaintMaterial"), *PaintMaterial->GetPathName());
+    Package->GetMetaData().SetValue(Blueprint, TEXT("CodexVehicleNiagaraSystem"), *NiagaraSystem->GetPathName());
+    Package->GetMetaData().SetValue(Blueprint, TEXT("CodexVehicleControlRig"), *ControlRigBlueprint->GetPathName());
+    Package->GetMetaData().SetValue(Blueprint, TEXT("CodexVehicleTailpipeSocket"), *TailpipeSocketName.ToString());
+    Package->GetMetaData().SetValue(Blueprint, TEXT("CodexVehicleRuntimeDriverComponent"), TEXT("VehicleDriveRuntime"));
+    Package->GetMetaData().SetValue(Blueprint, TEXT("CodexVehicleAudioComponents"), TEXT("EngineLoopAudio;AccelerationAudio;BrakeAudio;HardTurnAudio"));
+#endif
+
+    FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+    FKismetEditorUtilities::CompileBlueprint(Blueprint);
+    if (Blueprint->Status == BS_Error || !Blueprint->GeneratedClass || !Blueprint->GeneratedClass->IsChildOf(AActor::StaticClass()))
+    {
+        OutFailureReason = TEXT("Vehicle showcase Actor Blueprint failed to compile as an AActor Blueprint");
+        return nullptr;
+    }
+
+    Blueprint->PostEditChange();
+    Blueprint->MarkPackageDirty();
+    Package->SetDirtyFlag(true);
+    if (bCreated)
+    {
+        FAssetRegistryModule::AssetCreated(Blueprint);
+    }
+    return Blueprint;
+}
+
 UNiagaraSystem* AuthorNiagaraSystemAsset(const TSharedPtr<FJsonObject>& Operation, FString& OutFailureReason)
 {
     FString AssetPath;
@@ -6936,6 +7258,17 @@ void ClearCodexControlRigSolveMetadata(UControlRigBlueprint* ControlRigBlueprint
     RemoveControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigExpectedGlobalTransform"));
     RemoveControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigPropagateToChildren"));
     RemoveControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigSourceAsset"));
+    RemoveControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigVehicleWheelRadiusCm"));
+    RemoveControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigVehicleDriveDistanceCm"));
+    RemoveControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigVehicleSteerDegrees"));
+    RemoveControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigVehicleSpinDegrees"));
+    RemoveControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigVehicleWheelCount"));
+    for (int32 Index = 0; Index < 8; ++Index)
+    {
+        RemoveControlRigMetadataValue(ControlRigBlueprint, *FString::Printf(TEXT("CodexControlRigVehicleWheel%dBone"), Index));
+        RemoveControlRigMetadataValue(ControlRigBlueprint, *FString::Printf(TEXT("CodexControlRigVehicleWheel%dAxle"), Index));
+        RemoveControlRigMetadataValue(ControlRigBlueprint, *FString::Printf(TEXT("CodexControlRigVehicleWheel%dExpectedGlobalTransform"), Index));
+    }
 }
 
 void ClearCodexControlRigControlMetadata(UControlRigBlueprint* ControlRigBlueprint)
@@ -7181,6 +7514,441 @@ bool AuthorControlRigExpectedSetTransformSolve(
     return true;
 }
 
+bool AddControlRigSetTransformNode(
+    UControlRigBlueprint* ControlRigBlueprint,
+    URigVMGraph* Model,
+    URigVMController* Controller,
+    URigVMUnitNode* BeginNode,
+    const FName TargetBone,
+    const FTransform& ExpectedGlobalTransform,
+    const FString& NodeNameHint,
+    const FVector2D NodePosition,
+    FString& OutFailureReason)
+{
+    if (!IsValid(ControlRigBlueprint) || !IsValid(Model) || !IsValid(Controller) || !IsValid(BeginNode))
+    {
+        OutFailureReason = TEXT("Control Rig graph context is unavailable for SetTransform authoring");
+        return false;
+    }
+    if (TargetBone.IsNone())
+    {
+        OutFailureReason = TEXT("Control Rig SetTransform target bone is empty");
+        return false;
+    }
+
+    URigVMUnitNode* SetTransformNode = Controller->AddUnitNode(
+        FRigUnit_SetTransform::StaticStruct(),
+        FRigUnit::GetMethodName(),
+        NodePosition,
+        NodeNameHint,
+        true,
+        false);
+    if (!IsValid(SetTransformNode))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to add Control Rig SetTransform node '%s'"), *NodeNameHint);
+        return false;
+    }
+
+    const URigVMPin* BeginExecutePin = BeginNode->FindExecutePin();
+    const URigVMPin* LastExecutePin = FindLastExecutePinInChain(BeginExecutePin);
+    const URigVMPin* SetExecutePin = SetTransformNode->FindExecutePin();
+    if (!LastExecutePin || !SetExecutePin)
+    {
+        OutFailureReason = FString::Printf(TEXT("Control Rig execute pins were unavailable for SetTransform node '%s'"), *NodeNameHint);
+        return false;
+    }
+    if (!Controller->AddLink(LastExecutePin->GetPinPath(), SetExecutePin->GetPinPath(), true, false))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to link Control Rig graph from %s to %s"), *LastExecutePin->GetPinPath(), *SetExecutePin->GetPinPath());
+        return false;
+    }
+
+    const FString NodeName = SetTransformNode->GetName();
+    if (!SetRigVMPinDefault(Controller, FString::Printf(TEXT("%s.Item.Name"), *NodeName), TargetBone.ToString(), OutFailureReason))
+    {
+        return false;
+    }
+    if (!SetRigVMPinDefault(Controller, FString::Printf(TEXT("%s.Item.Type"), *NodeName), TEXT("Bone"), OutFailureReason))
+    {
+        return false;
+    }
+    if (!SetRigVMPinDefault(Controller, FString::Printf(TEXT("%s.Space"), *NodeName), TEXT("GlobalSpace"), OutFailureReason))
+    {
+        return false;
+    }
+    if (!SetRigVMPinDefault(Controller, FString::Printf(TEXT("%s.bInitial"), *NodeName), TEXT("False"), OutFailureReason))
+    {
+        return false;
+    }
+    if (!SetRigVMPinDefault(Controller, FString::Printf(TEXT("%s.Value"), *NodeName), ExportTransformText(ExpectedGlobalTransform), OutFailureReason))
+    {
+        return false;
+    }
+    if (!SetRigVMPinDefault(Controller, FString::Printf(TEXT("%s.Weight"), *NodeName), TEXT("1.000000"), OutFailureReason))
+    {
+        return false;
+    }
+    if (!SetRigVMPinDefault(Controller, FString::Printf(TEXT("%s.bPropagateToChildren"), *NodeName), TEXT("True"), OutFailureReason))
+    {
+        return false;
+    }
+
+    return true;
+}
+
+FTransform BuildVehicleWheelExpectedTransform(
+    const FTransform& ReferenceGlobalTransform,
+    const bool bFrontAxle,
+    const double WheelRadiusCm,
+    const double DriveDistanceCm,
+    const double SteerDegrees)
+{
+    FTransform ExpectedGlobalTransform = ReferenceGlobalTransform;
+    const double SpinDegrees = FMath::RadiansToDegrees(DriveDistanceCm / WheelRadiusCm);
+    const FQuat SpinRotation(FVector::YAxisVector, FMath::DegreesToRadians(SpinDegrees));
+    const FQuat SteerRotation = bFrontAxle
+        ? FQuat(FVector::UpVector, FMath::DegreesToRadians(SteerDegrees))
+        : FQuat::Identity;
+    ExpectedGlobalTransform.SetRotation((SteerRotation * SpinRotation * ReferenceGlobalTransform.GetRotation()).GetNormalized());
+    ExpectedGlobalTransform.NormalizeRotation();
+    return ExpectedGlobalTransform;
+}
+
+bool AddControlRigVehicleFloatControl(
+    UControlRigBlueprint* ControlRigBlueprint,
+    const FName ControlName,
+    const FString& DisplayName,
+    const float DefaultValue,
+    const FLinearColor& ShapeColor,
+    const FTransform& ShapeTransform,
+    FString& OutFailureReason)
+{
+    if (!IsValid(ControlRigBlueprint))
+    {
+        OutFailureReason = TEXT("Control Rig Blueprint is unavailable for vehicle control authoring");
+        return false;
+    }
+
+    URigHierarchy* Hierarchy = ControlRigBlueprint->GetHierarchy();
+    URigHierarchyController* HierarchyController = ControlRigBlueprint->GetHierarchyController();
+    if (!IsValid(Hierarchy) || !IsValid(HierarchyController))
+    {
+        OutFailureReason = TEXT("Control Rig hierarchy or hierarchy controller was unavailable for vehicle control authoring");
+        return false;
+    }
+
+    const FRigElementKey ControlKey(ControlName, ERigElementType::Control);
+    if (Hierarchy->Contains(ControlKey))
+    {
+        OutFailureReason = FString::Printf(TEXT("Vehicle Control Rig control '%s' already exists"), *ControlName.ToString());
+        return false;
+    }
+
+    FRigControlSettings Settings;
+    Settings.AnimationType = ERigControlAnimationType::AnimationControl;
+    Settings.ControlType = ERigControlType::Float;
+    Settings.DisplayName = FName(*DisplayName);
+    Settings.PrimaryAxis = ERigControlAxis::X;
+    Settings.bShapeVisible = true;
+    Settings.ShapeVisibility = ERigControlVisibility::BasedOnSelection;
+    Settings.ShapeName = FName(TEXT("Default"));
+    Settings.ShapeColor = ShapeColor;
+
+    const FRigControlValue ControlValue = FRigControlValue::Make<float>(DefaultValue);
+    const FRigElementKey AddedControlKey = HierarchyController->AddControl(
+        ControlName,
+        FRigElementKey(),
+        Settings,
+        ControlValue,
+        FTransform::Identity,
+        ShapeTransform,
+        false,
+        false);
+    if (!AddedControlKey.IsValid() || Hierarchy->Find<FRigControlElement>(AddedControlKey) == nullptr)
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to add vehicle Control Rig float control '%s'"), *ControlName.ToString());
+        return false;
+    }
+
+    Hierarchy->SetControlValue(AddedControlKey, ControlValue, ERigControlValueType::Initial, false, false);
+    Hierarchy->SetControlValue(AddedControlKey, ControlValue, ERigControlValueType::Current, false, false);
+    Hierarchy->SetControlShapeTransform(AddedControlKey, ShapeTransform, true, false);
+    Hierarchy->SetControlShapeTransform(AddedControlKey, ShapeTransform, false, false);
+    return true;
+}
+
+bool AddVehicleControlGetterNode(
+    URigVMController* Controller,
+    const FName ControlName,
+    const FVector2D NodePosition,
+    URigVMUnitNode*& OutNode,
+    FString& OutFailureReason)
+{
+    OutNode = nullptr;
+    if (!IsValid(Controller))
+    {
+        OutFailureReason = TEXT("RigVM controller is unavailable for vehicle control getter authoring");
+        return false;
+    }
+
+    OutNode = Controller->AddUnitNode(
+        FRigUnit_GetControlFloat::StaticStruct(),
+        FRigUnit::GetMethodName(),
+        NodePosition,
+        FString::Printf(TEXT("Get_%s"), *ControlName.ToString()),
+        true,
+        false);
+    if (!IsValid(OutNode))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to add GetControlFloat node for vehicle control '%s'"), *ControlName.ToString());
+        return false;
+    }
+
+    const FString NodeName = OutNode->GetName();
+    return SetRigVMPinDefault(
+        Controller,
+        FString::Printf(TEXT("%s.Control"), *NodeName),
+        ControlName.ToString(),
+        OutFailureReason);
+}
+
+bool AuthorControlRigVehicleWheelSolve(
+    UControlRigBlueprint* ControlRigBlueprint,
+    const FReferenceSkeleton& RefSkeleton,
+    const double WheelRadiusCm,
+    const double DriveDistanceCm,
+    const double SteerDegrees,
+    FString& OutFailureReason)
+{
+    if (!IsValid(ControlRigBlueprint))
+    {
+        OutFailureReason = TEXT("Control Rig Blueprint is unavailable");
+        return false;
+    }
+    if (RefSkeleton.GetNum() <= 0)
+    {
+        OutFailureReason = TEXT("Vehicle wheel solve requires a non-empty source skeleton");
+        return false;
+    }
+    if (!FMath::IsFinite(WheelRadiusCm) || WheelRadiusCm <= UE_KINDA_SMALL_NUMBER)
+    {
+        OutFailureReason = FString::Printf(TEXT("Vehicle wheel radius must be finite and positive: %.6f"), WheelRadiusCm);
+        return false;
+    }
+    if (!FMath::IsFinite(DriveDistanceCm) || FMath::Abs(DriveDistanceCm) <= UE_KINDA_SMALL_NUMBER)
+    {
+        OutFailureReason = FString::Printf(TEXT("Vehicle drive distance must be finite and non-zero: %.6f"), DriveDistanceCm);
+        return false;
+    }
+    if (!FMath::IsFinite(SteerDegrees) || FMath::Abs(SteerDegrees) > 75.0)
+    {
+        OutFailureReason = FString::Printf(TEXT("Vehicle steer degrees must be finite and within +/-75 degrees: %.6f"), SteerDegrees);
+        return false;
+    }
+
+    FRigVMClient* RigVMClient = Cast<URigVMBlueprint>(ControlRigBlueprint)->GetRigVMClient();
+    if (RigVMClient == nullptr)
+    {
+        OutFailureReason = TEXT("Control Rig RigVM client is unavailable");
+        return false;
+    }
+
+    URigVMGraph* Model = RigVMClient->GetDefaultModel();
+    if (!IsValid(Model))
+    {
+        Model = RigVMClient->AddModel(TEXT("RigGraph"), true);
+    }
+    if (!IsValid(Model))
+    {
+        OutFailureReason = TEXT("Control Rig default RigVM model is unavailable");
+        return false;
+    }
+
+    URigVMController* Controller = RigVMClient->GetOrCreateController(Model);
+    if (!IsValid(Controller))
+    {
+        OutFailureReason = TEXT("Control Rig RigVM controller is unavailable");
+        return false;
+    }
+
+    URigVMUnitNode* BeginNode = FindUnitNodeByScriptStruct(Model, FRigUnit_BeginExecution::StaticStruct());
+    if (!IsValid(BeginNode))
+    {
+        BeginNode = Controller->AddUnitNode(FRigUnit_BeginExecution::StaticStruct(), FRigUnit::GetMethodName(), FVector2D::ZeroVector, FString(), true, false);
+    }
+    if (!IsValid(BeginNode))
+    {
+        OutFailureReason = TEXT("Failed to add Control Rig BeginExecution node");
+        return false;
+    }
+
+    const FName DriveControlName(TEXT("DriveDistanceCm"));
+    const FName SteerControlName(TEXT("SteerDegrees"));
+    if (!AddControlRigVehicleFloatControl(
+        ControlRigBlueprint,
+        DriveControlName,
+        TEXT("Drive Distance Cm"),
+        static_cast<float>(DriveDistanceCm),
+        FLinearColor(0.95f, 0.05f, 0.75f, 1.0f),
+        FTransform(FRotator::ZeroRotator, FVector(-110.0, -120.0, 85.0), FVector(1.25, 1.25, 1.25)),
+        OutFailureReason))
+    {
+        return false;
+    }
+    if (!AddControlRigVehicleFloatControl(
+        ControlRigBlueprint,
+        SteerControlName,
+        TEXT("Steer Degrees"),
+        static_cast<float>(SteerDegrees),
+        FLinearColor(0.20f, 0.95f, 1.0f, 1.0f),
+        FTransform(FRotator::ZeroRotator, FVector(110.0, -120.0, 85.0), FVector(1.25, 1.25, 1.25)),
+        OutFailureReason))
+    {
+        return false;
+    }
+
+    URigVMUnitNode* DriveGetterNode = nullptr;
+    if (!AddVehicleControlGetterNode(Controller, DriveControlName, FVector2D(260.0f, -160.0f), DriveGetterNode, OutFailureReason))
+    {
+        return false;
+    }
+    URigVMUnitNode* SteerGetterNode = nullptr;
+    if (!AddVehicleControlGetterNode(Controller, SteerControlName, FVector2D(260.0f, 30.0f), SteerGetterNode, OutFailureReason))
+    {
+        return false;
+    }
+
+    URigVMUnitNode* WheelDriveNode = Controller->AddUnitNode(
+        FRigUnit_CodexVehicleWheelDrive::StaticStruct(),
+        FRigUnit::GetMethodName(),
+        FVector2D(600.0f, -80.0f),
+        TEXT("CodexVehicleWheelDrive"),
+        true,
+        false);
+    if (!IsValid(WheelDriveNode))
+    {
+        OutFailureReason = TEXT("Failed to add Codex vehicle wheel drive RigVM node");
+        return false;
+    }
+
+    const URigVMPin* BeginExecutePin = BeginNode->FindExecutePin();
+    const URigVMPin* LastExecutePin = FindLastExecutePinInChain(BeginExecutePin);
+    const URigVMPin* WheelDriveExecutePin = WheelDriveNode->FindExecutePin();
+    if (!LastExecutePin || !WheelDriveExecutePin)
+    {
+        OutFailureReason = TEXT("Control Rig execute pins were unavailable for dynamic vehicle wheel drive graph");
+        return false;
+    }
+    if (!Controller->AddLink(LastExecutePin->GetPinPath(), WheelDriveExecutePin->GetPinPath(), true, false))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to link dynamic vehicle wheel drive graph from %s to %s"), *LastExecutePin->GetPinPath(), *WheelDriveExecutePin->GetPinPath());
+        return false;
+    }
+
+    const FString DriveGetterNodeName = DriveGetterNode->GetName();
+    const FString SteerGetterNodeName = SteerGetterNode->GetName();
+    const FString WheelDriveNodeName = WheelDriveNode->GetName();
+    if (!Controller->AddLink(
+        FString::Printf(TEXT("%s.FloatValue"), *DriveGetterNodeName),
+        FString::Printf(TEXT("%s.DriveDistanceCm"), *WheelDriveNodeName),
+        true,
+        false))
+    {
+        OutFailureReason = TEXT("Failed to link DriveDistanceCm control to the vehicle wheel drive node");
+        return false;
+    }
+    if (!Controller->AddLink(
+        FString::Printf(TEXT("%s.FloatValue"), *SteerGetterNodeName),
+        FString::Printf(TEXT("%s.SteerDegrees"), *WheelDriveNodeName),
+        true,
+        false))
+    {
+        OutFailureReason = TEXT("Failed to link SteerDegrees control to the vehicle wheel drive node");
+        return false;
+    }
+
+    struct FVehicleWheelSolveTarget
+    {
+        FName Bone;
+        bool bFrontAxle;
+    };
+
+    const FVehicleWheelSolveTarget WheelTargets[] = {
+        {FName(TEXT("Wheel_FL")), true},
+        {FName(TEXT("Wheel_FR")), true},
+        {FName(TEXT("Wheel_RL")), false},
+        {FName(TEXT("Wheel_RR")), false},
+    };
+
+    const double SpinDegrees = FMath::RadiansToDegrees(DriveDistanceCm / WheelRadiusCm);
+    TArray<FString> WheelNames;
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(WheelTargets); ++Index)
+    {
+        const FVehicleWheelSolveTarget& Target = WheelTargets[Index];
+        FTransform ReferenceGlobalTransform = FTransform::Identity;
+        if (!TryGetReferenceSkeletonComponentTransform(RefSkeleton, Target.Bone, ReferenceGlobalTransform))
+        {
+            OutFailureReason = FString::Printf(TEXT("Vehicle wheel solve target bone '%s' was not found in the source skeleton"), *Target.Bone.ToString());
+            return false;
+        }
+
+        const FTransform ExpectedGlobalTransform = BuildVehicleWheelExpectedTransform(
+            ReferenceGlobalTransform,
+            Target.bFrontAxle,
+            WheelRadiusCm,
+            DriveDistanceCm,
+            SteerDegrees);
+        const FString PinPrefix = Index == 0
+            ? TEXT("WheelFL")
+            : (Index == 1
+                ? TEXT("WheelFR")
+                : (Index == 2 ? TEXT("WheelRL") : TEXT("WheelRR")));
+        if (!SetRigVMPinDefault(Controller, FString::Printf(TEXT("%s.%s.Name"), *WheelDriveNodeName, *PinPrefix), Target.Bone.ToString(), OutFailureReason))
+        {
+            return false;
+        }
+        if (!SetRigVMPinDefault(Controller, FString::Printf(TEXT("%s.%s.Type"), *WheelDriveNodeName, *PinPrefix), TEXT("Bone"), OutFailureReason))
+        {
+            return false;
+        }
+        if (!SetRigVMPinDefault(Controller, FString::Printf(TEXT("%s.Reference%s"), *WheelDriveNodeName, *PinPrefix), ExportTransformText(ReferenceGlobalTransform), OutFailureReason))
+        {
+            return false;
+        }
+
+        WheelNames.Add(Target.Bone.ToString());
+        SetControlRigMetadataValue(ControlRigBlueprint, *FString::Printf(TEXT("CodexControlRigVehicleWheel%dBone"), Index), Target.Bone.ToString());
+        SetControlRigMetadataValue(ControlRigBlueprint, *FString::Printf(TEXT("CodexControlRigVehicleWheel%dAxle"), Index), Target.bFrontAxle ? TEXT("front") : TEXT("rear"));
+        SetControlRigMetadataValue(ControlRigBlueprint, *FString::Printf(TEXT("CodexControlRigVehicleWheel%dReferenceGlobalTransform"), Index), ExportTransformText(ReferenceGlobalTransform));
+        SetControlRigMetadataValue(ControlRigBlueprint, *FString::Printf(TEXT("CodexControlRigVehicleWheel%dExpectedGlobalTransform"), Index), ExportTransformText(ExpectedGlobalTransform));
+    }
+
+    if (!SetRigVMPinDefault(Controller, FString::Printf(TEXT("%s.WheelRadiusCm"), *WheelDriveNodeName), FString::Printf(TEXT("%.6f"), WheelRadiusCm), OutFailureReason))
+    {
+        return false;
+    }
+    if (!SetRigVMPinDefault(Controller, FString::Printf(TEXT("%s.Weight"), *WheelDriveNodeName), TEXT("1.000000"), OutFailureReason))
+    {
+        return false;
+    }
+    if (!SetRigVMPinDefault(Controller, FString::Printf(TEXT("%s.bPropagateToChildren"), *WheelDriveNodeName), TEXT("True"), OutFailureReason))
+    {
+        return false;
+    }
+
+    SetControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigSolveMode"), TEXT("vehicle_wheel_spin_steer"));
+    SetControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigVehicleWheelRadiusCm"), FString::Printf(TEXT("%.6f"), WheelRadiusCm));
+    SetControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigVehicleDriveDistanceCm"), FString::Printf(TEXT("%.6f"), DriveDistanceCm));
+    SetControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigVehicleSteerDegrees"), FString::Printf(TEXT("%.6f"), SteerDegrees));
+    SetControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigVehicleSpinDegrees"), FString::Printf(TEXT("%.6f"), SpinDegrees));
+    SetControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigVehicleWheelCount"), FString::FromInt(WheelNames.Num()));
+    SetControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigVehicleDynamicControls"), TEXT("true"));
+    SetControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigVehicleDriveControlName"), DriveControlName.ToString());
+    SetControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigVehicleSteerControlName"), SteerControlName.ToString());
+    SetControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigTargetBone"), FString::Join(WheelNames, TEXT(";")));
+    return true;
+}
+
 FName ChooseControlRigFixtureTargetBone(const FReferenceSkeleton& RefSkeleton, const FString& RequestedTargetBone)
 {
     if (!RequestedTargetBone.IsEmpty())
@@ -7398,6 +8166,9 @@ UControlRigBlueprint* AuthorControlRigBlueprintAsset(
     SolveMode.TrimStartAndEndInline();
     const bool bHasSolveMode = !SolveMode.IsEmpty();
     FVector TranslationOffset = FVector::ZeroVector;
+    double VehicleWheelRadiusCm = 34.0;
+    double VehicleDriveDistanceCm = 150.0;
+    double VehicleSteerDegrees = 28.0;
     bool bPropagateToChildren = true;
     Operation->TryGetBoolField(TEXT("propagate_to_children"), bPropagateToChildren);
     FString RequestedTargetBone;
@@ -7411,19 +8182,46 @@ UControlRigBlueprint* AuthorControlRigBlueprintAsset(
             return nullptr;
         }
         if (!SolveMode.Equals(TEXT("root-translation"), ESearchCase::IgnoreCase)
-            && !SolveMode.Equals(TEXT("bone-translation"), ESearchCase::IgnoreCase))
+            && !SolveMode.Equals(TEXT("bone-translation"), ESearchCase::IgnoreCase)
+            && !SolveMode.Equals(TEXT("vehicle-wheel-spin-steer"), ESearchCase::IgnoreCase)
+            && !SolveMode.Equals(TEXT("vehicle_wheel_spin_steer"), ESearchCase::IgnoreCase))
         {
-            OutFailureReason = FString::Printf(TEXT("Unsupported Control Rig solve_mode '%s'. Supported modes are root-translation and bone-translation."), *SolveMode);
+            OutFailureReason = FString::Printf(TEXT("Unsupported Control Rig solve_mode '%s'. Supported modes are root-translation, bone-translation, and vehicle-wheel-spin-steer."), *SolveMode);
             return nullptr;
         }
-        if (!TryReadVector3Field(Operation, TEXT("translation_offset"), TranslationOffset, OutFailureReason))
+        if (SolveMode.Equals(TEXT("root-translation"), ESearchCase::IgnoreCase)
+            || SolveMode.Equals(TEXT("bone-translation"), ESearchCase::IgnoreCase))
         {
-            return nullptr;
+            if (!TryReadVector3Field(Operation, TEXT("translation_offset"), TranslationOffset, OutFailureReason))
+            {
+                return nullptr;
+            }
+            if (SolveMode.Equals(TEXT("bone-translation"), ESearchCase::IgnoreCase) && RequestedTargetBone.IsEmpty())
+            {
+                OutFailureReason = TEXT("target_bone is required for Control Rig solve_mode bone-translation");
+                return nullptr;
+            }
         }
-        if (SolveMode.Equals(TEXT("bone-translation"), ESearchCase::IgnoreCase) && RequestedTargetBone.IsEmpty())
+        else
         {
-            OutFailureReason = TEXT("target_bone is required for Control Rig solve_mode bone-translation");
-            return nullptr;
+            Operation->TryGetNumberField(TEXT("vehicle_wheel_radius"), VehicleWheelRadiusCm);
+            Operation->TryGetNumberField(TEXT("vehicle_drive_distance"), VehicleDriveDistanceCm);
+            Operation->TryGetNumberField(TEXT("vehicle_steer_degrees"), VehicleSteerDegrees);
+            if (!FMath::IsFinite(VehicleWheelRadiusCm) || VehicleWheelRadiusCm <= UE_KINDA_SMALL_NUMBER)
+            {
+                OutFailureReason = FString::Printf(TEXT("vehicle_wheel_radius must be finite and positive: %.6f"), VehicleWheelRadiusCm);
+                return nullptr;
+            }
+            if (!FMath::IsFinite(VehicleDriveDistanceCm) || FMath::Abs(VehicleDriveDistanceCm) <= UE_KINDA_SMALL_NUMBER)
+            {
+                OutFailureReason = FString::Printf(TEXT("vehicle_drive_distance must be finite and non-zero: %.6f"), VehicleDriveDistanceCm);
+                return nullptr;
+            }
+            if (!FMath::IsFinite(VehicleSteerDegrees) || FMath::Abs(VehicleSteerDegrees) > 75.0)
+            {
+                OutFailureReason = FString::Printf(TEXT("vehicle_steer_degrees must be finite and within +/-75 degrees: %.6f"), VehicleSteerDegrees);
+                return nullptr;
+            }
         }
     }
     if (bIncludeControls && bModular)
@@ -7559,34 +8357,51 @@ UControlRigBlueprint* AuthorControlRigBlueprintAsset(
                 return nullptr;
             }
 
-            FName TargetBone = NAME_None;
-            if (SolveMode.Equals(TEXT("root-translation"), ESearchCase::IgnoreCase))
+            if (SolveMode.Equals(TEXT("vehicle-wheel-spin-steer"), ESearchCase::IgnoreCase)
+                || SolveMode.Equals(TEXT("vehicle_wheel_spin_steer"), ESearchCase::IgnoreCase))
             {
-                TargetBone = RefSkeleton.GetBoneName(0);
+                if (!AuthorControlRigVehicleWheelSolve(
+                    ControlRigBlueprint,
+                    RefSkeleton,
+                    VehicleWheelRadiusCm,
+                    VehicleDriveDistanceCm,
+                    VehicleSteerDegrees,
+                    OutFailureReason))
+                {
+                    return nullptr;
+                }
             }
             else
             {
-                TargetBone = FName(*RequestedTargetBone);
-            }
+                FName TargetBone = NAME_None;
+                if (SolveMode.Equals(TEXT("root-translation"), ESearchCase::IgnoreCase))
+                {
+                    TargetBone = RefSkeleton.GetBoneName(0);
+                }
+                else
+                {
+                    TargetBone = FName(*RequestedTargetBone);
+                }
 
-            FTransform ReferenceGlobalTransform = FTransform::Identity;
-            if (!TryGetReferenceSkeletonComponentTransform(RefSkeleton, TargetBone, ReferenceGlobalTransform))
-            {
-                OutFailureReason = FString::Printf(TEXT("Control Rig solve target bone '%s' was not found in source skeleton %s"), *TargetBone.ToString(), *SourceAssetPath);
-                return nullptr;
-            }
+                FTransform ReferenceGlobalTransform = FTransform::Identity;
+                if (!TryGetReferenceSkeletonComponentTransform(RefSkeleton, TargetBone, ReferenceGlobalTransform))
+                {
+                    OutFailureReason = FString::Printf(TEXT("Control Rig solve target bone '%s' was not found in source skeleton %s"), *TargetBone.ToString(), *SourceAssetPath);
+                    return nullptr;
+                }
 
-            FTransform ExpectedGlobalTransform = ReferenceGlobalTransform;
-            ExpectedGlobalTransform.SetLocation(ReferenceGlobalTransform.GetLocation() + TranslationOffset);
-            if (!AuthorControlRigExpectedSetTransformSolve(
-                ControlRigBlueprint,
-                TargetBone,
-                TranslationOffset,
-                ExpectedGlobalTransform,
-                bPropagateToChildren,
-                OutFailureReason))
-            {
-                return nullptr;
+                FTransform ExpectedGlobalTransform = ReferenceGlobalTransform;
+                ExpectedGlobalTransform.SetLocation(ReferenceGlobalTransform.GetLocation() + TranslationOffset);
+                if (!AuthorControlRigExpectedSetTransformSolve(
+                    ControlRigBlueprint,
+                    TargetBone,
+                    TranslationOffset,
+                    ExpectedGlobalTransform,
+                    bPropagateToChildren,
+                    OutFailureReason))
+                {
+                    return nullptr;
+                }
             }
             SetControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigSourceAsset"), SourceAssetPath);
         }
@@ -8267,6 +9082,428 @@ bool CreateFallbackLightmapUvLayout(FMeshDescription& MeshDescription, const int
     return TriangleIndex > 0;
 }
 
+USkeletalMesh* AuthorVehicleSkeletalMeshAsset(
+    const TSharedPtr<FJsonObject>& Operation,
+    IAssetRegistry& AssetRegistry,
+    FString& OutFailureReason)
+{
+    FString AssetPath;
+    if (!Operation->TryGetStringField(TEXT("asset_path"), AssetPath) || AssetPath.IsEmpty())
+    {
+        OutFailureReason = TEXT("create_vehicle_skeletal_mesh requires asset_path");
+        return nullptr;
+    }
+
+    bool bReplaceExisting = false;
+    Operation->TryGetBoolField(TEXT("replace_existing"), bReplaceExisting);
+
+    double NumberValue = 0.0;
+    float WheelRadius = 34.0f;
+    if (Operation->TryGetNumberField(TEXT("wheel_radius"), NumberValue))
+    {
+        WheelRadius = static_cast<float>(NumberValue);
+    }
+    WheelRadius = FMath::Clamp(WheelRadius, 16.0f, 80.0f);
+
+    float WheelWidth = 22.0f;
+    if (Operation->TryGetNumberField(TEXT("wheel_width"), NumberValue))
+    {
+        WheelWidth = static_cast<float>(NumberValue);
+    }
+    WheelWidth = FMath::Clamp(WheelWidth, 8.0f, 60.0f);
+
+    int32 WheelSides = 40;
+    if (Operation->TryGetNumberField(TEXT("wheel_sides"), NumberValue))
+    {
+        WheelSides = FMath::RoundToInt(NumberValue);
+    }
+    WheelSides = FMath::Clamp(WheelSides, 16, 96);
+
+    auto ResolveMaterial = [&AssetRegistry, &OutFailureReason](const FString& MaterialPath, UMaterialInterface* FallbackMaterial) -> UMaterialInterface*
+    {
+        if (MaterialPath.IsEmpty())
+        {
+            return FallbackMaterial;
+        }
+
+        FAssetData MaterialAssetData;
+        UMaterialInterface* Material = Cast<UMaterialInterface>(LoadAssetFromPath(AssetRegistry, MaterialPath, MaterialAssetData));
+        if (!IsValid(Material))
+        {
+            OutFailureReason = FString::Printf(TEXT("Material could not be loaded or is not a UMaterialInterface: %s"), *MaterialPath);
+            return nullptr;
+        }
+        return Material;
+    };
+
+    FString PaintMaterialPath;
+    Operation->TryGetStringField(TEXT("paint_material"), PaintMaterialPath);
+    FString TireMaterialPath;
+    Operation->TryGetStringField(TEXT("tire_material"), TireMaterialPath);
+    FString HubMaterialPath;
+    Operation->TryGetStringField(TEXT("hub_material"), HubMaterialPath);
+    FString TrimMaterialPath;
+    Operation->TryGetStringField(TEXT("trim_material"), TrimMaterialPath);
+
+    UMaterialInterface* DefaultMaterial = UMaterial::GetDefaultMaterial(MD_Surface);
+    UMaterialInterface* PaintMaterial = ResolveMaterial(PaintMaterialPath, DefaultMaterial);
+    if (!IsValid(PaintMaterial))
+    {
+        return nullptr;
+    }
+    UMaterialInterface* TireMaterial = ResolveMaterial(TireMaterialPath, DefaultMaterial);
+    if (!IsValid(TireMaterial))
+    {
+        return nullptr;
+    }
+    UMaterialInterface* HubMaterial = ResolveMaterial(HubMaterialPath, DefaultMaterial);
+    if (!IsValid(HubMaterial))
+    {
+        return nullptr;
+    }
+    UMaterialInterface* TrimMaterial = ResolveMaterial(TrimMaterialPath, HubMaterial);
+    if (!IsValid(TrimMaterial))
+    {
+        return nullptr;
+    }
+
+    UPackage* Package = nullptr;
+    UObject* ExistingObject = nullptr;
+    FString PackageName;
+    FString AssetName;
+    if (!PrepareAuthorPackage(AssetPath, bReplaceExisting, USkeletalMesh::StaticClass(), Package, ExistingObject, PackageName, AssetName, OutFailureReason))
+    {
+        return nullptr;
+    }
+
+    if (ExistingObject && bReplaceExisting)
+    {
+        if (!MoveExistingObjectAsideForReplacement(ExistingObject, AssetName, OutFailureReason))
+        {
+            return nullptr;
+        }
+        ExistingObject = nullptr;
+    }
+
+    USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(ExistingObject);
+    const bool bCreated = SkeletalMesh == nullptr;
+    if (SkeletalMesh == nullptr)
+    {
+        SkeletalMesh = NewObject<USkeletalMesh>(Package, FName(*AssetName), RF_Public | RF_Standalone | RF_Transactional);
+    }
+    if (!IsValid(SkeletalMesh))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to create skeletal mesh: %s"), *AssetPath);
+        return nullptr;
+    }
+
+    const FName RootBoneName(TEXT("Root"));
+    const FName BodyBoneName(TEXT("Body"));
+    const FName WheelFLBoneName(TEXT("Wheel_FL"));
+    const FName WheelFRBoneName(TEXT("Wheel_FR"));
+    const FName WheelRLBoneName(TEXT("Wheel_RL"));
+    const FName WheelRRBoneName(TEXT("Wheel_RR"));
+    const FName TailpipeBoneName(TEXT("Tailpipe"));
+
+    const FVector FrontAxle(118.0f, 0.0f, WheelRadius);
+    const FVector RearAxle(-118.0f, 0.0f, WheelRadius);
+    const float TrackHalf = 86.0f;
+    const FVector WheelFL(FrontAxle.X, -TrackHalf, FrontAxle.Z);
+    const FVector WheelFR(FrontAxle.X, TrackHalf, FrontAxle.Z);
+    const FVector WheelRL(RearAxle.X, -TrackHalf, RearAxle.Z);
+    const FVector WheelRR(RearAxle.X, TrackHalf, RearAxle.Z);
+    const FVector TailpipeLocation(-178.0f, -48.0f, 45.0f);
+
+    FReferenceSkeleton RefSkeleton;
+    {
+        FReferenceSkeletonModifier Modifier(RefSkeleton, nullptr);
+        Modifier.Add(FMeshBoneInfo(RootBoneName, RootBoneName.ToString(), INDEX_NONE), FTransform::Identity);
+        Modifier.Add(FMeshBoneInfo(BodyBoneName, BodyBoneName.ToString(), 0), FTransform::Identity);
+        Modifier.Add(FMeshBoneInfo(WheelFLBoneName, WheelFLBoneName.ToString(), 1), FTransform(FQuat::Identity, WheelFL));
+        Modifier.Add(FMeshBoneInfo(WheelFRBoneName, WheelFRBoneName.ToString(), 1), FTransform(FQuat::Identity, WheelFR));
+        Modifier.Add(FMeshBoneInfo(WheelRLBoneName, WheelRLBoneName.ToString(), 1), FTransform(FQuat::Identity, WheelRL));
+        Modifier.Add(FMeshBoneInfo(WheelRRBoneName, WheelRRBoneName.ToString(), 1), FTransform(FQuat::Identity, WheelRR));
+        Modifier.Add(FMeshBoneInfo(TailpipeBoneName, TailpipeBoneName.ToString(), 1), FTransform(FQuat::Identity, TailpipeLocation));
+    }
+
+    SkeletalMesh->Modify();
+    SkeletalMesh->ReleaseResources();
+    SkeletalMesh->GetImportedModel()->LODModels.Reset();
+    SkeletalMesh->SetNumSourceModels(0);
+    SkeletalMesh->SetRefSkeleton(RefSkeleton);
+    SkeletalMesh->CalculateInvRefMatrices();
+
+    USkeleton* Skeleton = Cast<USkeleton>(StaticFindObject(UObject::StaticClass(), Package, *(AssetName + TEXT("_Skeleton"))));
+    if (!IsValid(Skeleton))
+    {
+        Skeleton = NewObject<USkeleton>(Package, FName(*(AssetName + TEXT("_Skeleton"))), RF_Public | RF_Standalone | RF_Transactional);
+        FAssetRegistryModule::AssetCreated(Skeleton);
+    }
+    Skeleton->Modify();
+    SkeletalMesh->SetSkeleton(Skeleton);
+
+    FSkeletalMeshLODInfo& LODInfo = SkeletalMesh->AddLODInfo();
+    SkeletalMesh->GetImportedModel()->LODModels.Add(new FSkeletalMeshLODModel);
+    LODInfo.BuildSettings.bRecomputeNormals = false;
+    LODInfo.BuildSettings.bRecomputeTangents = false;
+    LODInfo.BuildSettings.bUseMikkTSpace = true;
+    LODInfo.BuildSettings.bComputeWeightedNormals = true;
+    LODInfo.BuildSettings.bUseHighPrecisionTangentBasis = true;
+    LODInfo.BuildSettings.bUseHighPrecisionSkinWeights = false;
+    LODInfo.BuildSettings.bUseFullPrecisionUVs = true;
+    LODInfo.BuildSettings.bRemoveDegenerates = true;
+    LODInfo.BuildSettings.BoneInfluenceLimit = 1;
+    LODInfo.ReductionSettings.NumOfTrianglesPercentage = 1.0f;
+    LODInfo.ReductionSettings.NumOfVertPercentage = 1.0f;
+    LODInfo.ReductionSettings.MaxNumOfTriangles = MAX_int32;
+    LODInfo.ReductionSettings.MaxNumOfVerts = MAX_int32;
+    LODInfo.ReductionSettings.BaseLOD = 0;
+    LODInfo.bAllowCPUAccess = true;
+
+    FMeshDescription* MeshDescription = SkeletalMesh->CreateMeshDescription(0);
+    if (MeshDescription == nullptr)
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to create skeletal mesh description: %s"), *AssetPath);
+        return nullptr;
+    }
+
+    FSkeletalMeshAttributes Attributes(*MeshDescription);
+    Attributes.Register();
+    TVertexAttributesRef<FVector3f> VertexPositions = Attributes.GetVertexPositions();
+    TVertexInstanceAttributesRef<FVector2f> VertexInstanceUVs = Attributes.GetVertexInstanceUVs();
+    TVertexInstanceAttributesRef<FVector4f> VertexInstanceColors = Attributes.GetVertexInstanceColors();
+    TPolygonGroupAttributesRef<FName> PolygonGroupMaterialSlotNames = Attributes.GetPolygonGroupMaterialSlotNames();
+    FSkinWeightsVertexAttributesRef SkinWeights = Attributes.GetVertexSkinWeights();
+    VertexInstanceUVs.SetNumChannels(2);
+
+    Attributes.ReserveNewBones(RefSkeleton.GetRawBoneNum());
+    FSkeletalMeshAttributes::FBoneNameAttributesRef BoneNames = Attributes.GetBoneNames();
+    FSkeletalMeshAttributes::FBoneParentIndexAttributesRef BoneParents = Attributes.GetBoneParentIndices();
+    FSkeletalMeshAttributes::FBonePoseAttributesRef BonePoses = Attributes.GetBonePoses();
+    for (int32 BoneIndex = 0; BoneIndex < RefSkeleton.GetRawBoneNum(); ++BoneIndex)
+    {
+        const FBoneID BoneID = Attributes.CreateBone();
+        BoneNames.Set(BoneID, RefSkeleton.GetBoneName(BoneIndex));
+        BoneParents.Set(BoneID, RefSkeleton.GetRawParentIndex(BoneIndex));
+        BonePoses.Set(BoneID, RefSkeleton.GetRefBonePose()[BoneIndex]);
+    }
+
+    const FName PaintSlotName(TEXT("VehicleAnimatedSubsurfacePaint"));
+    const FName TireSlotName(TEXT("VehicleTireRubber"));
+    const FName HubSlotName(TEXT("VehicleWheelMetal"));
+    const FName TrimSlotName(TEXT("VehicleGlassAndTrim"));
+    const FPolygonGroupID PaintGroup = MeshDescription->CreatePolygonGroup();
+    const FPolygonGroupID TireGroup = MeshDescription->CreatePolygonGroup();
+    const FPolygonGroupID HubGroup = MeshDescription->CreatePolygonGroup();
+    const FPolygonGroupID TrimGroup = MeshDescription->CreatePolygonGroup();
+    PolygonGroupMaterialSlotNames[PaintGroup] = PaintSlotName;
+    PolygonGroupMaterialSlotNames[TireGroup] = TireSlotName;
+    PolygonGroupMaterialSlotNames[HubGroup] = HubSlotName;
+    PolygonGroupMaterialSlotNames[TrimGroup] = TrimSlotName;
+
+    auto MakeBinding = [](const int32 BoneIndex) -> UE::AnimationCore::FBoneWeights
+    {
+        return UE::AnimationCore::FBoneWeights::Create({ UE::AnimationCore::FBoneWeight(BoneIndex, 1.0f) });
+    };
+    const UE::AnimationCore::FBoneWeights BodyBinding = MakeBinding(1);
+    const UE::AnimationCore::FBoneWeights WheelFLBinding = MakeBinding(2);
+    const UE::AnimationCore::FBoneWeights WheelFRBinding = MakeBinding(3);
+    const UE::AnimationCore::FBoneWeights WheelRLBinding = MakeBinding(4);
+    const UE::AnimationCore::FBoneWeights WheelRRBinding = MakeBinding(5);
+
+    auto AddVertex = [&](const FVector3f& Position, const UE::AnimationCore::FBoneWeights& Binding) -> FVertexID
+    {
+        const FVertexID VertexID = MeshDescription->CreateVertex();
+        VertexPositions[VertexID] = Position;
+        SkinWeights.Set(VertexID, Binding);
+        return VertexID;
+    };
+
+    auto AddTriangle = [&](
+        const FPolygonGroupID Group,
+        const FVertexID A,
+        const FVertexID B,
+        const FVertexID C,
+        const FLinearColor& Color)
+    {
+        FVertexInstanceID VertexInstanceIDs[3];
+        VertexInstanceIDs[0] = MeshDescription->CreateVertexInstance(A);
+        VertexInstanceIDs[1] = MeshDescription->CreateVertexInstance(B);
+        VertexInstanceIDs[2] = MeshDescription->CreateVertexInstance(C);
+        const FVector2f TriangleUvs[3] = { FVector2f(0.0f, 0.0f), FVector2f(1.0f, 0.0f), FVector2f(0.0f, 1.0f) };
+        for (int32 Index = 0; Index < 3; ++Index)
+        {
+            VertexInstanceUVs.Set(VertexInstanceIDs[Index], 0, TriangleUvs[Index]);
+            VertexInstanceUVs.Set(VertexInstanceIDs[Index], 1, TriangleUvs[Index]);
+            VertexInstanceColors[VertexInstanceIDs[Index]] = FVector4f(Color);
+        }
+        MeshDescription->CreateTriangle(Group, MakeConstArrayView(VertexInstanceIDs, 3));
+    };
+
+    auto AddBox = [&](
+        const FVector3f& Center,
+        const FVector3f& Extent,
+        const FPolygonGroupID Group,
+        const UE::AnimationCore::FBoneWeights& Binding,
+        const FLinearColor& Color)
+    {
+        const FVector3f C = Center;
+        const FVector3f E = Extent;
+        TArray<FVertexID> V;
+        V.Reserve(8);
+        V.Add(AddVertex(C + FVector3f(-E.X, -E.Y, -E.Z), Binding));
+        V.Add(AddVertex(C + FVector3f( E.X, -E.Y, -E.Z), Binding));
+        V.Add(AddVertex(C + FVector3f( E.X,  E.Y, -E.Z), Binding));
+        V.Add(AddVertex(C + FVector3f(-E.X,  E.Y, -E.Z), Binding));
+        V.Add(AddVertex(C + FVector3f(-E.X, -E.Y,  E.Z), Binding));
+        V.Add(AddVertex(C + FVector3f( E.X, -E.Y,  E.Z), Binding));
+        V.Add(AddVertex(C + FVector3f( E.X,  E.Y,  E.Z), Binding));
+        V.Add(AddVertex(C + FVector3f(-E.X,  E.Y,  E.Z), Binding));
+
+        AddTriangle(Group, V[0], V[2], V[1], Color);
+        AddTriangle(Group, V[0], V[3], V[2], Color);
+        AddTriangle(Group, V[4], V[5], V[6], Color);
+        AddTriangle(Group, V[4], V[6], V[7], Color);
+        AddTriangle(Group, V[1], V[2], V[6], Color);
+        AddTriangle(Group, V[1], V[6], V[5], Color);
+        AddTriangle(Group, V[0], V[4], V[7], Color);
+        AddTriangle(Group, V[0], V[7], V[3], Color);
+        AddTriangle(Group, V[2], V[3], V[7], Color);
+        AddTriangle(Group, V[2], V[7], V[6], Color);
+        AddTriangle(Group, V[0], V[1], V[5], Color);
+        AddTriangle(Group, V[0], V[5], V[4], Color);
+    };
+
+    auto AddWheel = [&](
+        const FVector& Center,
+        const UE::AnimationCore::FBoneWeights& Binding,
+        const FLinearColor& TireColor,
+        const FLinearColor& HubColor)
+    {
+        TArray<FVertexID> LeftRing;
+        TArray<FVertexID> RightRing;
+        LeftRing.Reserve(WheelSides);
+        RightRing.Reserve(WheelSides);
+        for (int32 Side = 0; Side < WheelSides; ++Side)
+        {
+            const float Angle = (static_cast<float>(Side) / static_cast<float>(WheelSides)) * UE_TWO_PI;
+            const float X = FMath::Cos(Angle) * WheelRadius;
+            const float Z = FMath::Sin(Angle) * WheelRadius;
+            LeftRing.Add(AddVertex(FVector3f(Center + FVector(X, -WheelWidth * 0.5f, Z)), Binding));
+            RightRing.Add(AddVertex(FVector3f(Center + FVector(X, WheelWidth * 0.5f, Z)), Binding));
+        }
+
+        const FVertexID LeftCenter = AddVertex(FVector3f(Center + FVector(0.0f, -WheelWidth * 0.54f, 0.0f)), Binding);
+        const FVertexID RightCenter = AddVertex(FVector3f(Center + FVector(0.0f, WheelWidth * 0.54f, 0.0f)), Binding);
+        for (int32 Side = 0; Side < WheelSides; ++Side)
+        {
+            const int32 NextSide = (Side + 1) % WheelSides;
+            AddTriangle(TireGroup, LeftRing[Side], RightRing[NextSide], RightRing[Side], TireColor);
+            AddTriangle(TireGroup, LeftRing[Side], LeftRing[NextSide], RightRing[NextSide], TireColor);
+            AddTriangle(HubGroup, LeftCenter, LeftRing[Side], LeftRing[NextSide], HubColor);
+            AddTriangle(HubGroup, RightCenter, RightRing[NextSide], RightRing[Side], HubColor);
+        }
+    };
+
+    MeshDescription->ReserveNewVertices(256 + WheelSides * 10);
+    MeshDescription->ReserveNewTriangles(360 + WheelSides * 16);
+    MeshDescription->ReserveNewVertexInstances((360 + WheelSides * 16) * 3);
+
+    AddBox(FVector3f(6.0f, 0.0f, 45.0f), FVector3f(184.0f, 70.0f, 12.0f), TrimGroup, BodyBinding, FLinearColor(0.035f, 0.034f, 0.048f, 1.0f));
+    AddBox(FVector3f(0.0f, 0.0f, 72.0f), FVector3f(172.0f, 64.0f, 34.0f), PaintGroup, BodyBinding, FLinearColor(0.28f, 0.00f, 0.42f, 1.0f));
+    AddBox(FVector3f(112.0f, 0.0f, 103.0f), FVector3f(56.0f, 58.0f, 8.0f), PaintGroup, BodyBinding, FLinearColor(0.34f, 0.00f, 0.52f, 1.0f));
+    AddBox(FVector3f(-112.0f, 0.0f, 104.0f), FVector3f(52.0f, 58.0f, 7.0f), PaintGroup, BodyBinding, FLinearColor(0.30f, 0.00f, 0.48f, 1.0f));
+    AddBox(FVector3f(18.0f, 0.0f, 111.0f), FVector3f(82.0f, 50.0f, 34.0f), PaintGroup, BodyBinding, FLinearColor(0.36f, 0.02f, 0.54f, 1.0f));
+    AddBox(FVector3f(92.0f, 0.0f, 126.0f), FVector3f(34.0f, 52.0f, 11.0f), TrimGroup, BodyBinding, FLinearColor(0.12f, 0.17f, 0.24f, 1.0f));
+    AddBox(FVector3f(-46.0f, 0.0f, 128.0f), FVector3f(44.0f, 52.0f, 11.0f), TrimGroup, BodyBinding, FLinearColor(0.09f, 0.13f, 0.20f, 1.0f));
+    AddBox(FVector3f(118.0f, -74.0f, 74.0f), FVector3f(50.0f, 9.0f, 20.0f), PaintGroup, BodyBinding, FLinearColor(0.32f, 0.00f, 0.50f, 1.0f));
+    AddBox(FVector3f(118.0f, 74.0f, 74.0f), FVector3f(50.0f, 9.0f, 20.0f), PaintGroup, BodyBinding, FLinearColor(0.32f, 0.00f, 0.50f, 1.0f));
+    AddBox(FVector3f(-118.0f, -74.0f, 74.0f), FVector3f(50.0f, 9.0f, 20.0f), PaintGroup, BodyBinding, FLinearColor(0.30f, 0.00f, 0.46f, 1.0f));
+    AddBox(FVector3f(-118.0f, 74.0f, 74.0f), FVector3f(50.0f, 9.0f, 20.0f), PaintGroup, BodyBinding, FLinearColor(0.30f, 0.00f, 0.46f, 1.0f));
+    AddBox(FVector3f(176.0f, -34.0f, 72.0f), FVector3f(4.0f, 20.0f, 9.0f), HubGroup, BodyBinding, FLinearColor(0.86f, 0.83f, 0.96f, 1.0f));
+    AddBox(FVector3f(176.0f, 34.0f, 72.0f), FVector3f(4.0f, 20.0f, 9.0f), HubGroup, BodyBinding, FLinearColor(0.86f, 0.83f, 0.96f, 1.0f));
+    AddBox(FVector3f(-176.0f, -34.0f, 72.0f), FVector3f(4.0f, 18.0f, 9.0f), TrimGroup, BodyBinding, FLinearColor(0.55f, 0.02f, 0.16f, 1.0f));
+    AddBox(FVector3f(-176.0f, 34.0f, 72.0f), FVector3f(4.0f, 18.0f, 9.0f), TrimGroup, BodyBinding, FLinearColor(0.55f, 0.02f, 0.16f, 1.0f));
+    AddBox(FVector3f(0.0f, -66.0f, 92.0f), FVector3f(124.0f, 4.0f, 8.0f), TrimGroup, BodyBinding, FLinearColor(0.06f, 0.08f, 0.12f, 1.0f));
+    AddBox(FVector3f(0.0f, 66.0f, 92.0f), FVector3f(124.0f, 4.0f, 8.0f), TrimGroup, BodyBinding, FLinearColor(0.06f, 0.08f, 0.12f, 1.0f));
+    AddBox(FVector3f(-168.0f, -48.0f, 45.0f), FVector3f(16.0f, 8.0f, 7.0f), TrimGroup, BodyBinding, FLinearColor(0.85f, 0.82f, 0.88f, 1.0f));
+    AddBox(FVector3f(-176.0f, -48.0f, 45.0f), FVector3f(6.0f, 13.0f, 11.0f), HubGroup, BodyBinding, FLinearColor(0.70f, 0.68f, 0.76f, 1.0f));
+    AddBox(FVector3f(-146.0f, 0.0f, 120.0f), FVector3f(18.0f, 69.0f, 8.0f), PaintGroup, BodyBinding, FLinearColor(0.31f, 0.00f, 0.50f, 1.0f));
+    AddBox(FVector3f(-166.0f, 0.0f, 132.0f), FVector3f(12.0f, 74.0f, 6.0f), TrimGroup, BodyBinding, FLinearColor(0.10f, 0.10f, 0.14f, 1.0f));
+
+    AddWheel(WheelFL, WheelFLBinding, FLinearColor(0.02f, 0.02f, 0.025f, 1.0f), FLinearColor(0.72f, 0.70f, 0.78f, 1.0f));
+    AddWheel(WheelFR, WheelFRBinding, FLinearColor(0.02f, 0.02f, 0.025f, 1.0f), FLinearColor(0.72f, 0.70f, 0.78f, 1.0f));
+    AddWheel(WheelRL, WheelRLBinding, FLinearColor(0.02f, 0.02f, 0.025f, 1.0f), FLinearColor(0.72f, 0.70f, 0.78f, 1.0f));
+    AddWheel(WheelRR, WheelRRBinding, FLinearColor(0.02f, 0.02f, 0.025f, 1.0f), FLinearColor(0.72f, 0.70f, 0.78f, 1.0f));
+
+    if (!CreateFallbackLightmapUvLayout(*MeshDescription, 0) || !CreateFallbackLightmapUvLayout(*MeshDescription, 1))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to write generated skeletal mesh UV atlas for %s"), *AssetPath);
+        return nullptr;
+    }
+
+    FStaticMeshOperations::ComputeTriangleTangentsAndNormals(*MeshDescription, 0.0f, *AssetName);
+    FStaticMeshOperations::ComputeTangentsAndNormals(*MeshDescription, EComputeNTBsFlags::Normals | EComputeNTBsFlags::Tangents);
+    FStaticMeshOperations::DetermineEdgeHardnessesFromVertexInstanceNormals(*MeshDescription);
+
+    auto MakeSkeletalMaterial = [](UMaterialInterface* Material, const FName SlotName) -> FSkeletalMaterial
+    {
+        FSkeletalMaterial SkeletalMaterial(Material, SlotName, SlotName);
+        SkeletalMaterial.UVChannelData = FMeshUVChannelInfo(1.0f);
+        return SkeletalMaterial;
+    };
+
+    TArray<FSkeletalMaterial> Materials;
+    Materials.Add(MakeSkeletalMaterial(PaintMaterial, PaintSlotName));
+    Materials.Add(MakeSkeletalMaterial(TireMaterial, TireSlotName));
+    Materials.Add(MakeSkeletalMaterial(HubMaterial, HubSlotName));
+    Materials.Add(MakeSkeletalMaterial(TrimMaterial, TrimSlotName));
+    SkeletalMesh->SetMaterials(Materials);
+    LODInfo.LODMaterialMap.Empty();
+
+    if (!SkeletalMesh->CommitMeshDescription(0))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to commit skeletal mesh description: %s"), *AssetPath);
+        return nullptr;
+    }
+
+    SkeletalMesh->SetHasVertexColors(true);
+#if WITH_EDITORONLY_DATA
+    SkeletalMesh->SetVertexColorGuid(FGuid::NewGuid());
+#endif
+    SkeletalMesh->GetMeshOnlySocketList().Reset();
+    USkeletalMeshSocket* TailpipeSocket = NewObject<USkeletalMeshSocket>(SkeletalMesh, TEXT("TailpipeSocket"));
+    TailpipeSocket->SocketName = TEXT("TailpipeSocket");
+    TailpipeSocket->BoneName = BodyBoneName;
+    TailpipeSocket->RelativeLocation = TailpipeLocation;
+    TailpipeSocket->RelativeRotation = FRotator(0.0f, 180.0f, 0.0f);
+    SkeletalMesh->GetMeshOnlySocketList().Add(TailpipeSocket);
+
+    Package->GetMetaData().SetValue(SkeletalMesh, TEXT("CodexAuthoringSource"), TEXT("ue_native_from_scratch_mesh_description"));
+    Package->GetMetaData().SetValue(SkeletalMesh, TEXT("CodexVehicleWheelBones"), TEXT("Wheel_FL;Wheel_FR;Wheel_RL;Wheel_RR"));
+    Package->GetMetaData().SetValue(SkeletalMesh, TEXT("CodexVehicleFrontWheelBones"), TEXT("Wheel_FL;Wheel_FR"));
+    Package->GetMetaData().SetValue(SkeletalMesh, TEXT("CodexVehicleRearWheelBones"), TEXT("Wheel_RL;Wheel_RR"));
+    Package->GetMetaData().SetValue(SkeletalMesh, TEXT("CodexVehicleWheelRadiusCm"), *FString::SanitizeFloat(WheelRadius));
+    Package->GetMetaData().SetValue(SkeletalMesh, TEXT("CodexVehicleTailpipeSocket"), TEXT("TailpipeSocket"));
+
+    Skeleton->MergeAllBonesToBoneTree(SkeletalMesh, false);
+    Skeleton->SetPreviewMesh(SkeletalMesh);
+    Skeleton->MarkPackageDirty();
+
+    SkeletalMesh->Build();
+    FAssetCompilingManager::Get().FinishAllCompilation();
+    SkeletalMesh->PostEditChange();
+    SkeletalMesh->InitResources();
+    SkeletalMesh->MarkPackageDirty();
+    Package->SetDirtyFlag(true);
+
+    if (bCreated)
+    {
+        FAssetRegistryModule::AssetCreated(SkeletalMesh);
+    }
+    return SkeletalMesh;
+}
+
 UStaticMesh* AuthorStaticMeshAsset(
     const TSharedPtr<FJsonObject>& Operation,
     IAssetRegistry& AssetRegistry,
@@ -8303,6 +9540,21 @@ UStaticMesh* AuthorStaticMeshAsset(
         Height = static_cast<float>(NumberValue);
     }
     Height = FMath::Clamp(Height, 20.0f, 2000.0f);
+
+    FString MeshProfile = TEXT("faceted-column");
+    Operation->TryGetStringField(TEXT("profile"), MeshProfile);
+    MeshProfile.TrimStartAndEndInline();
+    if (MeshProfile.IsEmpty())
+    {
+        MeshProfile = TEXT("faceted-column");
+    }
+    const bool bVfxFlameShardProfile = MeshProfile.Equals(TEXT("vfx-flame-shard"), ESearchCase::IgnoreCase);
+    const bool bVfxSparkStreakProfile = MeshProfile.Equals(TEXT("vfx-spark-streak"), ESearchCase::IgnoreCase);
+    if (!MeshProfile.Equals(TEXT("faceted-column"), ESearchCase::IgnoreCase) && !bVfxFlameShardProfile && !bVfxSparkStreakProfile)
+    {
+        OutFailureReason = FString::Printf(TEXT("Unsupported static mesh profile: %s"), *MeshProfile);
+        return nullptr;
+    }
 
     auto ResolveMaterial = [&AssetRegistry, &OutFailureReason](const FString& MaterialPath, UMaterialInterface* FallbackMaterial) -> UMaterialInterface*
     {
@@ -8390,19 +9642,52 @@ UStaticMesh* AuthorStaticMeshAsset(
     {
         float Z = 0.0f;
         float RadiusScale = 1.0f;
+        float RadiusXScale = 1.0f;
+        float RadiusYScale = 1.0f;
+        float OffsetX = 0.0f;
+        float OffsetY = 0.0f;
+        float TwistRadians = 0.0f;
         bool bAccentBand = false;
     };
 
-    const TArray<FRingSpec> Rings =
+    TArray<FRingSpec> Rings;
+    if (bVfxFlameShardProfile)
     {
-        { -Height * 0.50f, 0.68f, true },
-        { -Height * 0.44f, 0.92f, true },
-        { -Height * 0.30f, 1.00f, false },
-        {  Height * 0.18f, 1.00f, false },
-        {  Height * 0.32f, 0.82f, true },
-        {  Height * 0.44f, 0.72f, true },
-        {  Height * 0.50f, 0.58f, false }
-    };
+        Rings =
+        {
+            { -Height * 0.50f, 0.10f, 0.55f, 0.32f, -Radius * 0.04f, -Radius * 0.05f, 0.00f, true },
+            { -Height * 0.38f, 0.62f, 1.10f, 0.62f,  Radius * 0.18f, -Radius * 0.18f, 0.38f, true },
+            { -Height * 0.20f, 1.00f, 0.88f, 1.20f, -Radius * 0.24f,  Radius * 0.08f, 0.92f, false },
+            {  Height * 0.02f, 0.82f, 1.24f, 0.78f,  Radius * 0.30f,  Radius * 0.20f, 1.42f, false },
+            {  Height * 0.22f, 0.52f, 0.72f, 1.05f, -Radius * 0.10f, -Radius * 0.24f, 2.04f, false },
+            {  Height * 0.39f, 0.28f, 0.82f, 0.46f,  Radius * 0.10f,  Radius * 0.12f, 2.58f, true },
+            {  Height * 0.50f, 0.04f, 0.40f, 0.30f,  Radius * 0.02f,  Radius * 0.05f, 3.08f, true }
+        };
+    }
+    else if (bVfxSparkStreakProfile)
+    {
+        Rings =
+        {
+            { -Height * 0.50f, 0.04f, 0.70f, 0.35f, 0.0f, 0.0f, 0.00f, true },
+            { -Height * 0.42f, 0.46f, 1.00f, 0.32f, 0.0f, 0.0f, 0.48f, true },
+            { -Height * 0.04f, 0.34f, 0.64f, 0.44f, Radius * 0.06f, -Radius * 0.08f, 0.96f, false },
+            {  Height * 0.36f, 0.24f, 0.48f, 0.28f, -Radius * 0.04f, Radius * 0.04f, 1.32f, false },
+            {  Height * 0.50f, 0.03f, 0.58f, 0.26f, 0.0f, 0.0f, 1.80f, true }
+        };
+    }
+    else
+    {
+        Rings =
+        {
+            { -Height * 0.50f, 0.68f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, true },
+            { -Height * 0.44f, 0.92f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, true },
+            { -Height * 0.30f, 1.00f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, false },
+            {  Height * 0.18f, 1.00f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, false },
+            {  Height * 0.32f, 0.82f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, true },
+            {  Height * 0.44f, 0.72f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, true },
+            {  Height * 0.50f, 0.58f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, false }
+        };
+    }
 
     TArray<TArray<FVertexID>> RingVertices;
     RingVertices.SetNum(Rings.Num());
@@ -8416,17 +9701,20 @@ UStaticMesh* AuthorStaticMeshAsset(
         const float RingRadius = Radius * Rings[RingIndex].RadiusScale;
         for (int32 SideIndex = 0; SideIndex < SideCount; ++SideIndex)
         {
-            const float Angle = (static_cast<float>(SideIndex) / static_cast<float>(SideCount)) * UE_TWO_PI;
+            const float Angle = (static_cast<float>(SideIndex) / static_cast<float>(SideCount)) * UE_TWO_PI + Rings[RingIndex].TwistRadians;
             const FVertexID VertexID = MeshDescription.CreateVertex();
-            VertexPositions[VertexID] = FVector3f(FMath::Cos(Angle) * RingRadius, FMath::Sin(Angle) * RingRadius, Rings[RingIndex].Z);
+            VertexPositions[VertexID] = FVector3f(
+                Rings[RingIndex].OffsetX + FMath::Cos(Angle) * RingRadius * Rings[RingIndex].RadiusXScale,
+                Rings[RingIndex].OffsetY + FMath::Sin(Angle) * RingRadius * Rings[RingIndex].RadiusYScale,
+                Rings[RingIndex].Z);
             RingVertices[RingIndex].Add(VertexID);
         }
     }
 
     const FVertexID BottomCenter = MeshDescription.CreateVertex();
-    VertexPositions[BottomCenter] = FVector3f(0.0f, 0.0f, Rings[0].Z);
+    VertexPositions[BottomCenter] = FVector3f(Rings[0].OffsetX, Rings[0].OffsetY, Rings[0].Z);
     const FVertexID TopCenter = MeshDescription.CreateVertex();
-    VertexPositions[TopCenter] = FVector3f(0.0f, 0.0f, Rings.Last().Z);
+    VertexPositions[TopCenter] = FVector3f(Rings.Last().OffsetX, Rings.Last().OffsetY, Rings.Last().Z);
 
     auto MakeTriangle = [&MeshDescription, &VertexInstanceUVs, &VertexInstanceColors](
         const FPolygonGroupID Group,
@@ -8915,6 +10203,10 @@ TSharedRef<FJsonObject> AuthorAssets(const TSharedPtr<FJsonObject>& Request, con
         {
             AuthoredAsset = AuthorStaticMeshAsset(Operation, AssetRegistry, FailureReason);
         }
+        else if (OperationName == TEXT("create_vehicle_skeletal_mesh"))
+        {
+            AuthoredAsset = AuthorVehicleSkeletalMeshAsset(Operation, AssetRegistry, FailureReason);
+        }
         else if (OperationName == TEXT("create_material"))
         {
             AuthoredAsset = AuthorMaterialAsset(Operation, FailureReason);
@@ -8926,6 +10218,10 @@ TSharedRef<FJsonObject> AuthorAssets(const TSharedPtr<FJsonObject>& Request, con
         else if (OperationName == TEXT("create_widget_blueprint"))
         {
             AuthoredAsset = AuthorWidgetBlueprintAsset(Operation, FailureReason);
+        }
+        else if (OperationName == TEXT("create_vehicle_showcase_blueprint"))
+        {
+            AuthoredAsset = AuthorVehicleShowcaseBlueprintAsset(Operation, AssetRegistry, FailureReason);
         }
         else if (OperationName == TEXT("create_niagara_system"))
         {
