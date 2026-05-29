@@ -22,8 +22,17 @@ internal static class Program
             new("UEFN packet selector aliases stay stable", UefnPacketSelectorAliasesStayStable),
             new("Game asset path rule accepts only /Game package paths", GameAssetPathRuleIsNarrow),
             new("Golden CLI characterization covers the dispatch surface", GoldenCliCharacterization.CoversCommandDispatch),
+            new("Safety refusal gates reject adversarial CLI fixtures", SafetyRefusalTests.RefusalGatesRejectAdversarialFixtures),
             new("Runtime JSON contracts round-trip through typed fixtures", JsonContractRoundTripTests.RoundTripFixtures)
         };
+
+        var filter = Environment.GetEnvironmentVariable("CODEX_TEST_FILTER");
+        if (!string.IsNullOrWhiteSpace(filter))
+        {
+            tests = tests
+                .Where(test => test.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+        }
 
         var failures = new List<string>();
         foreach (var test in tests)

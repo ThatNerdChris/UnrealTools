@@ -23,7 +23,7 @@ internal static class GoldenCliCharacterization
         string ExpectedHash,
         Action<FixtureWorkspace>? Arrange = null);
 
-    private sealed record ProcessResult(int ExitCode, string StandardOutput, string StandardError);
+    internal sealed record ProcessResult(int ExitCode, string StandardOutput, string StandardError);
 
     public static void CoversCommandDispatch()
     {
@@ -205,7 +205,7 @@ internal static class GoldenCliCharacterization
         }
     }
 
-    private static ProcessResult RunCli(FixtureWorkspace fixture, string[] args)
+    internal static ProcessResult RunCli(FixtureWorkspace fixture, string[] args)
     {
         var psi = fixture.CliProcessStartInfo();
         foreach (var arg in args)
@@ -352,7 +352,7 @@ internal static class GoldenCliCharacterization
         return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
     }
 
-    private sealed class FixtureWorkspace : IDisposable
+    internal sealed class FixtureWorkspace : IDisposable
     {
         private readonly bool ownsDirectory;
 

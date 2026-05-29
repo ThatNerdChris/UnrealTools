@@ -187,7 +187,7 @@ internal static class FakeExternalTool
                 ["asset_class"] = "StaticMesh",
                 ["source_file"] = sourceFile,
                 ["destination_file"] = Path.Combine(destinationRoot, $"{stem}.uasset"),
-                ["requires_external_provenance"] = false
+                ["requires_external_provenance"] = asset.Contains("NeedsProvenance", StringComparison.OrdinalIgnoreCase)
             });
         }
 
