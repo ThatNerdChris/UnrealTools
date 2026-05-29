@@ -115,7 +115,7 @@ internal static class GoldenCliCharacterization
             Case("plan", f => ["plan", "--asset", "/Game/Fixture/SM_Test", "--timeout-seconds", "5"]),
             Case("approve", f => ["approve", "--packet", f.CreateApprovalPacket(approved: false)]),
             Case("export", f => ["export", "--packet", f.CreateApprovalPacket(approved: true), "--timeout-seconds", "5"]),
-            Case("verify-uefn", f => ["verify-uefn", "--asset", "/Game/Fixture/SM_Test", "--runtime", "pending", "--timeout-seconds", "1"]),
+            Case("verify-uefn", f => ["verify-uefn", "--asset", "/Game/Fixture/SM_Test", "--runtime", "staging-integrity", "--timeout-seconds", "1"]),
             Case("rollback", f => ["rollback", "--manifest", f.CreateRollbackManifest()]),
             Case("quarantine", f => ["quarantine", "add", "--file", f.CreateDownloadedAsset(), "--source-url", "https://example.test/fixture.png", "--license", "CC0-1.0", "--attribution", "Codex fixture"])
         ];
@@ -127,14 +127,14 @@ internal static class GoldenCliCharacterization
     {
         ["discover"] = "e0904c78c7f3d8ce941b95b6bbc6ce6654fe8cacfa06067f370751cbd8ae259c",
         ["init"] = "4f9bbf2b89e9d568cc55cc446b2607609872776359657441a0fff231fbd8c2c8",
-        ["prepare-uefn-bridge"] = "032c11c905f3fa5193a774625d8ce1f3b7fa86f2359eadd051845712d53cbe3c",
-        ["uefn-bridge-command"] = "8742c8f5dddcc48ce93b8f2b15e251b99d7e0d48c9d406b8264daddc23588c91",
-        ["uefn-readiness"] = "579f0a840e88889ab26a3148b35308b407cb24333b4e3b08a18276676c3c9de2",
-        ["uefn-python-mode"] = "ace8e56afee84603e85720af3263dc1b5c867c1472e71500bbb93999d154b27b",
+        ["prepare-uefn-bridge"] = "78daea70152cc9c14346e7eface2a70385b6dae55bbd64c3ce837e1c24aa80e6",
+        ["uefn-bridge-command"] = "788332e87773673a5eb363e5dad899bb2bce36762c9546a0efa2cf2b28932b88",
+        ["uefn-readiness"] = "e559ed673eac27ad1bbeb6f278123caca8b594cee8330254f8a37e96486f33ec",
+        ["uefn-python-mode"] = "d4652370aa94279110775c9aa97b66c611c3f166c3653de5d291fb5b35fafa78",
         ["crash-status"] = "86649ed9f67ac9ffac3e171f23ce1491db390f0532c687dc4dc4c51aa3f20eec",
-        ["builddoc-audit"] = "696daa0c16eb784aa1d4d76146a641e5bb12599f98282884f3413cbd34cbe1ed",
+        ["builddoc-audit"] = "55bb215944299c67b51b0bdff806ebb2447af200a3a3ec9c15799fec554d6f31",
         ["ue5-production-audit"] = "69c3b7de69992ff07ff28d7e0a607d96fc3b42850522c961bbc2923579dd76a7",
-        ["uefn-export-audit"] = "7a0ba5f580a9eee798df409191572f018aba0cf7e529ef6af41ef4470eab80e7",
+        ["uefn-export-audit"] = "2461d3c747b877ed4a7e7272d5a240884ff42eceb5fb4cc9ce52321452847d71",
         ["ue5-editor-inspect"] = "ff871b12b9f0f32f8db3d6ca33e68af84fac4a555f4d6c74403de143a19b3d8e",
         ["archive-crashes"] = "4ac96137745b4aa7fda0fbe1ea486ac826a727dc155fcb871ffb6d0d1484bbb7",
         ["restore-crashes"] = "6eddb4feed2728221ca1c44123d3c95b34dc28c935c03861bfdc4e8af8e272bb",
@@ -160,10 +160,10 @@ internal static class GoldenCliCharacterization
         ["repair-static-mesh"] = "043f6d1f4d5fb8e87b8862fdcd41bde4eef955595eacd409443f187811e99a3a",
         ["repair-texture"] = "c17c5db156be6f7df5e18618e07b21382fcfc26dec1ce8266793edc6684b5b1e",
         ["repair-audio"] = "670a321fcaf456d3b293789ec3b0728692aa7b3d3a05a5925edda9f123394231",
-        ["plan"] = "1e860611d27785ab4056328d5ea993e712f3c15978e71668190e7b5f0c14bbfe",
+        ["plan"] = "f37090b33ff26de0ab68eaff7ed2232c47d5f9e39b23defc975efa41745892c0",
         ["approve"] = "b57f89d9c78a8f6056d78bd481f756966e84dc04d1b9d292ba7119b27417afe6",
         ["export"] = "9264d668ae6bdb93894c85a574bf55444de4a6c07361c240c239df3e09f58061",
-        ["verify-uefn"] = "dad7dde6f22caa1420db41290ded805cc85ecc99b70dc13a912aaa6a39fbb266",
+        ["verify-uefn"] = "7292c6e350c2debcd73355869a6cd19e8d0584a8cdc9a6c489edf3e4500f88ba",
         ["rollback"] = "e5d27651c1ddc1d48725f78c1400ce669c3ed69a92fa438e17bbd9176e7cbd4a",
         ["quarantine"] = "73dfc499c5608dc970d75c2e0d87b29d59f3342eb265e6708eb54c9acf09e7e1"
     };

@@ -19,7 +19,11 @@ internal static partial class Program
     {
         var generatedAtUtc = DateTimeOffset.UtcNow;
         var id = $"{generatedAtUtc:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
-        var reportPath = Path.Combine(StateRoot(), "reports", $"BuildDocAudit-{id}.json");
+        var requestedReportPath = Get(options, "report-path");
+        var reportPath = string.IsNullOrWhiteSpace(requestedReportPath)
+            ? Path.Combine(StateRoot(), "reports", $"BuildDocAudit-{id}.json")
+            : Path.GetFullPath(requestedReportPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(reportPath) ?? StateRoot());
 
         var requirements = new BuildDocAuditRequirement[]
         {
@@ -203,7 +207,7 @@ internal static partial class Program
                 "yes",
                 "yes",
                 "passed",
-                "Export writes are proven at the host filesystem/package level with hash-backed UEFN Content evidence. UEFN runtime package load is optional diagnostics, not a production gate for this project scope.",
+                "Export writes prove host filesystem staging only. Any claim that assets are registered or visible in UEFN requires the separate reflection, Asset Registry, or CmdLink Asset Registry verifier; full UObject load and publishability remain unclaimed.",
                 [
                     ".codexuefn/packets/20260524141504-896254dd0.json",
                     ".codexuefn/reports/ExecuteExport-20260525001133-8c8f9a9ca.json",
@@ -216,7 +220,7 @@ internal static partial class Program
                 "yes",
                 "yes",
                 "passed",
-                "This is the complete in-scope UEFN requirement: host-level package migration into the real configured UEFN Content directory, dependency closure, rollback manifest, and post-export hash/size evidence.",
+                "Tier 1 host staging integrity requirement: host-level package migration into the real configured UEFN Content directory, dependency closure, rollback manifest, and post-export hash/size evidence. This does not prove UEFN ingestion or publishability.",
                 [
                     "latest-report:UefnExportAudit;status=passed;mode=uefn_export_audit",
                     ".codexuefn/reports/ExecuteExport-20260524172712-4611b8dfa.json",
@@ -225,12 +229,12 @@ internal static partial class Program
                     "skills/uefn_export_import/SKILL.md"
                 ]),
             new(
-                "uefn_export_only_scope",
-                "UEFN scope is limited to exporting UE5-created packages into the configured UEFN project Content directory with reliable host evidence",
+                "uefn_tiered_verification_scope",
+                "UEFN verification is tiered: host staging integrity, UEFN platform-aligned visibility, and optional best-effort remote load evidence when UEFN advertises it",
                 "yes",
                 "yes",
                 "passed",
-                    "UEFN runtime package load, Python bridge activation, live AssetRegistry reflection, memory calculation, moderation, and publishing are outside the final production gate. The required proof is now export-only: approved packets, real UE-side migration, current files under the configured UEFN Content root, SHA-256/size match, no unapproved skipped conflicts, and rollback evidence.",
+                    "Tier 1 proves only current files under the configured UEFN Content root with recorded SHA-256/size evidence. Tier 2 proves registered or visible project packages through reflection, generated Asset Registry cache, or live CmdLink Asset Registry. Python load_asset, loaded UObject pointers, memory calculation, moderation, and publishing are not claimed unless a current report proves that exact gate.",
                 [
                     "latest-report:UefnExportAudit;status=passed;mode=uefn_export_audit",
                     "latest-report:CrashStatus",
@@ -254,7 +258,7 @@ internal static partial class Program
                 "yes",
                 "yes",
                 "passed",
-                    "Representative real smoke gates exist and pass for the implemented production gates, including UE5 commandlet/live-editor paths and export-only UEFN host evidence. Optional historical UEFN reflection, Asset Registry cache, and CmdLink diagnostics remain useful for investigation but are not required for production readiness under the current export-only UEFN scope.",
+                    "Representative real smoke gates exist and pass for UE5 commandlet/live-editor paths, host staging integrity, and platform-aligned UEFN visibility through reflection, Asset Registry, and CmdLink evidence. These gates do not claim Python load_asset, memory calculation, moderation, or publishing.",
                 [
                     "scripts/run-real-smoke.ps1",
                     "latest-report:UefnExportAudit;status=passed;mode=uefn_export_audit",
@@ -289,11 +293,11 @@ internal static partial class Program
                 ]),
             new(
                 "out_of_scope_boundaries",
-                "Out-of-scope boundaries: no autonomous full level design, no Verse device authoring, no unapproved live UEFN edits, no external DCC dependency, no UEFN runtime package-load or publishing requirement",
+                "Out-of-scope boundaries: no autonomous full level design, no Verse device authoring, no unapproved live UEFN edits, no external DCC dependency, no UEFN UObject load or publishing requirement",
                 "yes",
                 "yes",
                 "passed",
-                "UEFN is in scope only as an export destination for UE5-created assets. UEFN Python/load_asset, live project ingestion, memory calculation, moderation, publishing, and Creator Portal checks are explicitly out of scope.",
+                "UEFN is in scope as an export destination and for platform-aligned package visibility evidence. UEFN Python/load_asset, loaded UObject pointers, memory calculation, moderation, publishing, and Creator Portal checks are explicitly out of scope unless a current report proves that exact gate.",
                 [
                     "BuildDoc.md",
                     "docs/uefn-publish-validation-boundary.md"

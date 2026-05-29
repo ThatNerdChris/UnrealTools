@@ -1180,16 +1180,11 @@ internal static partial class Program
     private static string UefnVerificationBridgeMode(string runtime)
         => runtime switch
         {
-            "commandlet" => "python_script_commandlet",
-            "http-bridge" => "live_editor_http_tick_bridge",
+            "staging-integrity" => "host_staging_integrity",
             "reflection" => "uefn_generated_verse_asset_reflection",
             "asset-registry" => "uefn_generated_asset_registry_cache",
             "cmdlink-asset-registry" => "live_editor_cmdlink_asset_registry",
             "remote" => "existing_editor_remote_execution",
-            "editor-script" => "editor_execute_python_script",
-            "startup" => "project_startup_init_unreal_ue_pythonpath",
-            "pending" => "project_startup_pending_json_init_unreal",
-            "pending-status" => "project_startup_pending_status",
             _ => runtime
         };
 

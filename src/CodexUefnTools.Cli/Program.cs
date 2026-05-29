@@ -148,10 +148,10 @@ internal static partial class Program
             {
                 "discover" => Discover(),
                 "init" => Init(options),
-                "prepare-uefn-bridge" => PrepareUefnBridge(options),
-                "uefn-bridge-command" => UefnBridgeCommand(options),
-                "uefn-readiness" => UefnReadiness(options),
-                "uefn-python-mode" => UefnPythonMode(options),
+                "prepare-uefn-bridge" => RetiredUefnBridgeCommand("prepare-uefn-bridge", options),
+                "uefn-bridge-command" => RetiredUefnBridgeCommand("uefn-bridge-command", options),
+                "uefn-readiness" => RetiredUefnBridgeCommand("uefn-readiness", options),
+                "uefn-python-mode" => RetiredUefnBridgeCommand("uefn-python-mode", options),
                 "crash-status" => CrashStatus(options),
                 "builddoc-audit" => BuildDocAudit(options),
                 "ue5-production-audit" => Ue5ProductionAudit(options),
@@ -203,18 +203,13 @@ Codex UEFN Tools
 Commands:
   discover
   init --sandbox <project.uproject> --uefn <project.uefnproject>
-  prepare-uefn-bridge
-  uefn-bridge-command [--json]
-  uefn-readiness [--require-pending-pass] [--pending-path <path>]
-  uefn-python-mode [--json] [--backup-only] [--dry-run] [--set-restrictive-mode true|false] [--set-save-restrictive-mode true|false] [--set-lifecycle-dynamic true|false] [--restore <backup-report-or-ini>] [--allow-running-editor-write]
-      Guarded diagnostic for UEFN local Valkyrie Python mode settings and the Engine.Python.IsPythonLifeCycleDynamic cvar. It backs up touched config files before any mutation and never treats a settings change as package-load proof; rerun uefn-readiness after reopening UEFN.
   crash-status
-  builddoc-audit [--json]
+  builddoc-audit [--json] [--report-path <path>]
       Emits a BuildDoc requirement truth table from current evidence and exits nonzero until every major requirement is fully proven or explicitly documented as unavailable.
   ue5-production-audit [--json]
       UE5-only production readiness gate for import, edit/repair, material, Control Rig, Niagara, observation, validation, and crash evidence. UEFN ingestion, bridge, and publishing limits are excluded.
-  uefn-export-audit [--packet <packet-id-or-path|latest|all-exported-current-hash-backed>] [--json] [--allow-skipped-conflicts]
-      Export-only UEFN gate. Verifies approved UE5-created packages were exported into the configured UEFN Content directory with current host file, SHA-256/size, rollback, and conflict evidence. It does not require UEFN runtime package load, Python, publishing, memory calculation, or moderation.
+  uefn-export-audit [--packet <packet-id-or-path|latest|all-exported-current-hash-backed>] [--json] [--allow-skipped-conflicts] [--report-path <path>]
+      Tier 1 UEFN staging-integrity gate. Verifies approved UE5-created packages were exported into the configured UEFN Content directory with current host file, SHA-256/size, rollback, and conflict evidence. It does not prove UEFN ingestion, package load, publishing, memory calculation, or moderation.
   ue5-editor-inspect --asset /Game/Path/Asset [--asset /Game/Other/Asset] [--restart-editor] [--timeout-seconds n] [--json]
       Opens the real UE5 project visibly, syncs the Content Browser to the requested assets, opens their editors, arranges preview actors in the current level where possible, enables future Python remote execution, and writes screenshots/evidence for Codex review.
   archive-crashes [--dry-run] [--include-diagnostics] [--json]
@@ -254,12 +249,12 @@ Commands:
       ask is the default. If target UEFN files already exist, the packet reports an overwrite decision prompt and approval must answer --overwrite YES or --overwrite NO.
   approve --packet <packet-id-or-path> [--overwrite YES|NO] [--allow-waivers] [--acknowledge-uefn-validation-required for legacy manual-required packets]
   export --packet <packet-id-or-path>
-  verify-uefn --asset /Game/Path/Asset [--asset /Game/Other/Asset] [--packet <packet-id-or-path|latest|all-exported|all-exported-current-content|all-exported-current-hash-backed>] [--packet <another-packet>] [--runtime auto|http-bridge|remote|reflection|asset-registry|cmdlink-asset-registry|manual|pending|pending-status|editor-script|startup|commandlet] [--timeout-seconds n] [--allow-unstable-uefn-launch for fresh UEFN diagnostics]
-      auto uses a live UEFN HTTP verification bridge when it is running, then Python remote execution when available; otherwise it queues a manual/live bridge request without launching UEFN.
+  verify-uefn --asset /Game/Path/Asset [--asset /Game/Other/Asset] [--packet <packet-id-or-path|latest|all-exported|all-exported-current-content|all-exported-current-hash-backed>] [--packet <another-packet>] [--runtime auto|staging-integrity|remote|reflection|asset-registry|cmdlink-asset-registry] [--timeout-seconds n]
+      auto uses the live CmdLink Asset Registry when a UEFN editor is already running; otherwise it reports host staging integrity only. Host staging integrity proves files are present under the configured UEFN Content root with expected SHA-256/size, not UEFN ingestion.
       reflection reads UEFN's generated Verse asset reflection digest and snapshot for the open project and fails closed for packages that UEFN does not reflect. all-exported-current-content filters broad exported history to files that currently exist under the configured UEFN Content path. all-exported-current-hash-backed additionally requires post-export SHA-256/size evidence before selecting a current file.
       asset-registry reads UEFN's current-session generated Asset Registry cache and requires current-session project mount/open log evidence before package checks. It fails closed unless selected package paths are indexed and either nearby class metadata is indexed or the matching UEFN Content .uasset is still hash-backed and contains expected class metadata. It also records Verse reflection/type-generation and native validator registration evidence, but this is still not full Python load_asset behavior.
       cmdlink-asset-registry asks the live UEFN editor's native AssetRegistry.GetByName console command through CmdLink for FAssetData on the mounted project package path. It proves live project registry presence and class identity without starting Python, publishing, or claiming UObject load.
-      editor-script, startup, and commandlet are explicit diagnostic runtimes only and require --allow-unstable-uefn-launch before starting a closed UEFN process. Use --runtime pending-status [--wait-seconds n] [--poll-seconds n] to inspect the queued bridge result.
+      remote is optional best-effort only. It runs only against an already advertised Python remote-execution node and otherwise remains not proven.
   rollback --manifest <rollback-id-or-path>
   quarantine add --file <downloaded-asset> [--source-url <url>] [--license <text>] [--attribution <text>]
 """);
@@ -280,6 +275,30 @@ Commands:
     private static int Fail(string message)
     {
         Console.Error.WriteLine(message);
+        return 1;
+    }
+
+    private static int RetiredUefnBridgeCommand(string command, Dictionary<string, List<string>> options)
+    {
+        const string message = "Retired UEFN Python bridge command. Use verify-uefn --runtime staging-integrity for host file integrity, --runtime reflection or --runtime asset-registry for UEFN-generated visibility, --runtime cmdlink-asset-registry for live native Asset Registry evidence, or --runtime remote only when an already-open UEFN editor advertises a Python remote node.";
+        if (Has(options, "json"))
+        {
+            var report = new JsonObject
+            {
+                ["schemaVersion"] = "1.0.0",
+                ["tool"] = "CodexUefnTools.Cli",
+                ["command"] = command,
+                ["status"] = "retired",
+                ["proves_uefn_ingestion"] = false,
+                ["replacement_runtimes"] = new JsonArray("staging-integrity", "reflection", "asset-registry", "cmdlink-asset-registry", "remote"),
+                ["message"] = message
+            };
+            Console.WriteLine(report.ToJsonString(JsonOptions));
+        }
+        else
+        {
+            Console.Error.WriteLine(message);
+        }
         return 1;
     }
 

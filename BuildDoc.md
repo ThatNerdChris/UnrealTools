@@ -212,11 +212,11 @@ Every asset type should have the validators needed for that domain. If a validat
 
 Unknown should never silently become pass.
 
-Validation should cover the relevant asset domains, including UE5 asset validity, export-only UEFN content-path compatibility, import success, dependencies, materials, textures, meshes, UVs, lightmaps, collision, LODs, skeletons, weights, deformation, animation, Control Rig, Niagara, audio, widgets/UI, downloaded asset quarantine, export packets, stale approvals, rollback, and path safety.
+Validation should cover the relevant asset domains, including UE5 asset validity, UEFN host staging integrity, UEFN platform-aligned visibility where available, import success, dependencies, materials, textures, meshes, UVs, lightmaps, collision, LODs, skeletons, weights, deformation, animation, Control Rig, Niagara, audio, widgets/UI, downloaded asset quarantine, export packets, stale approvals, rollback, and path safety.
 
 UE validity is not the same as UEFN validity.
 
-For the current production scope, UEFN is a destination for approved UE5-created packages only. The hard UEFN gate is export-only delivery into the configured UEFN Content directory with file, hash, dependency, conflict, and rollback evidence. UEFN runtime package loading, memory calculation, moderation, Creator Portal, and publish-readiness concerns are out of scope unless explicitly reintroduced.
+For the current production scope, UEFN is a protected destination for approved UE5-created packages. Tier 1 proves host staging integrity only: files are under the configured UEFN Content directory and match recorded size/hash evidence. Tier 2 may prove platform-aligned UEFN visibility through generated reflection, generated Asset Registry cache, or live CmdLink Asset Registry evidence. Full UObject load, memory calculation, moderation, Creator Portal, and publish-readiness concerns are outside this tool unless a current report proves that exact gate.
 
 ---
 

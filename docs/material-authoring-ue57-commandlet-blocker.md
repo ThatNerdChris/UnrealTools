@@ -25,7 +25,7 @@ The live editor path creates real `UMaterial` and `UMaterialInstanceConstant` pa
 
 Commandlet-only material graph creation remains blocked. UE 5.7 commandlets can create a material graph in memory, but a separate commandlet process reloads the saved `.uasset` with an empty graph. This is tracked as a runtime limitation, not a general project/runtime failure.
 
-Material-function graph creation uses a different production gate. Live editor authoring plus separate live editor validation is now the supported runtime for generated material functions; commandlet graph validation is unavailable because UE 5.7 commandlets report empty material-function graphs even for stock engine functions. Generated material functions have direct host export evidence into UEFN Content and are export-ready under the current export-only UEFN scope after `uefn-export-audit` evidence. In-UEFN Python ingestion is optional diagnostics. See `docs/material-function-authoring-ue57-blocker.md`.
+Material-function graph creation uses a different production gate. Live editor authoring plus separate live editor validation is now the supported runtime for generated material functions; commandlet graph validation is unavailable because UE 5.7 commandlets report empty material-function graphs even for stock engine functions. Generated material functions have direct host export evidence into UEFN Content and can satisfy Tier 1 staging integrity through `uefn-export-audit`. UEFN-visible package evidence is a separate Tier 2 `verify-uefn` reflection, Asset Registry, or CmdLink Asset Registry gate. See `docs/material-function-authoring-ue57-blocker.md`.
 
 ## Live Editor Evidence
 
@@ -109,7 +109,7 @@ Material-function graph creation uses a different production gate. Live editor a
   - dependencies migrated or confirmed: base material, material instance, repaired normal texture, and existing base color texture
 - UEFN bridge attempt after export: `.codexuefn/reports/VerifyUefn-20260524015113-df9ac2a24.json`
   - host preflight found all 4 expected files under UEFN Content
-  - UEFN ingestion remains failed with `uefn.remote_node_not_found` until UEFN advertises a live Python node or the manual pending bridge is run from UEFN's Python console
+  - The historical Python-load proof remained unproven with `uefn.remote_node_not_found`; current verification should report Tier 1 staging integrity or Tier 2 platform-aligned visibility instead of queuing a manual bridge.
 - Rollback manifest: `.codexuefn/rollback/20260524015034-88111f55f/rollback.json`
   - manifest is ready but was not executed so the staged test files remain available for a UEFN restart/bridge pass
 - Self-contained smoke run: `scripts/run-real-smoke.ps1 -SkipPluginInstallBuild -IncludeLiveMaterialAuthoring`
@@ -173,7 +173,7 @@ Material-function graph creation uses a different production gate. Live editor a
   - dependencies migrated or confirmed: translucent base material and translucent material instance
 - UEFN bridge attempt after export: `.codexuefn/reports/VerifyUefn-20260524020805-d3e3883a8.json`
   - host preflight found both expected files under `UEFN_Test_Here/Content/CodexAutomationAuthoring/AdvancedMaterial_202605240202`
-  - UEFN ingestion remains failed with `uefn.remote_node_not_found` until UEFN advertises a live Python node or the manual pending bridge is run from UEFN's Python console
+  - The historical Python-load proof remained unproven with `uefn.remote_node_not_found`; current verification should report Tier 1 staging integrity or Tier 2 platform-aligned visibility instead of queuing a manual bridge.
 - Rollback manifest: `.codexuefn/rollback/20260524020718-a695c3dee/rollback.json`
   - manifest is ready but was not executed so the staged test files remain available for a UEFN restart/bridge pass
 
@@ -189,7 +189,7 @@ Material-function graph creation uses a different production gate. Live editor a
 - ORM/WPO export and UEFN bridge attempt: `.codexuefn/reports/ExecuteExport-20260524022409-f925175ca.json`, `.codexuefn/reports/VerifyUefn-20260524022457-112914f2d.json`
   - export result: `expected_file_count = 3`, `existing_after_export_count = 3`
   - host preflight found the parent material, instance, and repaired mask texture under UEFN Content
-  - UEFN ingestion remains failed with `uefn.remote_node_not_found` until UEFN advertises a live Python node or the manual pending bridge is run from UEFN's Python console
+  - The historical Python-load proof remained unproven with `uefn.remote_node_not_found`; current verification should report Tier 1 staging integrity or Tier 2 platform-aligned visibility instead of queuing a manual bridge.
 
 ## Commandlet Blocker Evidence
 
@@ -235,6 +235,6 @@ The full UE editor runtime does persist the same practical material and material
 
 ## Remaining Work
 
-- UEFN runtime package-load/project-ingestion verification is optional diagnostics for the current scope. The production gate is `uefn-export-audit` after export; closed-editor commandlet/startup UEFN modes remain guarded diagnostics only and require `--allow-unstable-uefn-launch`.
+- UEFN Python package-load proof is optional and currently unclaimed unless an already-open UEFN editor advertises a remote-execution node. The production gates are Tier 1 `uefn-export-audit` after export and, when needed, Tier 2 `verify-uefn` reflection, Asset Registry, or CmdLink Asset Registry visibility.
 - The pending rollback for `.codexuefn/rollback/20260524004711-bbb7b3e86/rollback.json` should be rerun after UEFN releases the file handles.
-- Interactive Material Editor viewport UI capture remains unimplemented. Material functions and layered material functions are authored and reload-validated through the live editor runtime; commandlet graph validation remains blocked by the UE 5.7 material-function runtime blind spot, and direct host export into UEFN Content is now the in-scope UEFN proof when paired with `uefn-export-audit`. See `docs/material-function-authoring-ue57-blocker.md`. UE thumbnail preview, `FMaterialThumbnailScene + FSceneViewFamily` preview-scene rendering, and parent-vs-instance thumbnail comparison are now tested; they are deterministic editor-rendered evidence, but they are not the same as controlling the open Material Editor tab viewport.
+- Interactive Material Editor viewport UI capture remains unimplemented. Material functions and layered material functions are authored and reload-validated through the live editor runtime; commandlet graph validation remains blocked by the UE 5.7 material-function runtime blind spot, and direct host export into UEFN Content is Tier 1 staging evidence when paired with `uefn-export-audit`. See `docs/material-function-authoring-ue57-blocker.md`. UE thumbnail preview, `FMaterialThumbnailScene + FSceneViewFamily` preview-scene rendering, and parent-vs-instance thumbnail comparison are now tested; they are deterministic editor-rendered evidence, but they are not the same as controlling the open Material Editor tab viewport.

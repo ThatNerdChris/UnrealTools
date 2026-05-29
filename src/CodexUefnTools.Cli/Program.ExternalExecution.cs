@@ -213,26 +213,6 @@ internal static partial class Program
             .Replace("__TIMEOUT_SECONDS__", timeoutSeconds.ToString(CultureInfo.InvariantCulture));
     }
 
-    private static string BuildUefnRemoteVerificationBridgePython(
-        string uefnExe,
-        string uefnProject,
-        string remoteExecutionPath,
-        string verifierScriptPath,
-        string reportPath,
-        string uefnProcessLogPath,
-        IReadOnlyList<string> projectMarkers,
-        int timeoutSeconds)
-    {
-        return PythonScriptTemplates.Render("uefn_remote_verification_bridge.py").Replace("__UEFN_EXE__", JsonSerializer.Serialize(uefnExe))
-            .Replace("__UEFN_PROJECT__", JsonSerializer.Serialize(uefnProject))
-            .Replace("__REMOTE_EXECUTION_PATH__", JsonSerializer.Serialize(remoteExecutionPath))
-            .Replace("__VERIFY_SCRIPT__", JsonSerializer.Serialize(verifierScriptPath))
-            .Replace("__REPORT_PATH__", JsonSerializer.Serialize(reportPath))
-            .Replace("__UEFN_PROCESS_LOG_PATH__", JsonSerializer.Serialize(uefnProcessLogPath))
-            .Replace("__PROJECT_MARKERS__", JsonSerializer.Serialize(projectMarkers))
-            .Replace("__TIMEOUT_SECONDS__", timeoutSeconds.ToString(CultureInfo.InvariantCulture));
-    }
-
     private static string BuildUefnVerificationPython(string requestPath, string reportPath)
     {
         return PythonScriptTemplates.Render("uefn_verification.py").Replace("__REQUEST_PATH__", JsonSerializer.Serialize(requestPath))

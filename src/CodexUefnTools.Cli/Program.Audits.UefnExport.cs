@@ -19,7 +19,11 @@ internal static partial class Program
     {
         var generatedAtUtc = DateTimeOffset.UtcNow;
         var id = $"{generatedAtUtc:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
-        var reportPath = Path.Combine(StateRoot(), "reports", $"UefnExportAudit-{id}.json");
+        var requestedReportPath = Get(options, "report-path");
+        var reportPath = string.IsNullOrWhiteSpace(requestedReportPath)
+            ? Path.Combine(StateRoot(), "reports", $"UefnExportAudit-{id}.json")
+            : Path.GetFullPath(requestedReportPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(reportPath) ?? StateRoot());
         var allowSkippedConflicts = Has(options, "allow-skipped-conflicts");
         var config = TryLoadConfig() ?? new JsonObject();
         var issues = new JsonArray();
@@ -207,7 +211,7 @@ internal static partial class Program
 
         if (packetPaths.Count == 0)
         {
-            AddIssue("packet", "uefn_export.no_packets", "No exported packets were selected for UEFN export-only audit.");
+            AddIssue("packet", "uefn_export.no_packets", "No exported packets were selected for UEFN staging-integrity audit.");
             fileEvidencePassed = false;
             rollbackPassed = false;
         }
@@ -463,7 +467,7 @@ internal static partial class Program
                 "uefn_content_file_hash_evidence",
                 "Every expected exported package currently exists under the configured UEFN Content directory and matches recorded post-export SHA-256/size evidence.",
                 fileEvidencePassed && expectedFileCount > 0 && passedFileCount == expectedFileCount,
-                "This is the production gate for the clarified UEFN scope: export-only delivery with deterministic host evidence.",
+                "This is Tier 1 staging integrity only: deterministic host evidence that files under the configured UEFN Content directory still match the export report. It is not proof of UEFN ingestion.",
                 "latest-report:UefnExportAudit;status=passed;mode=uefn_export_audit"),
             Requirement(
                 "conflict_handling",
@@ -475,13 +479,13 @@ internal static partial class Program
                 "rollback_manifest",
                 "Every audited export packet has a rollback manifest for target files touched by migration.",
                 rollbackPassed,
-                "Rollback evidence must exist before export-only delivery is accepted.",
+                "Rollback evidence must exist before host staging integrity is accepted.",
                 ".codexuefn/rollback"),
             Requirement(
-                "uefn_runtime_out_of_scope",
-                "UEFN runtime package loading, Python bridge activation, live project ingestion, memory calculation, moderation, Creator Portal, and publishing are not production gates.",
+                "uefn_visibility_separate_gate",
+                "UEFN registered/visible proof is a separate verify-uefn gate and is not implied by this host staging-integrity audit.",
                 true,
-                "Optional verify-uefn diagnostics may still be run for investigation, but uefn-export-audit is the final UEFN-scope gate.",
+                "Use verify-uefn --runtime reflection, asset-registry, or cmdlink-asset-registry when claiming UEFN-visible package evidence. Python load_asset, memory calculation, moderation, Creator Portal, and publishing remain outside this audit.",
                 "docs/uefn-publish-validation-boundary.md")
         };
 
@@ -501,12 +505,14 @@ internal static partial class Program
             ["status"] = completionReady ? "passed" : "attention",
             ["completion_ready"] = completionReady,
             ["production_ready"] = completionReady,
+            ["production_ready_scope"] = "tier_1_host_staging_integrity_only",
+            ["proves_uefn_ingestion"] = false,
             ["generated_at_utc"] = generatedAtUtc.ToString("O"),
             ["report_path"] = reportPath,
-            ["scope"] = "UEFN export-only delivery of UE5-created packages into the configured real UEFN project's Content directory.",
+            ["scope"] = "Tier 1 UEFN host staging integrity for UE5-created packages exported into the configured real UEFN project's Content directory.",
             ["excluded_scope"] = new JsonArray(
+                "UEFN registered/visible proof; use verify-uefn reflection, asset-registry, or cmdlink-asset-registry instead",
                 "UEFN Python load_asset or EditorAssetLibrary package loading",
-                "UEFN live project ingestion/runtime Asset Registry proof",
                 "UEFN memory calculation",
                 "UEFN moderation and Creator Portal publishing",
                 "Verse/device authoring and island publishing"),

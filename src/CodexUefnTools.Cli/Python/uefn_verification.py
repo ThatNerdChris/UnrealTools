@@ -284,7 +284,7 @@ def main():
     report = {
         "schemaVersion": "1.0.0",
         "tool": "CodexUefnTools.Cli",
-        "runtime": os.environ.get("CODEX_UEFN_VERIFY_RUNTIME") or request.get("verification_runtime") or "uefn_python_script_commandlet",
+        "runtime": os.environ.get("CODEX_UEFN_VERIFY_RUNTIME") or request.get("verification_runtime") or "uefn_editor_python_remote_execution",
         "request_path": REQUEST_PATH,
         "uefn_project": request.get("uefn_project"),
         "uefn_project_mounts": request.get("uefn_project_mounts", []),

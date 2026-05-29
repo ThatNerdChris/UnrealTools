@@ -15,6 +15,53 @@ namespace CodexUefnTools.Cli;
 
 internal static partial class Program
 {
+    private static JsonObject BuildUefnLiveSessionDiagnostics(JsonObject config, string uefnExe)
+    {
+        var runningProcesses = BuildRunningProcessDiagnosticsByExecutableName(uefnExe, null, null);
+        var latestRunningProcessStartUtc = LatestRunningProcessStartUtc(runningProcesses);
+        var editorLogEvidence = BuildUefnEditorLogEvidence(config, latestRunningProcessStartUtc);
+        var pythonRemoteExecutionSocket = BuildUefnPythonRemoteExecutionSocketDiagnostics(runningProcesses);
+        var verseMessageServer = BuildUefnVerseMessageServerDiagnostics(runningProcesses, editorLogEvidence);
+        var liveEndpointSurface = BuildUefnLiveAutomationEndpointSurfaceDiagnostics(
+            runningProcesses,
+            pythonRemoteExecutionSocket,
+            verseMessageServer);
+        var runningProcessesWithMessaging = runningProcesses
+            .OfType<JsonObject>()
+            .Count(process => (bool?)process["messaging_arg_present"] == true);
+        var editorLogMessageBusReady = (bool?)editorLogEvidence["unreal_message_bus_ready"] == true;
+        var hasRunningEditor = runningProcesses.Count > 0;
+        var messageBusReady = hasRunningEditor && (runningProcessesWithMessaging > 0 || editorLogMessageBusReady);
+        var messageBusStatus = runningProcesses.Count == 0
+            ? "no_running_editor"
+            : runningProcessesWithMessaging > 0 || editorLogMessageBusReady
+                ? "present"
+                : "not_proven";
+
+        return new JsonObject
+        {
+            ["scope"] = "live UEFN session diagnostics for platform-aligned visibility and optional existing-editor remote discovery only",
+            ["retired_bridge_state_not_used"] = true,
+            ["uefn_executable"] = uefnExe,
+            ["uefn_project"] = (string?)config["uefnProject"],
+            ["uefn_content_path"] = (string?)config["uefnContentPath"],
+            ["editor_log_evidence"] = editorLogEvidence,
+            ["running_uefn_processes"] = runningProcesses,
+            ["running_uefn_process_count"] = runningProcesses.Count,
+            ["latest_running_process_start_utc"] = latestRunningProcessStartUtc?.ToString("O") ?? "",
+            ["remote_execution_message_bus_status"] = messageBusStatus,
+            ["remote_execution_message_bus_ready"] = messageBusReady,
+            ["remote_execution_message_bus_ready_source"] = runningProcessesWithMessaging > 0
+                ? "command_line_argument"
+                : hasRunningEditor && editorLogMessageBusReady ? "editor_log_udpmessaging" : "none",
+            ["python_remote_execution_socket"] = pythonRemoteExecutionSocket,
+            ["python_remote_execution_socket_status"] = (string?)pythonRemoteExecutionSocket["status"] ?? "",
+            ["python_remote_execution_socket_bound_by_uefn"] = (bool?)pythonRemoteExecutionSocket["bound_by_configured_uefn_process"] == true,
+            ["verse_message_server"] = verseMessageServer,
+            ["live_uefn_endpoint_surface"] = liveEndpointSurface
+        };
+    }
+
     private static JsonObject BuildUefnVerificationHostRuntimeDiagnostics(JsonObject config, string uefnExe)
     {
         var remoteConfigPath = ResolveUefnPythonRemoteExecutionConfigPath(config);

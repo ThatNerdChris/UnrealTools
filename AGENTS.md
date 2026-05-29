@@ -26,8 +26,10 @@ For example, if the user asks to make a material, read `skills/materials/SKILL.m
 
 - Use live UE editor runtime for complex material graphs, material functions, material instances, widgets that need Slate/UMG runtime evidence, and non-empty Niagara authoring when the skill or docs require it.
 - Use commandlet paths for deterministic import, validation, repair, observation, packet planning, UE-side migration/export, rollback, and failure reports where supported.
-- Do not claim UEFN publishing, moderation, memory calculation, or full Python `load_asset` package-load verification unless a current report proves that exact gate.
-- Direct UE-side migration/export is the normal UEFN content path. The UEFN Python bridge is verification-only when a real initialized Python surface is available.
+- Do not claim UEFN publishing, moderation, memory calculation, full Python `load_asset` package-load verification, or publishability unless a current report proves that exact gate.
+- Direct UE-side migration/export is the normal UEFN content path. `verify-uefn` must distinguish Tier 1 host staging integrity, Tier 2 UEFN platform-aligned visibility through reflection/Asset Registry/CmdLink Asset Registry, optional best-effort remote load checks, and manual Epic-owned publishing/memory/moderation steps.
+- Treat host staging as STAGING INTEGRITY ONLY. It proves current files under the configured UEFN Content directory match recorded SHA-256/size evidence; it does not prove UEFN ingestion.
+- Use the UEFN Python remote path only when an already-open UEFN editor genuinely advertises a remote-execution node. Retired startup, commandlet, pending/manual, HTTP bridge, and settings-mode transports are historical diagnostics and must not be used to imply a current UEFN outcome.
 
 ## Verification
 

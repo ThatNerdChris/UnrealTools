@@ -163,7 +163,7 @@ def main():
             if not last_nodes:
                 return fail(
                     "uefn.remote_node_not_found",
-                    "Live UEFN Python remote execution was not discovered. Prepare the UEFN bridge, open the configured UEFN project, run the manual bridge command in the UEFN Python console if needed, then use --runtime pending-status. The UEFN commandlet runtime is diagnostic-only.",
+                    "Live UEFN Python remote execution was not discovered, so the optional remote load check is not proven. Use --runtime staging-integrity for host file evidence or reflection, asset-registry, or cmdlink-asset-registry for platform-aligned UEFN visibility evidence.",
                     {
                         "bridge_log": BRIDGE_LOG_PATH,
                         "discovery_seconds": discovery_seconds,

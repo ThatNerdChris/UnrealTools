@@ -18,7 +18,7 @@ internal static partial class Program
     private static int RunUefnAssetRegistryCacheVerification(JsonObject config, JsonObject request, string requestPath, string reportPath)
     {
         var uefnExe = ResolveUefnEditorExe(config);
-        var diagnostics = BuildUefnVerificationHostRuntimeDiagnostics(config, uefnExe);
+        var diagnostics = BuildUefnLiveSessionDiagnostics(config, uefnExe);
         var projectPath = (string?)config["uefnProject"] ?? "";
         var projectName = Path.GetFileNameWithoutExtension(projectPath);
         var cacheFiles = ResolveUefnAssetRegistryCacheFiles();
@@ -240,7 +240,7 @@ internal static partial class Program
     private static int RunUefnCmdLinkAssetRegistryVerification(JsonObject config, JsonObject request, string requestPath, string reportPath)
     {
         var uefnExe = ResolveUefnEditorExe(config);
-        var diagnostics = BuildUefnVerificationHostRuntimeDiagnostics(config, uefnExe);
+        var diagnostics = BuildUefnLiveSessionDiagnostics(config, uefnExe);
         var projectPath = (string?)config["uefnProject"] ?? "";
         var projectName = Path.GetFileNameWithoutExtension(projectPath);
         var latestProcessStartUtc = LatestRunningUefnProcessStartUtc(diagnostics);

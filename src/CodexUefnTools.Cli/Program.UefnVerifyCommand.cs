@@ -19,11 +19,6 @@ internal static partial class Program
     {
         var config = LoadConfig();
         var requestedRuntime = NormalizeUefnVerificationRuntime(Get(options, "runtime") ?? "auto");
-        if (requestedRuntime.Equals("pending-status", StringComparison.OrdinalIgnoreCase))
-        {
-            return ReportUefnPendingStartupVerificationStatus(config, options);
-        }
-
         var assets = new HashSet<string>(CollectAssets(options), StringComparer.OrdinalIgnoreCase);
         var packageFiles = new JsonArray();
         var packetPathOptions = GetMany(options, "packet")
@@ -164,77 +159,26 @@ internal static partial class Program
         var timeoutSeconds = ParseIntOption(Get(options, "timeout-seconds") ?? "1200", "--timeout-seconds");
         var uefnExe = ResolveUefnEditorExe(config);
         var runningUefnProcesses = GetRunningProcessIdsByExecutableName(uefnExe);
-        var hostRuntimeDiagnostics = BuildUefnVerificationHostRuntimeDiagnostics(config, uefnExe);
-        var revisionControlIgnore = BuildUefnBridgeRevisionControlIgnoreStatus(config);
-        var autoRunningEditorRequiresRestart = (bool?)hostRuntimeDiagnostics["restart_required_for_running_processes"] == true;
-        var autoLocalProjectPythonReloadRequired = (bool?)hostRuntimeDiagnostics["local_project_python_user_setting_reload_required"] == true;
-        var autoManualBridgeCanRun = UefnManualBridgeCanRunInCurrentEditor(hostRuntimeDiagnostics);
-        var autoManualBridgeCanActivate = UefnManualBridgeCanBeActivatedInCurrentEditor(hostRuntimeDiagnostics);
-        var remoteMessageBusReady = (bool?)hostRuntimeDiagnostics["remote_execution_message_bus_ready"] == true;
-        var remoteMessageBusStatus = ((string?)hostRuntimeDiagnostics["remote_execution_message_bus_status"] ?? "").Trim();
-        var pythonRemoteExecutionSocketReady = (bool?)hostRuntimeDiagnostics["python_remote_execution_socket_bound_by_uefn"] == true;
-        var pythonRemoteExecutionSocketStatus = ((string?)hostRuntimeDiagnostics["python_remote_execution_socket_status"] ?? "").Trim();
-        var httpBridgeProbe = ProbeUefnHttpVerificationBridge(TimeSpan.FromMilliseconds(500));
-        var httpBridgeReady = string.Equals((string?)httpBridgeProbe["status"], "running", StringComparison.OrdinalIgnoreCase);
-        var allowCmdLinkPythonActivationProbe = !requestedRuntime.Equals("reflection", StringComparison.OrdinalIgnoreCase)
-            && !requestedRuntime.Equals("asset-registry", StringComparison.OrdinalIgnoreCase)
-            && !requestedRuntime.Equals("cmdlink-asset-registry", StringComparison.OrdinalIgnoreCase);
-        var autoPythonActivationSurface = BuildUefnPythonActivationSurfaceDiagnostics(
-            config,
-            uefnExe,
-            hostRuntimeDiagnostics,
-            httpBridgeProbe,
-            allowCmdLinkPythonActivationProbe);
-        var autoPythonActivationStatus = ((string?)autoPythonActivationSurface["status"] ?? "").Trim();
-        var autoPythonInterpreterNotInitialized = string.Equals(
-            autoPythonActivationStatus,
-            "python_enabled_interpreter_not_initialized",
-            StringComparison.OrdinalIgnoreCase);
-
-        string AutoPendingSelection(string prefix)
-        {
-            if (autoManualBridgeCanRun)
-            {
-                return $"{prefix}_pending_manual_bridge";
-            }
-
-            if (autoManualBridgeCanActivate)
-            {
-                return $"{prefix}_pending_manual_activation";
-            }
-
-            return autoPythonInterpreterNotInitialized
-                ? $"{prefix}_pending_python_interpreter_not_initialized"
-                : $"{prefix}_pending_activation_surface_unproven";
-        }
-
         var effectiveRuntime = requestedRuntime.Equals("auto", StringComparison.OrdinalIgnoreCase)
-            ? (httpBridgeReady ? "http-bridge" : runningUefnProcesses.Count > 0 && !autoRunningEditorRequiresRestart && remoteMessageBusReady && pythonRemoteExecutionSocketReady ? "remote" : "pending")
+            ? (runningUefnProcesses.Count > 0 ? "cmdlink-asset-registry" : "staging-integrity")
             : requestedRuntime;
         var autoSelection = runningUefnProcesses.Count == 0
-            ? "auto_no_live_uefn_pending_open_editor"
-            : httpBridgeReady
-                ? "auto_existing_live_uefn_http_bridge"
-                : !remoteMessageBusReady
-                ? remoteMessageBusStatus.Equals("missing_messaging_argument", StringComparison.OrdinalIgnoreCase)
-                        ? AutoPendingSelection("auto_running_uefn_missing_messaging")
-                        : remoteMessageBusStatus.Equals("unknown_command_line_unavailable", StringComparison.OrdinalIgnoreCase)
-                            ? AutoPendingSelection("auto_running_uefn_message_bus_unknown")
-                            : AutoPendingSelection("auto_running_uefn_message_bus_unavailable")
-                : autoRunningEditorRequiresRestart
-                    ? autoLocalProjectPythonReloadRequired && !autoManualBridgeCanActivate
-                        ? "auto_running_uefn_precedes_local_project_python_permission_pending_reopen"
-                        : AutoPendingSelection("auto_running_uefn_precedes_startup_remote_config")
-                    : !pythonRemoteExecutionSocketReady
-                    ? pythonRemoteExecutionSocketStatus.Equals("not_bound_by_uefn", StringComparison.OrdinalIgnoreCase)
-                        ? AutoPendingSelection("auto_running_uefn_python_remote_execution_socket_unbound")
-                        : AutoPendingSelection("auto_running_uefn_python_remote_execution_socket_unknown")
-                    : "auto_existing_live_uefn_remote_execution";
+            ? "auto_no_live_uefn_staging_integrity_only"
+            : "auto_live_uefn_cmdlink_asset_registry";
+        var hostRuntimeDiagnostics = effectiveRuntime.Equals("remote", StringComparison.OrdinalIgnoreCase)
+            ? BuildUefnLiveSessionDiagnostics(config, uefnExe)
+            : new JsonObject
+            {
+                ["status"] = "not_collected",
+                ["reason"] = "verify-uefn collects Python bridge runtime diagnostics only for the optional remote runtime. Host staging, reflection, asset-registry, and cmdlink-asset-registry use non-Python evidence paths."
+            };
 
         var id = $"{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
         var requestPath = Path.Combine(StateRoot(), "requests", $"VerifyUefn-{id}.json");
         var reportPath = Path.Combine(StateRoot(), "reports", $"VerifyUefn-{id}.json");
-        var scriptPath = Path.Combine(StateRoot(), "scripts", $"VerifyUefn-{id}.py");
+        var scriptPath = effectiveRuntime.Equals("remote", StringComparison.OrdinalIgnoreCase)
+            ? Path.Combine(StateRoot(), "scripts", $"VerifyUefn-{id}.py")
+            : "";
         var uefnProjectMounts = BuildUefnProjectMounts(config);
         var request = new JsonObject
         {
@@ -280,114 +224,67 @@ internal static partial class Program
                 ["selection"] = requestedRuntime.Equals("auto", StringComparison.OrdinalIgnoreCase)
                     ? autoSelection
                     : "explicit",
+                ["scope"] = effectiveRuntime switch
+                {
+                    "staging-integrity" => "host staging integrity only; not UEFN ingestion",
+                    "reflection" => "UEFN-generated Verse reflection visibility; not full UObject load or publishing",
+                    "asset-registry" => "UEFN-generated Asset Registry cache visibility; not full UObject load or publishing",
+                    "cmdlink-asset-registry" => "live UEFN native Asset Registry FAssetData/class identity; not full UObject load or publishing",
+                    "remote" => "optional best-effort Python load probe only when an existing UEFN editor advertises a remote-execution node",
+                    _ => "unknown"
+                },
+                ["proves_host_staging_integrity_only"] = effectiveRuntime.Equals("staging-integrity", StringComparison.OrdinalIgnoreCase),
+                ["proves_uefn_ingestion"] = false,
+                ["full_uobject_load_performed"] = false,
+                ["publish_validation_required"] = false,
                 ["running_process_ids"] = CloneJsonArray(runningUefnProcesses),
-                ["host_runtime_diagnostics"] = hostRuntimeDiagnostics,
-                ["revision_control_ignore"] = revisionControlIgnore,
-                ["manual_bridge_start_command"] = BuildUefnManualBridgeStartCommand(config),
-                ["manual_bridge_python_console_command"] = BuildUefnManualBridgePythonConsoleCommand(config),
-                ["manual_bridge_unreal_console_command"] = BuildUefnManualBridgeUnrealConsoleCommand(config),
-                ["manual_bridge_script_path"] = BuildUefnManualBridgeScriptPath(config),
-                ["package_bridge_python_console_command"] = BuildUefnPackageBridgePythonConsoleCommand(config),
-                ["package_bridge_init_path"] = BuildUefnBridgePackageInitPath(config),
-                ["http_bridge_python_console_command"] = BuildUefnHttpBridgePythonConsoleCommand(config),
-                ["http_bridge_unreal_console_command"] = BuildUefnHttpBridgeUnrealConsoleCommand(config),
-                ["http_bridge_script_path"] = BuildUefnHttpBridgeScriptPath(config),
-                ["http_bridge_status_path"] = BuildUefnHttpBridgeStatusPath(config),
-                ["http_bridge_probe"] = httpBridgeProbe.DeepClone(),
-                ["python_activation_surface"] = autoPythonActivationSurface.DeepClone(),
-                ["manual_bridge_activation"] = BuildUefnManualBridgeActivation(hostRuntimeDiagnostics)
+                ["host_runtime_diagnostics"] = hostRuntimeDiagnostics
             },
             ["assets"] = new JsonArray(assets.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).Select(x => JsonValue.Create(x)).ToArray()),
             ["package_files"] = packageFiles
         };
         SaveJson(requestPath, request);
-        File.WriteAllText(scriptPath, BuildUefnVerificationPython(requestPath, reportPath), Encoding.UTF8);
-        var verifierSyntaxCheck = RunUefnPythonSyntaxCheck(config, scriptPath, "generated_uefn_verifier");
-        if (request["verification_bridge"] is JsonObject verificationBridge)
+        if (effectiveRuntime.Equals("remote", StringComparison.OrdinalIgnoreCase))
         {
-            verificationBridge["generated_verifier_syntax_check"] = verifierSyntaxCheck.DeepClone();
-        }
-        SaveJson(requestPath, request);
-        if (!PythonSyntaxCheckPassed(verifierSyntaxCheck))
-        {
-            WriteUefnBridgeFailureReport(
-                reportPath,
-                "uefn.generated_verifier_python_syntax_failed",
-                "Generated UEFN verification Python failed syntax compilation with the UEFN-bundled Python runtime.",
-                new JsonObject
-                {
-                    ["request_path"] = requestPath,
-                    ["verifier_script"] = scriptPath,
-                    ["generated_verifier_syntax_check"] = verifierSyntaxCheck.DeepClone(),
-                    ["host_runtime_diagnostics"] = hostRuntimeDiagnostics.DeepClone(),
-                    ["revision_control_ignore"] = revisionControlIgnore.DeepClone()
-                },
-                UefnVerificationRuntimeName(effectiveRuntime));
-            Console.WriteLine(reportPath);
-            return 1;
-        }
-
-        if (IsFreshUefnLaunchRuntime(effectiveRuntime)
-            && runningUefnProcesses.Count == 0
-            && !Has(options, "allow-unstable-uefn-launch"))
-        {
-            WriteUefnBridgeFailureReport(
-                reportPath,
-                "uefn.unsafe_launch_runtime_requires_opt_in",
-                "This UEFN verification runtime launches a fresh UnrealEditorFortnite process. Fresh UEFN launches are opt-in because previous startup and commandlet probes produced crashes or silent bridge activation failures. Use the manual pending bridge path, or pass --allow-unstable-uefn-launch only for an intentional diagnostic experiment.",
-                new JsonObject
-                {
-                    ["request_path"] = requestPath,
-                    ["verifier_script"] = scriptPath,
-                    ["requested_runtime"] = requestedRuntime,
-                    ["effective_runtime"] = effectiveRuntime,
-                    ["safe_runtime"] = "pending",
-                    ["safe_status_runtime"] = "pending-status",
-                    ["manual_bridge_start_command"] = BuildUefnManualBridgeStartCommand(config),
-                    ["manual_bridge_python_console_command"] = BuildUefnManualBridgePythonConsoleCommand(config),
-                    ["manual_bridge_unreal_console_command"] = BuildUefnManualBridgeUnrealConsoleCommand(config),
-                    ["manual_bridge_script_path"] = BuildUefnManualBridgeScriptPath(config),
-                    ["package_bridge_python_console_command"] = BuildUefnPackageBridgePythonConsoleCommand(config),
-                    ["package_bridge_init_path"] = BuildUefnBridgePackageInitPath(config),
-                    ["http_bridge_python_console_command"] = BuildUefnHttpBridgePythonConsoleCommand(config),
-                    ["http_bridge_unreal_console_command"] = BuildUefnHttpBridgeUnrealConsoleCommand(config),
-                    ["http_bridge_script_path"] = BuildUefnHttpBridgeScriptPath(config),
-                    ["http_bridge_probe"] = httpBridgeProbe.DeepClone(),
-                    ["host_runtime_diagnostics"] = hostRuntimeDiagnostics.DeepClone(),
-                    ["revision_control_ignore"] = revisionControlIgnore.DeepClone()
-                },
-                UefnVerificationRuntimeName(effectiveRuntime));
-            AugmentUefnReportWithHostFilePreflight(reportPath, request);
-            Console.WriteLine(reportPath);
-            return 1;
+            File.WriteAllText(scriptPath, BuildUefnVerificationPython(requestPath, reportPath), Encoding.UTF8);
+            var verifierSyntaxCheck = RunUefnPythonSyntaxCheck(config, scriptPath, "generated_uefn_verifier");
+            if (request["verification_bridge"] is JsonObject verificationBridge)
+            {
+                verificationBridge["generated_verifier_syntax_check"] = verifierSyntaxCheck.DeepClone();
+            }
+            SaveJson(requestPath, request);
+            if (!PythonSyntaxCheckPassed(verifierSyntaxCheck))
+            {
+                WriteUefnBridgeFailureReport(
+                    reportPath,
+                    "uefn.generated_verifier_python_syntax_failed",
+                    "Generated optional UEFN remote verification Python failed syntax compilation with the UEFN-bundled Python runtime.",
+                    new JsonObject
+                    {
+                        ["request_path"] = requestPath,
+                        ["verifier_script"] = scriptPath,
+                        ["generated_verifier_syntax_check"] = verifierSyntaxCheck.DeepClone(),
+                        ["host_runtime_diagnostics"] = hostRuntimeDiagnostics.DeepClone()
+                    },
+                    UefnVerificationRuntimeName(effectiveRuntime));
+                AugmentUefnReportWithHostFilePreflight(reportPath, request);
+                Console.WriteLine(reportPath);
+                return 1;
+            }
         }
 
         var exit = effectiveRuntime switch
         {
-            "commandlet" => RunUefnPythonCommandletVerification(config, scriptPath, reportPath, timeoutSeconds),
-            "editor-script" => RunUefnEditorExecutePythonScriptVerification(config, scriptPath, reportPath, timeoutSeconds),
-            "http-bridge" => RunUefnHttpBridgeVerification(config, requestPath, scriptPath, reportPath, timeoutSeconds),
+            "staging-integrity" => RunUefnStagingIntegrityVerification(request, reportPath),
             "reflection" => RunUefnAssetReflectionDigestVerification(config, request, requestPath, reportPath),
             "asset-registry" => RunUefnAssetRegistryCacheVerification(config, request, requestPath, reportPath),
             "cmdlink-asset-registry" => RunUefnCmdLinkAssetRegistryVerification(config, request, requestPath, reportPath),
             "remote" => RunUefnRemoteExistingPythonVerification(config, scriptPath, reportPath, uefnProjectMounts, timeoutSeconds),
-            "startup" => RunUefnStartupPythonVerification(config, requestPath, scriptPath, reportPath, timeoutSeconds),
-            "pending" => RunUefnPendingStartupVerification(
-                config,
-                requestPath,
-                scriptPath,
-                reportPath,
-                timeoutSeconds,
-                requestedRuntime.Equals("auto", StringComparison.OrdinalIgnoreCase) ? autoSelection : "explicit_pending_runtime"),
             _ => throw new InvalidOperationException($"Unhandled UEFN verification runtime: {effectiveRuntime}")
         };
         if (File.Exists(reportPath))
         {
             AugmentUefnReportWithHostFilePreflight(reportPath, request);
-            if (effectiveRuntime.Equals("remote", StringComparison.OrdinalIgnoreCase))
-            {
-                TryQueuePendingStartupVerificationAfterRemoteFailure(config, requestPath, scriptPath, reportPath, timeoutSeconds);
-            }
             Console.WriteLine(reportPath);
             var report = JsonNode.Parse(File.ReadAllText(reportPath))?.AsObject();
             if (!string.Equals((string?)report?["status"], "passed", StringComparison.OrdinalIgnoreCase))
@@ -401,6 +298,43 @@ internal static partial class Program
             return 1;
         }
         return exit;
+    }
+
+    private static int RunUefnStagingIntegrityVerification(JsonObject request, string reportPath)
+    {
+        var packageFiles = request["package_files"] as JsonArray;
+        var hasPackageFiles = packageFiles is { Count: > 0 };
+        var report = new JsonObject
+        {
+            ["schemaVersion"] = "1.0.0",
+            ["tool"] = "CodexUefnTools.Cli",
+            ["runtime"] = "uefn_host_staging_integrity",
+            ["status"] = hasPackageFiles ? "passed" : "failed",
+            ["asset_checks"] = new JsonArray(),
+            ["file_checks"] = new JsonArray(),
+            ["issues"] = new JsonArray(),
+            ["bridge"] = new JsonObject
+            {
+                ["mode"] = "host_staging_integrity",
+                ["scope"] = "STAGING INTEGRITY ONLY: checks host files under the configured UEFN Content directory against post-export SHA-256/size evidence. This is not proof of UEFN ingestion, UObject load, memory calculation, moderation, or publish readiness.",
+                ["proves_uefn_ingestion"] = false,
+                ["full_uobject_load_performed"] = false,
+                ["publish_validation_required"] = false
+            }
+        };
+
+        if (!hasPackageFiles && report["issues"] is JsonArray issues)
+        {
+            issues.Add(new JsonObject
+            {
+                ["severity"] = "error",
+                ["code"] = "uefn.staging_integrity_requires_packet_file_evidence",
+                ["message"] = "Host staging integrity requires packet package-file evidence with configured UEFN destination files and expected post-export SHA-256/size values."
+            });
+        }
+
+        SaveJson(reportPath, report);
+        return hasPackageFiles ? 0 : 1;
     }
 
     private static void AddVerificationPackageFile(
@@ -645,6 +579,9 @@ internal static partial class Program
         }
 
         var reportRuntime = (string?)report["runtime"] ?? "";
+        var isStagingIntegrityRuntime = reportRuntime.Equals(
+            "uefn_host_staging_integrity",
+            StringComparison.OrdinalIgnoreCase);
         var isReflectionRuntime = reportRuntime.Equals(
             "uefn_generated_verse_asset_reflection",
             StringComparison.OrdinalIgnoreCase)
@@ -657,7 +594,7 @@ internal static partial class Program
             || reportRuntime.Equals(
             "uefn_live_cmdlink_asset_registry",
             StringComparison.OrdinalIgnoreCase);
-        var isHostGeneratedUefnRuntime = isReflectionRuntime || isAssetRegistryRuntime;
+        var isHostGeneratedUefnRuntime = isStagingIntegrityRuntime || isReflectionRuntime || isAssetRegistryRuntime;
 
         if (report["bridge"] is not JsonObject bridge)
         {
@@ -669,42 +606,6 @@ internal static partial class Program
         if (requestBridge?["host_runtime_diagnostics"] is JsonObject hostRuntimeDiagnostics)
         {
             bridge["host_runtime_diagnostics"] = hostRuntimeDiagnostics.DeepClone();
-            bridge["manual_bridge_activation"] = BuildUefnManualBridgeActivation(hostRuntimeDiagnostics);
-            if (!isHostGeneratedUefnRuntime
-                && (bool?)hostRuntimeDiagnostics["restart_required_for_running_processes"] == true)
-            {
-                var manualBridgeCanRun = UefnManualBridgeCanRunInCurrentEditor(hostRuntimeDiagnostics);
-                var localProjectPythonReloadRequired = (bool?)hostRuntimeDiagnostics["local_project_python_user_setting_reload_required"] == true;
-                if (localProjectPythonReloadRequired && !manualBridgeCanRun)
-                {
-                    AppendReportIssueIfMissing(
-                        report,
-                        "error",
-                        "uefn.running_editor_precedes_local_project_python_permission",
-                        (string?)hostRuntimeDiagnostics["restart_reason"]
-                        ?? "A running UEFN editor started before the local Valkyrie per-project Python permission was enabled for this project id; reopen the configured UEFN project before expecting Python interpreter initialization or bridge activation.");
-                }
-                AppendReportIssueIfMissing(
-                    report,
-                    "error",
-                    "uefn.running_editor_precedes_bridge_config",
-                    manualBridgeCanRun
-                        ? "A running UEFN editor started before the latest startup/remote bridge config, so those automatic paths require an editor restart. The live log still shows Python initialized/enabled and the target project loaded, so package_bridge_python_console_command or manual_bridge_python_console_command can run in the current UEFN Python console, or manual_bridge_unreal_console_command can run in UE's console command box."
-                        : (string?)hostRuntimeDiagnostics["restart_reason"]
-                    ?? "A running UEFN editor must be restarted before the prepared Python remote-execution config can take effect.");
-            }
-        }
-        if (requestBridge?["revision_control_ignore"] is JsonObject revisionControlIgnore)
-        {
-            bridge["revision_control_ignore"] = revisionControlIgnore.DeepClone();
-            if (!isHostGeneratedUefnRuntime && !UefnBridgeRevisionControlIgnorePassed(revisionControlIgnore))
-            {
-                AppendReportIssueIfMissing(
-                    report,
-                    "error",
-                    "uefn.bridge_revision_control_ignore_missing",
-                    "UEFN verification bridge files are written under Content/Python, but the configured UEFN project .urcignore does not cover Content/Python. Run prepare-uefn-bridge before treating bridge-based verification as production-safe.");
-            }
         }
 
         var existingChecks = report["file_checks"] as JsonArray;
@@ -764,7 +665,9 @@ internal static partial class Program
                     ? reportRuntime.Equals("uefn_live_cmdlink_asset_registry", StringComparison.OrdinalIgnoreCase)
                         ? "host_preflight_for_uefn_cmdlink_asset_registry"
                         : "host_preflight_for_uefn_asset_registry"
-                    : "host_preflight_before_uefn_python",
+                    : isStagingIntegrityRuntime
+                    ? "host_staging_integrity_only"
+                    : "host_preflight_before_optional_remote_load_probe",
                 ["package"] = (string?)packageFile["package"],
                 ["destination_file"] = destination,
                 ["inside_uefn_content"] = IsUnder(destination, contentRoot),
@@ -784,7 +687,7 @@ internal static partial class Program
             {
                 AddCheckIssue(
                     "uefn.host_preflight_expected_hash_missing",
-                    "post-export expected file hash is missing before UEFN ingestion verification");
+                    "post-export expected file hash is missing before host staging integrity can be proven");
             }
             if (exists)
             {
@@ -799,7 +702,7 @@ internal static partial class Program
                     {
                         AddCheckIssue(
                             "uefn.host_preflight_file_hash_mismatch",
-                            "host preflight found a migrated file hash mismatch before UEFN ingestion verification");
+                            "host staging integrity found a migrated file hash mismatch");
                     }
                 }
                 if (expectedSizeBytes.HasValue)
@@ -809,7 +712,7 @@ internal static partial class Program
                     {
                         AddCheckIssue(
                             "uefn.host_preflight_file_size_mismatch",
-                            "host preflight found a migrated file size mismatch before UEFN ingestion verification");
+                            "host staging integrity found a migrated file size mismatch");
                     }
                 }
             }
@@ -817,7 +720,7 @@ internal static partial class Program
             {
                 AddCheckIssue(
                     "uefn.host_preflight_file_missing",
-                    "host preflight could not find an expected migrated file before UEFN ingestion verification");
+                    "host staging integrity could not find an expected migrated file");
             }
             if ((bool?)check["inside_uefn_content"] != true)
             {
@@ -859,7 +762,9 @@ internal static partial class Program
                 ? reportRuntime.Equals("uefn_live_cmdlink_asset_registry", StringComparison.OrdinalIgnoreCase)
                     ? "Host file checks are diagnostic only; CmdLink Asset Registry verification passes only when the live UEFN editor's native AssetRegistry.GetByName command returns FAssetData and class identity for every requested mounted project package."
                     : "Host file checks are diagnostic only; asset-registry verification passes only when UEFN generated a current-session Asset Registry cache, indexed every requested package path, and either indexed nearby class metadata or the matching UEFN Content package still matches post-export SHA-256/size evidence and contains expected class metadata."
-                : "Host file checks are diagnostic only; UEFN asset ingestion is not passed until UEFN Python loads the assets."
+                : isStagingIntegrityRuntime
+                ? "STAGING INTEGRITY ONLY: all passing file checks prove the exported bytes are currently staged under the configured UEFN Content directory. This is explicitly not UEFN ingestion, UObject load, memory calculation, moderation, or publishing proof."
+                : "Host file checks are diagnostic only; optional remote verification passes only if an already-open UEFN editor advertises a Python remote node and the load probe runs successfully."
         };
         SaveJson(reportPath, report);
     }

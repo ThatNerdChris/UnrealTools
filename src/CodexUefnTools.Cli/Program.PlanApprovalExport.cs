@@ -562,7 +562,7 @@ internal static partial class Program
             ["publishReady"] = false,
             ["blocksPublishReady"] = false,
             ["blocksMigrationExport"] = false,
-            ["reason"] = "UEFN publishing, memory calculation, Creator Portal readiness, moderation, Python package loading, and live project ingestion are out of scope for this project. The only UEFN requirement is export-only delivery of UE5-created packages into the configured UEFN Content directory with host file/hash evidence.",
+            ["reason"] = "UEFN publishing, memory calculation, Creator Portal readiness, and moderation are outside this tool's automated scope. Host staging integrity and platform-aligned UEFN visibility can be verified separately, but neither is a Fortnite publishability claim.",
             ["uefnProject"] = uefnProject,
             ["localTooling"] = new JsonObject
             {
@@ -592,8 +592,9 @@ internal static partial class Program
             },
             ["requiredManualGates"] = new JsonArray
             {
-                "None for publishing because publication is out of scope.",
-                "Run uefn-export-audit after migration to prove staged packages exist under the configured UEFN Content directory and match recorded SHA-256/size evidence."
+                "None for publishing because publication is outside this tool's automated scope.",
+                "Run uefn-export-audit after migration for Tier 1 host staging integrity.",
+                "Run verify-uefn with reflection, asset-registry, or cmdlink-asset-registry when claiming registered/visible UEFN package evidence."
             }
         };
     }
@@ -605,25 +606,28 @@ internal static partial class Program
         return new JsonObject
         {
             ["schemaVersion"] = "1.0.0",
-            ["status"] = "export_only_host_verified_after_export",
-            ["runtime"] = "ue_side_migration_host_file_evidence",
+            ["status"] = "tiered_verification_required_after_export",
+            ["runtime"] = "host_staging_integrity_then_platform_aligned_visibility",
             ["blocksMigrationExport"] = false,
             ["blocksProductionReady"] = false,
-            ["reason"] = "The only in-scope UEFN requirement is approved UE5-created package migration into the configured UEFN Content directory with post-export existence, path, SHA-256, size, conflict, dependency, and rollback evidence. UEFN runtime package load, Python bridge activation, live project ingestion, memory calculation, moderation, and publishing are out of scope.",
+            ["reason"] = "After export, Tier 1 host staging integrity proves destination files under the configured UEFN Content directory still match post-export SHA-256/size evidence. Any claim that the assets are registered or visible in UEFN requires Tier 2 reflection, generated Asset Registry, or live CmdLink Asset Registry evidence. Python load_asset, loaded UObject pointers, memory calculation, moderation, and publishing remain unclaimed unless a current report proves that exact gate.",
             ["uefnProject"] = uefnProject,
             ["localTooling"] = new JsonObject
             {
                 ["unrealEditorFortniteExe"] = uefnExe,
                 ["unrealEditorFortniteExeExists"] = File.Exists(uefnExe)
             },
-            ["verificationCommand"] = "uefn-export-audit --packet <packet-id-or-path>",
-            ["optionalDiagnosticsCommand"] = "verify-uefn --packet <packet-id-or-path> --runtime cmdlink-asset-registry",
+            ["stagingIntegrityCommand"] = "uefn-export-audit --packet <packet-id-or-path>",
+            ["visibilityVerificationCommand"] = "verify-uefn --packet <packet-id-or-path> --runtime cmdlink-asset-registry",
+            ["optionalDiagnosticsCommand"] = "verify-uefn --packet <packet-id-or-path> --runtime reflection",
             ["checks"] = new JsonArray
             {
-                "Expected migrated files exist under the configured UEFN Content directory and match the post-export SHA-256/size evidence.",
+                "Tier 1: expected migrated files exist under the configured UEFN Content directory and match the post-export SHA-256/size evidence.",
+                "Tier 2: when UEFN-visible status is claimed, platform-aligned reflection, generated Asset Registry, or live CmdLink Asset Registry evidence proves mounted package presence and class identity.",
                 "Each migrated package and dependency listed in the packet has current host filesystem evidence under the configured UEFN Content directory.",
                 "Skipped conflicts are not accepted unless the audit is intentionally run with --allow-skipped-conflicts.",
                 "A rollback manifest exists for the export packet.",
+                "Full Python load_asset, loaded UObject pointers, memory calculation, moderation, and publishing are manual or out-of-scope gates unless a current report proves them.",
                 "Failures produce a JSON report and nonzero CLI exit."
             }
         };
