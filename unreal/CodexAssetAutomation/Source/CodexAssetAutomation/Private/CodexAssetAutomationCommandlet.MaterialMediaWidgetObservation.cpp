@@ -1,3 +1,451 @@
+#include "CodexAssetAutomationCommandlet.Internal.h"
+
+namespace CodexAssetAutomation::CommandletPrivate
+{
+
+FColor MaterialExpressionClassColor(const UMaterialExpression* Expression)
+{
+    if (!Expression || !Expression->GetClass())
+    {
+        return FColor(130, 130, 124, 255);
+    }
+
+    const FString ClassName = Expression->GetClass()->GetName();
+    if (ClassName.Contains(TEXT("Texture")))
+    {
+        return FColor(47, 111, 165, 255);
+    }
+    if (ClassName.Contains(TEXT("Vector")))
+    {
+        return FColor(190, 103, 48, 255);
+    }
+    if (ClassName.Contains(TEXT("Scalar")) || ClassName.Contains(TEXT("Constant")))
+    {
+        return FColor(123, 91, 154, 255);
+    }
+    if (ClassName.Contains(TEXT("Multiply")) || ClassName.Contains(TEXT("Add")) || ClassName.Contains(TEXT("Subtract")) || ClassName.Contains(TEXT("Divide")))
+    {
+        return FColor(62, 139, 95, 255);
+    }
+    if (ClassName.Contains(TEXT("Parameter")))
+    {
+        return FColor(38, 144, 126, 255);
+    }
+    return StableObservationColor(ClassName);
+}
+
+const FExpressionInput* TryGetExpressionInputProperty(const FStructProperty* StructProperty, const void* Container)
+{
+    if (!StructProperty || !StructProperty->Struct || Container == nullptr)
+    {
+        return nullptr;
+    }
+    const FString StructName = StructProperty->Struct->GetName();
+    if (StructProperty->Struct->FindPropertyByName(TEXT("Expression")) == nullptr
+        || (StructName != TEXT("ExpressionInput") && !StructName.EndsWith(TEXT("MaterialInput"))))
+    {
+        return nullptr;
+    }
+    return StructProperty->ContainerPtrToValuePtr<FExpressionInput>(Container);
+}
+
+void AppendExpressionInputEdges(
+    const void* Container,
+    const UStruct* Struct,
+    const TMap<const UMaterialExpression*, int32>& NodeIndices,
+    const int32 OwnerIndex,
+    TArray<FMaterialObservationEdge>& OutEdges)
+{
+    if (Container == nullptr || Struct == nullptr || OwnerIndex == INDEX_NONE)
+    {
+        return;
+    }
+
+    for (TFieldIterator<FProperty> PropertyIt(Struct, EFieldIteratorFlags::IncludeSuper); PropertyIt; ++PropertyIt)
+    {
+        const FStructProperty* StructProperty = CastField<FStructProperty>(*PropertyIt);
+        const FExpressionInput* Input = TryGetExpressionInputProperty(StructProperty, Container);
+        if (!Input || !Input->Expression)
+        {
+            continue;
+        }
+
+        const int32* SourceIndex = NodeIndices.Find(Input->Expression);
+        if (SourceIndex == nullptr)
+        {
+            continue;
+        }
+
+        FMaterialObservationEdge Edge;
+        Edge.FromIndex = *SourceIndex;
+        Edge.ToIndex = OwnerIndex;
+        OutEdges.Add(Edge);
+    }
+}
+
+void AppendMaterialRootInputEdges(
+    const UMaterialEditorOnlyData* EditorOnlyData,
+    const TMap<const UMaterialExpression*, int32>& NodeIndices,
+    TArray<FMaterialObservationEdge>& OutEdges)
+{
+    if (!EditorOnlyData)
+    {
+        return;
+    }
+
+    for (TFieldIterator<FProperty> PropertyIt(EditorOnlyData->GetClass(), EFieldIteratorFlags::IncludeSuper); PropertyIt; ++PropertyIt)
+    {
+        const FStructProperty* StructProperty = CastField<FStructProperty>(*PropertyIt);
+        const FExpressionInput* Input = TryGetExpressionInputProperty(StructProperty, EditorOnlyData);
+        if (!Input || !Input->Expression)
+        {
+            continue;
+        }
+
+        const int32* SourceIndex = NodeIndices.Find(Input->Expression);
+        if (SourceIndex == nullptr)
+        {
+            continue;
+        }
+
+        FMaterialObservationEdge Edge;
+        Edge.FromIndex = *SourceIndex;
+        Edge.ToIndex = INDEX_NONE;
+        Edge.RootInputName = PropertyIt->GetName();
+        OutEdges.Add(Edge);
+    }
+}
+
+TSharedRef<FJsonObject> RenderMaterialGraphSummary(UMaterialInterface* MaterialInterface, const FAssetData& AssetData, const FString& OutputDir)
+{
+    const FString AssetPath = IsValid(MaterialInterface) ? MaterialInterface->GetPathName() : AssetData.GetObjectPathString();
+    TSharedRef<FJsonObject> Image = BuildImageRecord(TEXT("material_graph_summary"), AssetPath, TEXT("editor_expressions"));
+    Image->SetStringField(TEXT("source"), TEXT("UMaterial.GetExpressions plus UMaterialEditorOnlyData root expression inputs"));
+
+    if (!IsValid(MaterialInterface))
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Material asset could not be loaded"));
+        return Image;
+    }
+    if (OutputDir.IsEmpty())
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("No observation_output_dir was provided"));
+        return Image;
+    }
+
+    const UMaterial* BaseMaterial = MaterialInterface->GetMaterial();
+    if (!BaseMaterial)
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Material interface did not resolve a base UMaterial"));
+        return Image;
+    }
+
+#if WITH_EDITORONLY_DATA
+    const TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions = BaseMaterial->GetExpressions();
+    constexpr int32 Width = 1024;
+    constexpr int32 Height = 768;
+    constexpr int32 Margin = 54;
+    constexpr int32 RootLaneX = Width - 66;
+    FImage Raster(Width, Height, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+    TArrayView64<FColor> Pixels = Raster.AsBGRA8();
+    for (FColor& Pixel : Pixels)
+    {
+        Pixel = FColor(248, 248, 244, 255);
+    }
+
+    TArray<FMaterialObservationNode> Nodes;
+    TMap<const UMaterialExpression*, int32> NodeIndices;
+    Nodes.Reserve(FMath::Min(Expressions.Num(), 500));
+    double MinX = TNumericLimits<double>::Max();
+    double MinY = TNumericLimits<double>::Max();
+    double MaxX = TNumericLimits<double>::Lowest();
+    double MaxY = TNumericLimits<double>::Lowest();
+    int32 NodeIndex = 0;
+    for (const TObjectPtr<UMaterialExpression>& ExpressionPtr : Expressions)
+    {
+        const UMaterialExpression* Expression = ExpressionPtr.Get();
+        if (!Expression)
+        {
+            continue;
+        }
+
+        FMaterialObservationNode Node;
+        Node.Expression = Expression;
+        Node.Index = NodeIndex;
+        Node.EditorPosition = FVector2D(Expression->MaterialExpressionEditorX, Expression->MaterialExpressionEditorY);
+        Node.Color = MaterialExpressionClassColor(Expression);
+        Nodes.Add(Node);
+        NodeIndices.Add(Expression, NodeIndex);
+        MinX = FMath::Min(MinX, static_cast<double>(Expression->MaterialExpressionEditorX));
+        MinY = FMath::Min(MinY, static_cast<double>(Expression->MaterialExpressionEditorY));
+        MaxX = FMath::Max(MaxX, static_cast<double>(Expression->MaterialExpressionEditorX));
+        MaxY = FMath::Max(MaxY, static_cast<double>(Expression->MaterialExpressionEditorY));
+        ++NodeIndex;
+        if (Nodes.Num() >= 500)
+        {
+            break;
+        }
+    }
+
+    const bool bUseEditorPositions = Nodes.Num() > 0 && !FMath::IsNearlyEqual(MinX, MaxX, 1.0) && !FMath::IsNearlyEqual(MinY, MaxY, 1.0);
+    const int32 GraphRight = Width - 150;
+    const int32 GraphBottom = Height - Margin;
+    const int32 AvailableWidth = GraphRight - Margin;
+    const int32 AvailableHeight = GraphBottom - Margin;
+    const int32 GridColumns = FMath::Max(1, FMath::CeilToInt(FMath::Sqrt(static_cast<double>(FMath::Max(1, Nodes.Num())))));
+    for (FMaterialObservationNode& Node : Nodes)
+    {
+        if (bUseEditorPositions)
+        {
+            const double XRatio = (Node.EditorPosition.X - MinX) / FMath::Max(1.0, MaxX - MinX);
+            const double YRatio = (Node.EditorPosition.Y - MinY) / FMath::Max(1.0, MaxY - MinY);
+            Node.Pixel = FIntPoint(
+                Margin + FMath::RoundToInt(XRatio * AvailableWidth),
+                Margin + FMath::RoundToInt(YRatio * AvailableHeight));
+        }
+        else
+        {
+            const int32 Row = Node.Index / GridColumns;
+            const int32 Column = Node.Index % GridColumns;
+            const int32 GridRows = FMath::Max(1, FMath::CeilToInt(static_cast<double>(Nodes.Num()) / static_cast<double>(GridColumns)));
+            Node.Pixel = FIntPoint(
+                Margin + FMath::RoundToInt((static_cast<double>(Column) + 0.5) * AvailableWidth / static_cast<double>(GridColumns)),
+                Margin + FMath::RoundToInt((static_cast<double>(Row) + 0.5) * AvailableHeight / static_cast<double>(GridRows)));
+        }
+    }
+
+    TArray<FMaterialObservationEdge> Edges;
+    for (const FMaterialObservationNode& Node : Nodes)
+    {
+        AppendExpressionInputEdges(Node.Expression, Node.Expression ? Node.Expression->GetClass() : nullptr, NodeIndices, Node.Index, Edges);
+    }
+    AppendMaterialRootInputEdges(BaseMaterial->GetEditorOnlyData(), NodeIndices, Edges);
+
+    TMap<FString, int32> RootInputRows;
+    for (const FMaterialObservationEdge& Edge : Edges)
+    {
+        if (Edge.ToIndex != INDEX_NONE || Edge.RootInputName.IsEmpty())
+        {
+            continue;
+        }
+        if (!RootInputRows.Contains(Edge.RootInputName))
+        {
+            RootInputRows.Add(Edge.RootInputName, RootInputRows.Num());
+        }
+    }
+
+    const FColor EdgeColor(116, 120, 122, 255);
+    const FColor RootEdgeColor(31, 100, 162, 255);
+    const FColor NodeBorderColor(36, 38, 40, 255);
+    const FColor RootColor(35, 94, 150, 255);
+    for (const FMaterialObservationEdge& Edge : Edges)
+    {
+        if (!Nodes.IsValidIndex(Edge.FromIndex))
+        {
+            continue;
+        }
+        const FIntPoint From = Nodes[Edge.FromIndex].Pixel;
+        if (Nodes.IsValidIndex(Edge.ToIndex))
+        {
+            DrawLine(Pixels, Width, Height, From, Nodes[Edge.ToIndex].Pixel, EdgeColor, 1);
+        }
+        else
+        {
+            const int32* Row = RootInputRows.Find(Edge.RootInputName);
+            const int32 RootCount = FMath::Max(1, RootInputRows.Num());
+            const int32 RootY = Margin + FMath::RoundToInt((static_cast<double>(Row ? *Row : 0) + 0.5) * AvailableHeight / static_cast<double>(RootCount));
+            DrawLine(Pixels, Width, Height, From, FIntPoint(RootLaneX, RootY), RootEdgeColor, 2);
+        }
+    }
+
+    for (const TPair<FString, int32>& RootInput : RootInputRows)
+    {
+        const int32 RootCount = FMath::Max(1, RootInputRows.Num());
+        const int32 RootY = Margin + FMath::RoundToInt((static_cast<double>(RootInput.Value) + 0.5) * AvailableHeight / static_cast<double>(RootCount));
+        const FIntPoint RootMin(RootLaneX - 16, RootY - 16);
+        const FIntPoint RootMax(RootLaneX + 16, RootY + 16);
+        DrawFilledRect(Pixels, Width, Height, RootMin, RootMax, RootColor);
+        DrawRectOutline(Pixels, Width, Height, RootMin, RootMax, NodeBorderColor, 1);
+    }
+
+    constexpr int32 NodeHalfWidth = 27;
+    constexpr int32 NodeHalfHeight = 16;
+    for (const FMaterialObservationNode& Node : Nodes)
+    {
+        const FIntPoint NodeMin(Node.Pixel.X - NodeHalfWidth, Node.Pixel.Y - NodeHalfHeight);
+        const FIntPoint NodeMax(Node.Pixel.X + NodeHalfWidth, Node.Pixel.Y + NodeHalfHeight);
+        DrawFilledRect(Pixels, Width, Height, NodeMin, NodeMax, Node.Color);
+        DrawRectOutline(Pixels, Width, Height, NodeMin, NodeMax, NodeBorderColor, 1);
+        DrawPoint(Pixels, Width, Height, Node.Pixel.X, Node.Pixel.Y, FColor::White, 2);
+    }
+
+    if (Nodes.Num() == 0)
+    {
+        DrawLine(Pixels, Width, Height, FIntPoint(Width / 2 - 90, Height / 2 - 90), FIntPoint(Width / 2 + 90, Height / 2 + 90), FColor(160, 91, 64, 255), 4);
+        DrawLine(Pixels, Width, Height, FIntPoint(Width / 2 + 90, Height / 2 - 90), FIntPoint(Width / 2 - 90, Height / 2 + 90), FColor(160, 91, 64, 255), 4);
+    }
+
+    const FString PackageName = AssetData.PackageName.IsNone() ? NormalizePackageName(MaterialInterface->GetPathName()) : AssetData.PackageName.ToString();
+    const FString PngPath = FPaths::Combine(OutputDir, SanitizeObservationFileName(PackageName + TEXT("_material_graph_summary")) + TEXT(".png"));
+    int64 Bytes = 0;
+    FString Error;
+    if (!SaveImagePng(Raster, PngPath, Bytes, Error))
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), Error);
+        return Image;
+    }
+
+    Image->SetStringField(TEXT("status"), Nodes.Num() > 0 ? TEXT("rendered") : TEXT("rendered_with_warnings"));
+    if (Nodes.Num() == 0)
+    {
+        Image->SetStringField(TEXT("reason"), TEXT("Base material has no editor expression nodes; rendered empty-graph marker from the real UMaterial"));
+    }
+    Image->SetStringField(TEXT("path"), PngPath);
+    Image->SetNumberField(TEXT("width"), Width);
+    Image->SetNumberField(TEXT("height"), Height);
+    Image->SetNumberField(TEXT("bytes"), static_cast<double>(Bytes));
+    Image->SetStringField(TEXT("base_material"), BaseMaterial->GetPathName());
+    Image->SetNumberField(TEXT("node_count"), Nodes.Num());
+    Image->SetNumberField(TEXT("edge_count"), Edges.Num());
+    Image->SetNumberField(TEXT("root_input_count"), RootInputRows.Num());
+    Image->SetBoolField(TEXT("used_editor_positions"), bUseEditorPositions);
+    Image->SetBoolField(TEXT("truncated"), Expressions.Num() > Nodes.Num());
+    return Image;
+#else
+    Image->SetStringField(TEXT("status"), TEXT("failed"));
+    Image->SetStringField(TEXT("reason"), TEXT("WITH_EDITORONLY_DATA is not available for material graph observation"));
+    return Image;
+#endif
+}
+
+TSharedRef<FJsonObject> RenderMaterialInstanceParameterSummary(UMaterialInterface* MaterialInterface, const FAssetData& AssetData, const FString& OutputDir)
+{
+    const FString AssetPath = IsValid(MaterialInterface) ? MaterialInterface->GetPathName() : AssetData.GetObjectPathString();
+    TSharedRef<FJsonObject> Image = BuildImageRecord(TEXT("material_instance_parameter_summary"), AssetPath, TEXT("overrides"));
+    Image->SetStringField(TEXT("source"), TEXT("UMaterialInstance scalar/vector/texture parameter override arrays"));
+
+    const UMaterialInstance* MaterialInstance = Cast<UMaterialInstance>(MaterialInterface);
+    if (!MaterialInstance)
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Asset is not a UMaterialInstance"));
+        return Image;
+    }
+    if (OutputDir.IsEmpty())
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("No observation_output_dir was provided"));
+        return Image;
+    }
+
+    const int32 ScalarCount = MaterialInstance->ScalarParameterValues.Num();
+    const int32 VectorCount = MaterialInstance->VectorParameterValues.Num();
+    const int32 TextureCount = MaterialInstance->TextureParameterValues.Num();
+    const int32 RowCount = FMath::Max(1, ScalarCount + VectorCount + TextureCount);
+    constexpr int32 Width = 1024;
+    const int32 Height = FMath::Clamp(96 + RowCount * 42, 220, 900);
+    constexpr int32 MarginX = 44;
+    constexpr int32 TopY = 48;
+    constexpr int32 RowHeight = 36;
+    FImage Raster(Width, Height, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+    TArrayView64<FColor> Pixels = Raster.AsBGRA8();
+    for (FColor& Pixel : Pixels)
+    {
+        Pixel = FColor(248, 248, 244, 255);
+    }
+
+    const FColor BorderColor(50, 54, 56, 255);
+    const FColor ScalarColor(123, 91, 154, 255);
+    const FColor VectorBorderColor(190, 103, 48, 255);
+    const FColor TextureColor(47, 111, 165, 255);
+    int32 RowIndex = 0;
+    for (const FScalarParameterValue& Parameter : MaterialInstance->ScalarParameterValues)
+    {
+        const int32 Y = TopY + RowIndex * RowHeight;
+        DrawRectOutline(Pixels, Width, Height, FIntPoint(MarginX, Y + 6), FIntPoint(Width - MarginX, Y + 24), BorderColor, 1);
+        const double Normalized = FMath::Clamp(static_cast<double>(Parameter.ParameterValue), 0.0, 1.0);
+        const int32 FillRight = MarginX + FMath::RoundToInt(Normalized * static_cast<double>(Width - MarginX * 2));
+        DrawFilledRect(Pixels, Width, Height, FIntPoint(MarginX + 1, Y + 7), FIntPoint(FillRight, Y + 23), ScalarColor);
+        ++RowIndex;
+    }
+
+    for (const FVectorParameterValue& Parameter : MaterialInstance->VectorParameterValues)
+    {
+        const int32 Y = TopY + RowIndex * RowHeight;
+        const FLinearColor& Value = Parameter.ParameterValue;
+        const FColor SwatchColor = Value.ToFColor(true);
+        DrawFilledRect(Pixels, Width, Height, FIntPoint(MarginX, Y + 2), FIntPoint(MarginX + 96, Y + 28), SwatchColor);
+        DrawRectOutline(Pixels, Width, Height, FIntPoint(MarginX, Y + 2), FIntPoint(MarginX + 96, Y + 28), VectorBorderColor, 2);
+        const int32 AlphaFill = FMath::RoundToInt(FMath::Clamp(static_cast<double>(Value.A), 0.0, 1.0) * static_cast<double>(Width - MarginX * 2 - 120));
+        DrawFilledRect(Pixels, Width, Height, FIntPoint(MarginX + 120, Y + 8), FIntPoint(MarginX + 120 + AlphaFill, Y + 22), VectorBorderColor);
+        DrawRectOutline(Pixels, Width, Height, FIntPoint(MarginX + 120, Y + 8), FIntPoint(Width - MarginX, Y + 22), BorderColor, 1);
+        ++RowIndex;
+    }
+
+    for (const FTextureParameterValue& Parameter : MaterialInstance->TextureParameterValues)
+    {
+        const int32 Y = TopY + RowIndex * RowHeight;
+        const FString TexturePath = IsValid(Parameter.ParameterValue) ? Parameter.ParameterValue->GetPathName() : FString();
+        const FColor TextureHashColor = TexturePath.IsEmpty() ? FColor(128, 128, 122, 255) : StableObservationColor(TexturePath);
+        DrawFilledRect(Pixels, Width, Height, FIntPoint(MarginX, Y + 3), FIntPoint(Width - MarginX, Y + 27), TextureColor);
+        DrawFilledRect(Pixels, Width, Height, FIntPoint(MarginX + 8, Y + 7), FIntPoint(MarginX + 88, Y + 23), TextureHashColor);
+        DrawRectOutline(Pixels, Width, Height, FIntPoint(MarginX, Y + 3), FIntPoint(Width - MarginX, Y + 27), BorderColor, 1);
+        ++RowIndex;
+    }
+
+    if (ScalarCount + VectorCount + TextureCount == 0)
+    {
+        DrawLine(Pixels, Width, Height, FIntPoint(Width / 2 - 70, Height / 2), FIntPoint(Width / 2 + 70, Height / 2), FColor(160, 91, 64, 255), 4);
+    }
+
+    const FString PackageName = AssetData.PackageName.IsNone() ? NormalizePackageName(MaterialInstance->GetPathName()) : AssetData.PackageName.ToString();
+    const FString PngPath = FPaths::Combine(OutputDir, SanitizeObservationFileName(PackageName + TEXT("_material_instance_parameters")) + TEXT(".png"));
+    int64 Bytes = 0;
+    FString Error;
+    if (!SaveImagePng(Raster, PngPath, Bytes, Error))
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), Error);
+        return Image;
+    }
+
+    Image->SetStringField(TEXT("status"), RowIndex > 0 ? TEXT("rendered") : TEXT("rendered_with_warnings"));
+    if (RowIndex == 0)
+    {
+        Image->SetStringField(TEXT("reason"), TEXT("Material instance has no scalar, vector, or texture parameter overrides"));
+    }
+    Image->SetStringField(TEXT("path"), PngPath);
+    Image->SetNumberField(TEXT("width"), Width);
+    Image->SetNumberField(TEXT("height"), Height);
+    Image->SetNumberField(TEXT("bytes"), static_cast<double>(Bytes));
+    Image->SetStringField(TEXT("parent"), MaterialInstance->Parent ? MaterialInstance->Parent->GetPathName() : FString());
+    Image->SetNumberField(TEXT("scalar_override_count"), ScalarCount);
+    Image->SetNumberField(TEXT("vector_override_count"), VectorCount);
+    Image->SetNumberField(TEXT("texture_override_count"), TextureCount);
+    Image->SetNumberField(TEXT("drawn_row_count"), RowIndex);
+    return Image;
+}
+
+void AppendMaterialObservationImages(UMaterialInterface* MaterialInterface, const FAssetData& AssetData, const FString& OutputDir, TArray<TSharedPtr<FJsonValue>>& VisualImages)
+{
+    VisualImages.Add(JsonObjectValue(RenderMaterialGraphSummary(MaterialInterface, AssetData, OutputDir)));
+    if (Cast<UMaterialInstance>(MaterialInterface))
+    {
+        VisualImages.Add(JsonObjectValue(RenderMaterialInstanceParameterSummary(MaterialInterface, AssetData, OutputDir)));
+    }
+}
+
+void AppendNiagaraObservationImages(UNiagaraSystem* NiagaraSystem, const FAssetData& AssetData, const FString& OutputDir, TArray<TSharedPtr<FJsonValue>>& VisualImages)
+{
+    const FString AssetPath = IsValid(NiagaraSystem) ? NiagaraSystem->GetPathName() : AssetData.GetObjectPathString();
+    const FString ReportText = UCodexAssetAutomationBPLibrary::RenderNiagaraObservationImagesJson(NiagaraSystem, OutputDir);
+    const TSharedPtr<FJsonObject> Report = ParseJsonObjectString(ReportText);
+    const TArray<TSharedPtr<FJsonValue>>* Images = nullptr;
+    if (Report.IsValid() && Report->TryGetArrayField(TEXT("visual_images"), Images) && Images != nullptr)
     {
         for (const TSharedPtr<FJsonValue>& Image : *Images)
         {
@@ -564,437 +1012,4 @@ TSharedRef<FJsonObject> RenderObservationThumbnail(UObject* Asset, const FAssetD
     return Image;
 }
 
-bool IsImageImportExtension(const FString& SourceFile)
-{
-    const FString Extension = FPaths::GetExtension(SourceFile).ToLower();
-    return Extension == TEXT("png")
-        || Extension == TEXT("jpg")
-        || Extension == TEXT("jpeg")
-        || Extension == TEXT("bmp")
-        || Extension == TEXT("exr")
-        || Extension == TEXT("hdr")
-        || Extension == TEXT("tga");
-}
-
-FString NormalizeImportKind(FString ImportKind)
-{
-    ImportKind.TrimStartAndEndInline();
-    ImportKind = ImportKind.ToLower();
-    ImportKind.ReplaceInline(TEXT("-"), TEXT("_"));
-    return ImportKind.IsEmpty() ? TEXT("auto") : ImportKind;
-}
-
-void AppendImportedAssetRecord(UObject* ImportedAsset, TArray<UPackage*>& PackagesToSave, TArray<TSharedPtr<FJsonValue>>& ImportedAssetObjects)
-{
-    if (!IsValid(ImportedAsset))
-    {
-        return;
-    }
-
-    UPackage* ImportedPackage = ImportedAsset->GetOutermost();
-    if (ImportedPackage != nullptr)
-    {
-        PackagesToSave.AddUnique(ImportedPackage);
-    }
-
-    TSharedRef<FJsonObject> AssetObject = MakeShared<FJsonObject>();
-    AssetObject->SetStringField(TEXT("object_path"), ImportedAsset->GetPathName());
-    AssetObject->SetStringField(TEXT("package"), ImportedPackage != nullptr ? ImportedPackage->GetName() : FString());
-    AssetObject->SetStringField(TEXT("asset_class"), ImportedAsset->GetClass() ? ImportedAsset->GetClass()->GetName() : FString());
-    AssetObject->SetStringField(TEXT("domain"), DomainForAsset(ImportedAsset));
-    AppendAssetImportDataFields(AssetObject, ImportedAsset);
-    if (ImportedPackage != nullptr)
-    {
-        AssetObject->SetStringField(TEXT("package_file"), FPackageName::LongPackageNameToFilename(ImportedPackage->GetName(), FPackageName::GetAssetPackageExtension()));
-    }
-    ImportedAssetObjects.Add(JsonObjectValue(AssetObject));
-}
-
-bool ResolveAuthorAssetPath(const FString& InputAssetPath, FString& OutPackageName, FString& OutAssetName, FString& OutFailureReason)
-{
-    FString AssetPath = InputAssetPath;
-    AssetPath.TrimStartAndEndInline();
-    if (!AssetPath.StartsWith(TEXT("/Game/")))
-    {
-        OutFailureReason = TEXT("Authored asset path must start with /Game/");
-        return false;
-    }
-
-    OutPackageName = NormalizePackageName(AssetPath);
-    FText PackageNameReason;
-    if (!FPackageName::IsValidLongPackageName(OutPackageName, false, &PackageNameReason))
-    {
-        OutFailureReason = FString::Printf(TEXT("Invalid authored package name: %s"), *PackageNameReason.ToString());
-        return false;
-    }
-
-    OutAssetName = FPackageName::GetLongPackageAssetName(OutPackageName);
-    if (OutAssetName.IsEmpty() || ObjectTools::SanitizeObjectName(OutAssetName) != OutAssetName)
-    {
-        OutFailureReason = FString::Printf(TEXT("Invalid authored asset name: %s"), *OutAssetName);
-        return false;
-    }
-    return true;
-}
-
-bool PrepareAuthorPackage(
-    const FString& AssetPath,
-    const bool bReplaceExisting,
-    const UClass* ExpectedClass,
-    UPackage*& OutPackage,
-    UObject*& OutExistingObject,
-    FString& OutPackageName,
-    FString& OutAssetName,
-    FString& OutFailureReason)
-{
-    OutPackage = nullptr;
-    OutExistingObject = nullptr;
-    if (!ResolveAuthorAssetPath(AssetPath, OutPackageName, OutAssetName, OutFailureReason))
-    {
-        return false;
-    }
-
-    FString ExistingPackageFile;
-    const bool bPackageExists = FPackageName::DoesPackageExist(OutPackageName, &ExistingPackageFile);
-    if (bPackageExists && !bReplaceExisting)
-    {
-        OutFailureReason = FString::Printf(TEXT("Destination package already exists: %s"), *OutPackageName);
-        return false;
-    }
-
-    if (bPackageExists && bReplaceExisting && FindPackage(nullptr, *OutPackageName) == nullptr)
-    {
-        if (!IFileManager::Get().Delete(*ExistingPackageFile, false, true, true))
-        {
-            OutFailureReason = FString::Printf(TEXT("Failed to delete existing package before replacement: %s"), *ExistingPackageFile);
-            return false;
-        }
-        OutPackage = CreatePackage(*OutPackageName);
-    }
-    else
-    {
-        OutPackage = bPackageExists ? LoadPackage(nullptr, *OutPackageName, LOAD_EditorOnly) : CreatePackage(*OutPackageName);
-    }
-    if (OutPackage == nullptr)
-    {
-        OutFailureReason = FString::Printf(TEXT("Failed to create or load package: %s"), *OutPackageName);
-        return false;
-    }
-    OutPackage->FullyLoad();
-
-    OutExistingObject = StaticFindObject(UObject::StaticClass(), OutPackage, *OutAssetName);
-    if (OutExistingObject != nullptr)
-    {
-        if (!bReplaceExisting)
-        {
-            OutFailureReason = FString::Printf(TEXT("Destination object already exists: %s.%s"), *OutPackageName, *OutAssetName);
-            return false;
-        }
-        if (!OutExistingObject->IsA(ExpectedClass))
-        {
-            OutFailureReason = FString::Printf(
-                TEXT("Destination object exists but is %s, not %s"),
-                OutExistingObject->GetClass() ? *OutExistingObject->GetClass()->GetName() : TEXT("unknown"),
-                ExpectedClass ? *ExpectedClass->GetName() : TEXT("expected class")
-            );
-            return false;
-        }
-    }
-
-    return true;
-}
-
-bool MoveExistingObjectAsideForReplacement(UObject* ExistingObject, const FString& AssetName, FString& OutFailureReason)
-{
-    if (!IsValid(ExistingObject))
-    {
-        return true;
-    }
-
-    ExistingObject->ClearFlags(RF_Public | RF_Standalone);
-    const FName ReplacementName = MakeUniqueObjectName(
-        GetTransientPackage(),
-        ExistingObject->GetClass(),
-        FName(*(AssetName + TEXT("_Replaced")))
-    );
-    if (!ExistingObject->Rename(*ReplacementName.ToString(), GetTransientPackage(), REN_DontCreateRedirectors | REN_ForceNoResetLoaders | REN_NonTransactional))
-    {
-        OutFailureReason = FString::Printf(TEXT("Failed to move existing object aside before replacement: %s"), *ExistingObject->GetPathName());
-        return false;
-    }
-    return true;
-}
-
-bool TryReadLinearColorArray(const TArray<TSharedPtr<FJsonValue>>& Values, FLinearColor& OutColor, FString& OutFailureReason)
-{
-    if (Values.Num() < 3 || Values.Num() > 4)
-    {
-        OutFailureReason = TEXT("Expected color array with 3 or 4 numbers");
-        return false;
-    }
-
-    double Components[4] = {0.0, 0.0, 0.0, 1.0};
-    for (int32 Index = 0; Index < Values.Num(); ++Index)
-    {
-        if (!Values[Index].IsValid() || Values[Index]->Type != EJson::Number)
-        {
-            OutFailureReason = TEXT("Color array contains a non-numeric value");
-            return false;
-        }
-        Components[Index] = Values[Index]->AsNumber();
-    }
-
-    OutColor = FLinearColor(
-        static_cast<float>(FMath::Clamp(Components[0], 0.0, 1.0)),
-        static_cast<float>(FMath::Clamp(Components[1], 0.0, 1.0)),
-        static_cast<float>(FMath::Clamp(Components[2], 0.0, 1.0)),
-        static_cast<float>(FMath::Clamp(Components[3], 0.0, 1.0))
-    );
-    return true;
-}
-
-bool TryReadLinearColorValue(const TSharedPtr<FJsonValue>& Value, FLinearColor& OutColor, FString& OutFailureReason)
-{
-    if (!Value.IsValid() || Value->Type != EJson::Array)
-    {
-        OutFailureReason = TEXT("Expected color array [r,g,b,a]");
-        return false;
-    }
-    return TryReadLinearColorArray(Value->AsArray(), OutColor, OutFailureReason);
-}
-
-bool TryReadLinearColorField(const TSharedPtr<FJsonObject>& Object, const FString& FieldName, FLinearColor& OutColor, FString& OutFailureReason)
-{
-    const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
-    if (!Object.IsValid() || !Object->TryGetArrayField(FieldName, Values) || Values == nullptr)
-    {
-        OutFailureReason = FString::Printf(TEXT("Missing color field: %s"), *FieldName);
-        return false;
-    }
-    return TryReadLinearColorArray(*Values, OutColor, OutFailureReason);
-}
-
-template <typename ExpressionType>
-ExpressionType* FindFirstMaterialExpression(UMaterial* Material)
-{
-    if (!Material)
-    {
-        return nullptr;
-    }
-
-    for (UMaterialExpression* Expression : Material->GetExpressions())
-    {
-        if (ExpressionType* TypedExpression = Cast<ExpressionType>(Expression))
-        {
-            return TypedExpression;
-        }
-    }
-    return nullptr;
-}
-
-UMaterial* DuplicateBasicShapeMaterialTemplate(UPackage* Package, const FString& AssetName, FString& OutFailureReason)
-{
-    if (!Package)
-    {
-        OutFailureReason = TEXT("Cannot duplicate material template without a destination package");
-        return nullptr;
-    }
-
-    UMaterial* TemplateMaterial = LoadObject<UMaterial>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
-    if (!IsValid(TemplateMaterial))
-    {
-        OutFailureReason = TEXT("Failed to load engine material template: /Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
-        return nullptr;
-    }
-
-    FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools"));
-    IAssetTools& AssetTools = AssetToolsModule.Get();
-    const FString PackagePath = FPackageName::GetLongPackagePath(Package->GetName());
-    UMaterial* Material = Cast<UMaterial>(AssetTools.DuplicateAsset(AssetName, PackagePath, TemplateMaterial));
-    if (!IsValid(Material))
-    {
-        OutFailureReason = FString::Printf(TEXT("Failed to duplicate material template into %s"), *AssetName);
-        return nullptr;
-    }
-    return Material;
-}
-
-UMaterialExpressionVectorParameter* AddVectorParameterExpression(UMaterial* Material, const FName ParameterName, const FLinearColor Value, const int32 X, const int32 Y)
-{
-    UMaterialExpressionVectorParameter* Expression = Cast<UMaterialExpressionVectorParameter>(
-        UMaterialEditingLibrary::CreateMaterialExpression(Material, UMaterialExpressionVectorParameter::StaticClass(), X, Y)
-    );
-    if (!Expression)
-    {
-        return nullptr;
-    }
-    Expression->Material = Material;
-    Expression->ParameterName = ParameterName;
-    Expression->DefaultValue = Value;
-    Expression->Group = TEXT("Codex");
-    Expression->UpdateMaterialExpressionGuid(true, true);
-    Expression->UpdateParameterGuid(true, true);
-    Material->BuildEditorParameterList();
-    Expression->MarkPackageDirty();
-    return Expression;
-}
-
-UMaterialExpressionScalarParameter* AddScalarParameterExpression(UMaterial* Material, const FName ParameterName, const float Value, const int32 X, const int32 Y)
-{
-    UMaterialExpressionScalarParameter* Expression = Cast<UMaterialExpressionScalarParameter>(
-        UMaterialEditingLibrary::CreateMaterialExpression(Material, UMaterialExpressionScalarParameter::StaticClass(), X, Y)
-    );
-    if (!Expression)
-    {
-        return nullptr;
-    }
-    Expression->Material = Material;
-    Expression->ParameterName = ParameterName;
-    Expression->DefaultValue = Value;
-    Expression->Group = TEXT("Codex");
-    Expression->UpdateMaterialExpressionGuid(true, true);
-    Expression->UpdateParameterGuid(true, true);
-    Material->BuildEditorParameterList();
-    Expression->MarkPackageDirty();
-    return Expression;
-}
-
-void ConnectMaterialProperty(UMaterial* Material, const EMaterialProperty Property, UMaterialExpression* Expression)
-{
-    UMaterialEditorOnlyData* EditorOnly = Material ? Material->GetEditorOnlyData() : nullptr;
-    if (!EditorOnly || !Expression)
-    {
-        return;
-    }
-
-    EditorOnly->Modify();
-    switch (Property)
-    {
-    case MP_BaseColor:
-        Expression->ConnectExpression(&EditorOnly->BaseColor, 0);
-        break;
-    case MP_Roughness:
-        Expression->ConnectExpression(&EditorOnly->Roughness, 0);
-        break;
-    case MP_Metallic:
-        Expression->ConnectExpression(&EditorOnly->Metallic, 0);
-        break;
-    case MP_Specular:
-        Expression->ConnectExpression(&EditorOnly->Specular, 0);
-        break;
-    case MP_EmissiveColor:
-        Expression->ConnectExpression(&EditorOnly->EmissiveColor, 0);
-        break;
-    case MP_Normal:
-        Expression->ConnectExpression(&EditorOnly->Normal, 0);
-        break;
-    case MP_Opacity:
-        Expression->ConnectExpression(&EditorOnly->Opacity, 0);
-        break;
-    case MP_OpacityMask:
-        Expression->ConnectExpression(&EditorOnly->OpacityMask, 0);
-        break;
-    default:
-        if (FExpressionInput* Input = Material->GetExpressionInputForProperty(Property))
-        {
-            Expression->ConnectExpression(Input, 0);
-        }
-        break;
-    }
-    EditorOnly->MarkPackageDirty();
-}
-
-void ClearExpressionInput(FExpressionInput& Input)
-{
-    Input.Expression = nullptr;
-    Input.OutputIndex = 0;
-    Input.InputName = NAME_None;
-    Input.Mask = 0;
-    Input.MaskR = 0;
-    Input.MaskG = 0;
-    Input.MaskB = 0;
-    Input.MaskA = 0;
-}
-
-void ClearMaterialInput(FColorMaterialInput& Input)
-{
-    ClearExpressionInput(Input);
-    Input.UseConstant = 0;
-    Input.Constant = FLinearColor::Black;
-}
-
-void ClearMaterialInput(FScalarMaterialInput& Input)
-{
-    ClearExpressionInput(Input);
-    Input.UseConstant = 0;
-    Input.Constant = 0.0f;
-}
-
-void ClearMaterialInput(FVectorMaterialInput& Input)
-{
-    ClearExpressionInput(Input);
-    Input.UseConstant = 0;
-    Input.Constant = FVector3f::ZeroVector;
-}
-
-void ClearMaterialInput(FVector2MaterialInput& Input)
-{
-    ClearExpressionInput(Input);
-    Input.UseConstant = 0;
-    Input.Constant = FVector2f::ZeroVector;
-}
-
-void ClearMaterialInput(FShadingModelMaterialInput& Input)
-{
-    ClearExpressionInput(Input);
-}
-
-void ClearMaterialInput(FSubstrateMaterialInput& Input)
-{
-    ClearExpressionInput(Input);
-}
-
-void ClearMaterialInput(FMaterialAttributesInput& Input)
-{
-    ClearExpressionInput(Input);
-    Input.PropertyConnectedMask = 0;
-}
-
-void ClearMaterialRootInputs(UMaterialEditorOnlyData* EditorOnly)
-{
-    if (!EditorOnly)
-    {
-        return;
-    }
-
-    ClearMaterialInput(EditorOnly->BaseColor);
-    ClearMaterialInput(EditorOnly->Metallic);
-    ClearMaterialInput(EditorOnly->Specular);
-    ClearMaterialInput(EditorOnly->Roughness);
-    ClearMaterialInput(EditorOnly->Anisotropy);
-    ClearMaterialInput(EditorOnly->Normal);
-    ClearMaterialInput(EditorOnly->Tangent);
-    ClearMaterialInput(EditorOnly->EmissiveColor);
-    ClearMaterialInput(EditorOnly->Opacity);
-    ClearMaterialInput(EditorOnly->OpacityMask);
-    ClearMaterialInput(EditorOnly->WorldPositionOffset);
-    ClearMaterialInput(EditorOnly->Displacement);
-    ClearMaterialInput(EditorOnly->SubsurfaceColor);
-    ClearMaterialInput(EditorOnly->ClearCoat);
-    ClearMaterialInput(EditorOnly->ClearCoatRoughness);
-    ClearMaterialInput(EditorOnly->AmbientOcclusion);
-    ClearMaterialInput(EditorOnly->Refraction);
-    ClearMaterialInput(EditorOnly->MaterialAttributes);
-    ClearMaterialInput(EditorOnly->PixelDepthOffset);
-    ClearMaterialInput(EditorOnly->ShadingModelFromMaterialExpression);
-    ClearMaterialInput(EditorOnly->SurfaceThickness);
-    ClearMaterialInput(EditorOnly->FrontMaterial);
-
-    for (FVector2MaterialInput& CustomizedUv : EditorOnly->CustomizedUVs)
-    {
-        ClearMaterialInput(CustomizedUv);
-    }
-}
-
-void ResetAuthoredMaterialGraph(UMaterial* Material)
-{
+} // namespace CodexAssetAutomation::CommandletPrivate

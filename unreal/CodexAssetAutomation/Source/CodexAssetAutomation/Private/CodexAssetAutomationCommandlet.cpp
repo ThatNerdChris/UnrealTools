@@ -1,159 +1,95 @@
 #include "CodexAssetAutomationCommandlet.h"
+#include "CodexAssetAutomationCommandlet.Internal.h"
 
-#include "CodexAssetAutomationBPLibrary.h"
-#include "CodexVehicleControlRigUnits.h"
-#include "CodexVehicleShowcaseDriveComponent.h"
+DEFINE_LOG_CATEGORY(LogCodexAssetAutomationCommandlet);
 
-#include "Animation/AnimSequence.h"
-#include "Animation/Skeleton.h"
-#include "Animation/WidgetAnimation.h"
-#include "AssetRegistry/AssetData.h"
-#include "AssetRegistry/AssetRegistryModule.h"
-#include "AssetRegistry/IAssetRegistry.h"
-#include "AssetCompilingManager.h"
-#include "AssetImportTask.h"
-#include "AssetToolsModule.h"
-#include "BoneWeights.h"
-#include "Blueprint/UserWidget.h"
-#include "Blueprint/WidgetNavigation.h"
-#include "Blueprint/WidgetBlueprintGeneratedClass.h"
-#include "Blueprint/WidgetTree.h"
-#include "Channels/MovieSceneFloatChannel.h"
-#include "Components/AudioComponent.h"
-#include "Components/Button.h"
-#include "Components/CanvasPanel.h"
-#include "Components/CanvasPanelSlot.h"
-#include "Components/SceneComponent.h"
-#include "Components/SkeletalMeshComponent.h"
-#include "Components/TextBlock.h"
-#include "Components/Widget.h"
-#include "ControlRig.h"
-#include "ControlRigComponent.h"
-#include "ControlRigBlueprintFactory.h"
-#include "ControlRigBlueprintLegacy.h"
-#include "ControlRigGizmoLibrary.h"
-#include "Dom/JsonObject.h"
-#include "Engine/Blueprint.h"
-#include "Engine/SCS_Node.h"
-#include "Engine/SkeletalMesh.h"
-#include "Engine/SkeletalMeshSocket.h"
-#include "Engine/SimpleConstructionScript.h"
-#include "Engine/StaticMesh.h"
-#include "Engine/Texture.h"
-#include "Engine/Texture2D.h"
-#include "Engine/TextureRenderTarget2D.h"
-#include "Editor.h"
-#include "EditorFramework/AssetImportData.h"
-#include "FileHelpers.h"
-#include "Factories/FbxAnimSequenceImportData.h"
-#include "Factories/FbxImportUI.h"
-#include "Factories/FbxSkeletalMeshImportData.h"
-#include "Factories/FbxStaticMeshImportData.h"
-#include "Factories/MaterialFactoryNew.h"
-#include "Framework/Application/SlateApplication.h"
-#include "GameFramework/Actor.h"
-#include "HAL/FileManager.h"
-#include "HAL/IConsoleManager.h"
-#include "IAssetTools.h"
-#include "ImageUtils.h"
-#include "Kismet2/BlueprintEditorUtils.h"
-#include "Kismet2/KismetEditorUtilities.h"
-#include "MaterialExpressionIO.h"
-#include "MaterialEditingLibrary.h"
-#include "MaterialDomain.h"
-#include "Materials/Material.h"
-#include "Materials/MaterialFunctionInterface.h"
-#include "Materials/MaterialInterface.h"
-#include "Materials/MaterialExpressionScalarParameter.h"
-#include "Materials/MaterialExpressionVectorParameter.h"
-#include "Materials/MaterialInstance.h"
-#include "Materials/MaterialInstanceConstant.h"
-#include "MeshReductionSettings.h"
-#include "MeshDescription.h"
-#include "MeshUtilitiesCommon.h"
-#include "Misc/App.h"
-#include "Misc/FileHelper.h"
-#include "Misc/FeedbackContext.h"
-#include "Misc/EngineVersion.h"
-#include "Misc/ObjectThumbnail.h"
-#include "Misc/PackageName.h"
-#include "Misc/Paths.h"
-#include "Modules/ModuleManager.h"
-#include "ModularRig.h"
-#include "MovieScene.h"
-#include "NiagaraComponent.h"
-#include "NiagaraEmitter.h"
-#include "NiagaraEmitterFactoryNew.h"
-#include "NiagaraEditorSettings.h"
-#include "NiagaraEditorUtilities.h"
-#include "NiagaraSpriteRendererProperties.h"
-#include "NiagaraSystem.h"
-#include "NiagaraSystemFactoryNew.h"
-#include "ObjectTools.h"
-#include "OverlappingCorners.h"
-#include "PackageMigrationContext.h"
-#include "PhysicsEngine/AggregateGeom.h"
-#include "PhysicsEngine/BodySetup.h"
-#include "PhysicsEngine/BoxElem.h"
-#include "PhysicsEngine/ConvexElem.h"
-#include "ReferenceSkeleton.h"
-#include "Rendering/SkeletalMeshLODModel.h"
-#include "Rendering/SkeletalMeshModel.h"
-#include "RigVMModel/RigVMClient.h"
-#include "RigVMModel/RigVMController.h"
-#include "RigVMModel/RigVMGraph.h"
-#include "RigVMModel/RigVMNode.h"
-#include "RigVMModel/RigVMPin.h"
-#include "RigVMModel/Nodes/RigVMUnitNode.h"
-#include "Rigs/RigHierarchy.h"
-#include "Rigs/RigHierarchyController.h"
-#include "Serialization/JsonReader.h"
-#include "Serialization/JsonSerializer.h"
-#include "Serialization/JsonWriter.h"
-#include "Sections/MovieSceneFloatSection.h"
-#include "SkeletalMeshAttributes.h"
-#include "SkeletalMeshOperations.h"
-#include "SkeletalMeshTypes.h"
-#include "Sound/SoundAttenuation.h"
-#include "Sound/SoundBase.h"
-#include "Sound/SoundConcurrency.h"
-#include "Sound/SoundWave.h"
-#include "Slate/WidgetRenderer.h"
-#include "RenderingThread.h"
-#include "PhysicsEngine/SphereElem.h"
-#include "PhysicsEngine/SphylElem.h"
-#include "Stateless/NiagaraStatelessEmitter.h"
-#include "Stateless/NiagaraStatelessEmitterTemplate.h"
-#include "Stateless/NiagaraStatelessSpawnInfo.h"
-#include "StaticMeshAttributes.h"
-#include "StaticMeshOperations.h"
-#include "StaticMeshResources.h"
-#include "Tracks/MovieSceneFloatTrack.h"
-#include "UObject/MetaData.h"
-#include "UObject/Package.h"
-#include "UObject/SoftObjectPath.h"
-#include "UObject/SavePackage.h"
-#include "UObject/UnrealType.h"
-#include "Units/Execution/RigUnit_BeginExecution.h"
-#include "Units/Execution/RigUnit_PrepareForExecution.h"
-#include "Units/Hierarchy/RigUnit_GetControlTransform.h"
-#include "Units/Hierarchy/RigUnit_SetTransform.h"
-#include "WidgetBlueprint.h"
-#include "WidgetBlueprintFactory.h"
-#include "Widgets/SWidget.h"
+using namespace CodexAssetAutomation::CommandletPrivate;
 
-DEFINE_LOG_CATEGORY_STATIC(LogCodexAssetAutomationCommandlet, Log, All);
+UCodexAssetAutomationCommandlet::UCodexAssetAutomationCommandlet()
+{
+    IsClient = false;
+    IsEditor = true;
+    LogToConsole = true;
+    ShowErrorCount = true;
+}
 
-// The implementation is split into ordered fragments to keep source files small while preserving this translation unit.
-#include "CodexAssetAutomationCommandletParts/CodexAssetAutomationCommandlet.Part01.inl"
-#include "CodexAssetAutomationCommandletParts/CodexAssetAutomationCommandlet.Part02.inl"
-#include "CodexAssetAutomationCommandletParts/CodexAssetAutomationCommandlet.Part03.inl"
-#include "CodexAssetAutomationCommandletParts/CodexAssetAutomationCommandlet.Part04.inl"
-#include "CodexAssetAutomationCommandletParts/CodexAssetAutomationCommandlet.Part05.inl"
-#include "CodexAssetAutomationCommandletParts/CodexAssetAutomationCommandlet.Part06.inl"
-#include "CodexAssetAutomationCommandletParts/CodexAssetAutomationCommandlet.Part07.inl"
-#include "CodexAssetAutomationCommandletParts/CodexAssetAutomationCommandlet.Part08.inl"
-#include "CodexAssetAutomationCommandletParts/CodexAssetAutomationCommandlet.Part09.inl"
-#include "CodexAssetAutomationCommandletParts/CodexAssetAutomationCommandlet.Part10.inl"
-#include "CodexAssetAutomationCommandletParts/CodexAssetAutomationCommandlet.Part11.inl"
-#include "CodexAssetAutomationCommandletParts/CodexAssetAutomationCommandlet.Part12.inl"
+int32 UCodexAssetAutomationCommandlet::Main(const FString& Params)
+{
+    FString Mode;
+    FString RequestPath;
+    FString OutPath;
+
+    FParse::Value(*Params, TEXT("Mode="), Mode);
+    FParse::Value(*Params, TEXT("Request="), RequestPath);
+    FParse::Value(*Params, TEXT("Out="), OutPath);
+
+    if (Mode.IsEmpty())
+    {
+        UE_LOG(LogCodexAssetAutomationCommandlet, Error, TEXT("Missing -Mode=<Capability|Validate|PlanExport|ExecuteExport|Observe|ImportAssets|AuthorAssets|RepairAssets>"));
+        return 1;
+    }
+    if (OutPath.IsEmpty())
+    {
+        UE_LOG(LogCodexAssetAutomationCommandlet, Error, TEXT("Missing -Out=<report.json>"));
+        return 1;
+    }
+
+    TSharedRef<FJsonObject> Output = MakeShared<FJsonObject>();
+    if (Mode.Equals(TEXT("Capability"), ESearchCase::IgnoreCase))
+    {
+        Output = BuildCapabilityObject();
+    }
+    else
+    {
+        TSharedPtr<FJsonObject> Request;
+        FString Error;
+        if (RequestPath.IsEmpty() || !ReadJsonFile(RequestPath, Request, Error))
+        {
+            UE_LOG(LogCodexAssetAutomationCommandlet, Error, TEXT("%s"), *Error);
+            return 1;
+        }
+
+        if (Mode.Equals(TEXT("Validate"), ESearchCase::IgnoreCase))
+        {
+            Output = BuildValidationReport(Request);
+        }
+        else if (Mode.Equals(TEXT("PlanExport"), ESearchCase::IgnoreCase))
+        {
+            Output = BuildPlanReport(Request);
+        }
+        else if (Mode.Equals(TEXT("ExecuteExport"), ESearchCase::IgnoreCase))
+        {
+            Output = ExecuteExport(Request);
+        }
+        else if (Mode.Equals(TEXT("Observe"), ESearchCase::IgnoreCase))
+        {
+            Output = BuildObservationBundle(Request);
+        }
+        else if (Mode.Equals(TEXT("ImportAssets"), ESearchCase::IgnoreCase))
+        {
+            Output = ImportAssetsIntoSandbox(Request);
+        }
+        else if (Mode.Equals(TEXT("AuthorAssets"), ESearchCase::IgnoreCase))
+        {
+            Output = AuthorAssets(Request);
+        }
+        else if (Mode.Equals(TEXT("RepairAssets"), ESearchCase::IgnoreCase))
+        {
+            Output = AuthorAssets(Request, TEXT("repair_assets"));
+        }
+        else
+        {
+            UE_LOG(LogCodexAssetAutomationCommandlet, Error, TEXT("Unknown mode: %s"), *Mode);
+            return 1;
+        }
+    }
+
+    if (!WriteJsonFile(OutPath, Output))
+    {
+        UE_LOG(LogCodexAssetAutomationCommandlet, Error, TEXT("Failed to write output JSON: %s"), *OutPath);
+        return 1;
+    }
+
+    UE_LOG(LogCodexAssetAutomationCommandlet, Display, TEXT("Wrote %s"), *OutPath);
+    return 0;
+}

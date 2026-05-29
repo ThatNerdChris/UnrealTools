@@ -1,8 +1,9 @@
-    StaticMesh->PostEditChange();
-    return StaticMesh;
-}
+#include "CodexAssetAutomationCommandlet.Internal.h"
 
-TSharedRef<FJsonObject> AuthorAssets(const TSharedPtr<FJsonObject>& Request, const FString& ResultMode = TEXT("author_assets"))
+namespace CodexAssetAutomation::CommandletPrivate
+{
+
+TSharedRef<FJsonObject> AuthorAssets(const TSharedPtr<FJsonObject>& Request, const FString& ResultMode )
 {
     TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
     Result->SetStringField(TEXT("schema_version"), SchemaVersion);
@@ -998,3 +999,32 @@ TSharedRef<FJsonObject> BuildObservationBundle(const TSharedPtr<FJsonObject>& Re
         TEXT("front"),
         TEXT("back"),
         TEXT("left"),
+        TEXT("right"),
+        TEXT("top"),
+        TEXT("bottom"),
+        TEXT("three_quarter"),
+        TEXT("wireframe"),
+        TEXT("collision"),
+        TEXT("normals_tangents"),
+        TEXT("lod"),
+        TEXT("uv"),
+        TEXT("material_slots"),
+        TEXT("material_graph"),
+        TEXT("material_instance_parameters"),
+        TEXT("waveform"),
+        TEXT("spectrogram"),
+        TEXT("niagara_system_summary"),
+        TEXT("niagara_emitters_renderers_spawn"),
+        TEXT("skeleton"),
+        TEXT("skin_weights"),
+        TEXT("skin_weight_heatmaps"),
+        TEXT("animation_pose"),
+        TEXT("animation_skinned_mesh"),
+        TEXT("control_rig_hierarchy"),
+        TEXT("control_rig_runtime_pose")
+    };
+    Observation->SetArrayField(TEXT("required_visual_views"), ToJsonStringArray(RequiredViews));
+    return Observation;
+}
+
+} // namespace CodexAssetAutomation::CommandletPrivate

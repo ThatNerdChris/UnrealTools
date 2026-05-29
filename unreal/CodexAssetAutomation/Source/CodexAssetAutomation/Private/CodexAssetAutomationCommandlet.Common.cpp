@@ -1,7 +1,7 @@
-namespace
+#include "CodexAssetAutomationCommandlet.Internal.h"
+
+namespace CodexAssetAutomation::CommandletPrivate
 {
-constexpr const TCHAR* SchemaVersion = TEXT("1.0.0");
-constexpr int32 UefnStaticMeshVertexLimit = 20000;
 
 TSharedPtr<FJsonValue> JsonString(const FString& Value)
 {
@@ -128,8 +128,6 @@ FString PackageNameToObjectPath(const FString& PackageName)
     return PackageName + TEXT(".") + FPackageName::GetLongPackageAssetName(PackageName);
 }
 
-bool SaveAuthoredAssetPackage(UObject* AuthoredAsset);
-
 FString DomainForAsset(UObject* Asset)
 {
     if (!IsValid(Asset))
@@ -253,8 +251,6 @@ bool StringContainsUnknownToken(const FString& Value)
 {
     return Value == TEXT("unknown") || Value.Contains(TEXT("unknown"));
 }
-
-bool ReportContainsUnknown(const TSharedPtr<FJsonObject>& Object);
 
 bool JsonValueContainsUnknown(const TSharedPtr<FJsonValue>& Value)
 {
@@ -998,3 +994,8 @@ TSharedRef<FJsonObject> PackageFileObject(IAssetRegistry& AssetRegistry, const F
         Object->SetNumberField(TEXT("asset_import_source_file_count"), 0);
         Object->SetArrayField(TEXT("asset_import_source_files"), TArray<TSharedPtr<FJsonValue>>());
         Object->SetBoolField(TEXT("requires_external_provenance"), false);
+    }
+    return Object;
+}
+
+} // namespace CodexAssetAutomation::CommandletPrivate

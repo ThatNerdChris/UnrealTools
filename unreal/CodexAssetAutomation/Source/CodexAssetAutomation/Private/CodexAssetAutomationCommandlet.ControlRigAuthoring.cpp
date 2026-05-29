@@ -1,5 +1,7 @@
-    return NiagaraSystem;
-}
+#include "CodexAssetAutomationCommandlet.Internal.h"
+
+namespace CodexAssetAutomation::CommandletPrivate
+{
 
 bool TryReadVector3Field(const TSharedPtr<FJsonObject>& Object, const TCHAR* FieldName, FVector& OutValue, FString& OutFailureReason)
 {
@@ -998,3 +1000,281 @@ UControlRigBlueprint* AuthorControlRigBlueprintAsset(
         if (Operation->HasField(TEXT("control_shape_rotation"))
             && !TryReadVector3Field(Operation, TEXT("control_shape_rotation"), ControlShapeRotationEuler, OutFailureReason))
         {
+            return nullptr;
+        }
+        if (Operation->HasField(TEXT("control_shape_scale"))
+            && !TryReadVector3Field(Operation, TEXT("control_shape_scale"), ControlShapeScale, OutFailureReason))
+        {
+            return nullptr;
+        }
+        if (!IsFiniteVector3(ControlShapeTranslation) || !IsFiniteVector3(ControlShapeRotationEuler) || !IsPositiveFiniteScale3D(ControlShapeScale))
+        {
+            OutFailureReason = FString::Printf(
+                TEXT("Control Rig control shape transform components must be finite and scale must be positive. translation=%s rotation=%s scale=%s"),
+                *ControlShapeTranslation.ToString(),
+                *ControlShapeRotationEuler.ToString(),
+                *ControlShapeScale.ToString());
+            return nullptr;
+        }
+    }
+    FString SolveMode;
+    Operation->TryGetStringField(TEXT("solve_mode"), SolveMode);
+    SolveMode.TrimStartAndEndInline();
+    const bool bHasSolveMode = !SolveMode.IsEmpty();
+    FVector TranslationOffset = FVector::ZeroVector;
+    double VehicleWheelRadiusCm = 34.0;
+    double VehicleDriveDistanceCm = 150.0;
+    double VehicleSteerDegrees = 28.0;
+    bool bPropagateToChildren = true;
+    Operation->TryGetBoolField(TEXT("propagate_to_children"), bPropagateToChildren);
+    FString RequestedTargetBone;
+    Operation->TryGetStringField(TEXT("target_bone"), RequestedTargetBone);
+    RequestedTargetBone.TrimStartAndEndInline();
+    if (bHasSolveMode)
+    {
+        if (bModular)
+        {
+            OutFailureReason = TEXT("Authored solve fixtures are supported only for non-modular Control Rig Blueprints");
+            return nullptr;
+        }
+        if (!SolveMode.Equals(TEXT("root-translation"), ESearchCase::IgnoreCase)
+            && !SolveMode.Equals(TEXT("bone-translation"), ESearchCase::IgnoreCase)
+            && !SolveMode.Equals(TEXT("vehicle-wheel-spin-steer"), ESearchCase::IgnoreCase)
+            && !SolveMode.Equals(TEXT("vehicle_wheel_spin_steer"), ESearchCase::IgnoreCase))
+        {
+            OutFailureReason = FString::Printf(TEXT("Unsupported Control Rig solve_mode '%s'. Supported modes are root-translation, bone-translation, and vehicle-wheel-spin-steer."), *SolveMode);
+            return nullptr;
+        }
+        if (SolveMode.Equals(TEXT("root-translation"), ESearchCase::IgnoreCase)
+            || SolveMode.Equals(TEXT("bone-translation"), ESearchCase::IgnoreCase))
+        {
+            if (!TryReadVector3Field(Operation, TEXT("translation_offset"), TranslationOffset, OutFailureReason))
+            {
+                return nullptr;
+            }
+            if (SolveMode.Equals(TEXT("bone-translation"), ESearchCase::IgnoreCase) && RequestedTargetBone.IsEmpty())
+            {
+                OutFailureReason = TEXT("target_bone is required for Control Rig solve_mode bone-translation");
+                return nullptr;
+            }
+        }
+        else
+        {
+            Operation->TryGetNumberField(TEXT("vehicle_wheel_radius"), VehicleWheelRadiusCm);
+            Operation->TryGetNumberField(TEXT("vehicle_drive_distance"), VehicleDriveDistanceCm);
+            Operation->TryGetNumberField(TEXT("vehicle_steer_degrees"), VehicleSteerDegrees);
+            if (!FMath::IsFinite(VehicleWheelRadiusCm) || VehicleWheelRadiusCm <= UE_KINDA_SMALL_NUMBER)
+            {
+                OutFailureReason = FString::Printf(TEXT("vehicle_wheel_radius must be finite and positive: %.6f"), VehicleWheelRadiusCm);
+                return nullptr;
+            }
+            if (!FMath::IsFinite(VehicleDriveDistanceCm) || FMath::Abs(VehicleDriveDistanceCm) <= UE_KINDA_SMALL_NUMBER)
+            {
+                OutFailureReason = FString::Printf(TEXT("vehicle_drive_distance must be finite and non-zero: %.6f"), VehicleDriveDistanceCm);
+                return nullptr;
+            }
+            if (!FMath::IsFinite(VehicleSteerDegrees) || FMath::Abs(VehicleSteerDegrees) > 75.0)
+            {
+                OutFailureReason = FString::Printf(TEXT("vehicle_steer_degrees must be finite and within +/-75 degrees: %.6f"), VehicleSteerDegrees);
+                return nullptr;
+            }
+        }
+    }
+    if (bIncludeControls && bModular)
+    {
+        OutFailureReason = TEXT("Authored custom control fixtures are currently supported only for non-modular Control Rig Blueprints");
+        return nullptr;
+    }
+
+    UPackage* Package = nullptr;
+    UObject* ExistingObject = nullptr;
+    FString PackageName;
+    FString AssetName;
+    if (!PrepareAuthorPackage(AssetPath, bReplaceExisting, UControlRigBlueprint::StaticClass(), Package, ExistingObject, PackageName, AssetName, OutFailureReason))
+    {
+        return nullptr;
+    }
+
+    if (ExistingObject && bReplaceExisting)
+    {
+        if (!MoveExistingObjectAsideForReplacement(ExistingObject, AssetName, OutFailureReason))
+        {
+            return nullptr;
+        }
+        ExistingObject = nullptr;
+    }
+
+    UControlRigBlueprint* ControlRigBlueprint = Cast<UControlRigBlueprint>(ExistingObject);
+    const bool bCreated = ControlRigBlueprint == nullptr;
+    if (ControlRigBlueprint == nullptr)
+    {
+        UControlRigBlueprintFactory* ControlRigFactory = NewObject<UControlRigBlueprintFactory>();
+        ControlRigFactory->ParentClass = bModular ? UModularRig::StaticClass() : UControlRig::StaticClass();
+        ControlRigBlueprint = Cast<UControlRigBlueprint>(ControlRigFactory->FactoryCreateNew(
+            UControlRigBlueprint::StaticClass(),
+            Package,
+            FName(*AssetName),
+            RF_Public | RF_Standalone | RF_Transactional,
+            nullptr,
+            GWarn));
+    }
+    if (!IsValid(ControlRigBlueprint))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to create Control Rig Blueprint: %s"), *AssetPath);
+        return nullptr;
+    }
+    if (!bHasSolveMode && (bCreated || bReplaceExisting))
+    {
+        ClearCodexControlRigSolveMetadata(ControlRigBlueprint);
+    }
+    if (!bIncludeControls && (bCreated || bReplaceExisting))
+    {
+        ClearCodexControlRigControlMetadata(ControlRigBlueprint);
+    }
+
+    FString SourceAssetPath;
+    Operation->TryGetStringField(TEXT("source_asset"), SourceAssetPath);
+    if (bHasSolveMode && SourceAssetPath.IsEmpty())
+    {
+        OutFailureReason = TEXT("source_asset is required for authored Control Rig solve fixtures");
+        return nullptr;
+    }
+    if (bIncludeControls && SourceAssetPath.IsEmpty())
+    {
+        OutFailureReason = TEXT("source_asset is required for authored Control Rig custom control fixtures");
+        return nullptr;
+    }
+    if (!SourceAssetPath.IsEmpty())
+    {
+        FAssetData SourceAssetData;
+        UObject* SourceAsset = LoadAssetFromPath(AssetRegistry, SourceAssetPath, SourceAssetData);
+        USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(SourceAsset);
+        USkeleton* Skeleton = SkeletalMesh ? SkeletalMesh->GetSkeleton() : Cast<USkeleton>(SourceAsset);
+        if (!IsValid(Skeleton))
+        {
+            OutFailureReason = FString::Printf(TEXT("Control Rig source must be a skeletal mesh or skeleton: %s"), *SourceAssetPath);
+            return nullptr;
+        }
+
+        if (URigHierarchyController* Controller = ControlRigBlueprint->GetHierarchyController())
+        {
+            if (SkeletalMesh)
+            {
+                Controller->ImportBonesFromSkeletalMesh(SkeletalMesh, NAME_None, true, true, false, false);
+                Controller->ImportCurvesFromSkeletalMesh(SkeletalMesh, NAME_None, false, false);
+            }
+            else
+            {
+                Controller->ImportBones(Skeleton, NAME_None, true, true, false, false);
+                Controller->ImportCurves(Skeleton, NAME_None, false, false);
+            }
+        }
+        else
+        {
+            OutFailureReason = TEXT("Control Rig hierarchy controller was unavailable");
+            return nullptr;
+        }
+
+        ControlRigBlueprint->GetSourceHierarchyImport() = Skeleton;
+        ControlRigBlueprint->GetSourceCurveImport() = Skeleton;
+        if (SkeletalMesh)
+        {
+            ControlRigBlueprint->SetPreviewMesh(SkeletalMesh);
+        }
+        ControlRigBlueprint->PropagateHierarchyFromBPToInstances();
+
+        if (bIncludeControls)
+        {
+            const FReferenceSkeleton& RefSkeleton = SkeletalMesh ? SkeletalMesh->GetRefSkeleton() : Skeleton->GetReferenceSkeleton();
+            FTransform ControlShapeTransform(
+                FRotator(ControlShapeRotationEuler.X, ControlShapeRotationEuler.Y, ControlShapeRotationEuler.Z),
+                ControlShapeTranslation,
+                ControlShapeScale);
+            ControlShapeTransform.NormalizeRotation();
+            if (!AuthorControlRigSourceFkControlFixture(
+                ControlRigBlueprint,
+                RefSkeleton,
+                RequestedControlTargetBone,
+                RequestedControlShapeName,
+                ControlShapeTransform,
+                SourceAssetPath,
+                OutFailureReason))
+            {
+                return nullptr;
+            }
+        }
+
+        if (bHasSolveMode)
+        {
+            const FReferenceSkeleton& RefSkeleton = SkeletalMesh ? SkeletalMesh->GetRefSkeleton() : Skeleton->GetReferenceSkeleton();
+            if (RefSkeleton.GetNum() <= 0)
+            {
+                OutFailureReason = FString::Printf(TEXT("Control Rig source has an empty reference skeleton: %s"), *SourceAssetPath);
+                return nullptr;
+            }
+
+            if (SolveMode.Equals(TEXT("vehicle-wheel-spin-steer"), ESearchCase::IgnoreCase)
+                || SolveMode.Equals(TEXT("vehicle_wheel_spin_steer"), ESearchCase::IgnoreCase))
+            {
+                if (!AuthorControlRigVehicleWheelSolve(
+                    ControlRigBlueprint,
+                    RefSkeleton,
+                    VehicleWheelRadiusCm,
+                    VehicleDriveDistanceCm,
+                    VehicleSteerDegrees,
+                    OutFailureReason))
+                {
+                    return nullptr;
+                }
+            }
+            else
+            {
+                FName TargetBone = NAME_None;
+                if (SolveMode.Equals(TEXT("root-translation"), ESearchCase::IgnoreCase))
+                {
+                    TargetBone = RefSkeleton.GetBoneName(0);
+                }
+                else
+                {
+                    TargetBone = FName(*RequestedTargetBone);
+                }
+
+                FTransform ReferenceGlobalTransform = FTransform::Identity;
+                if (!TryGetReferenceSkeletonComponentTransform(RefSkeleton, TargetBone, ReferenceGlobalTransform))
+                {
+                    OutFailureReason = FString::Printf(TEXT("Control Rig solve target bone '%s' was not found in source skeleton %s"), *TargetBone.ToString(), *SourceAssetPath);
+                    return nullptr;
+                }
+
+                FTransform ExpectedGlobalTransform = ReferenceGlobalTransform;
+                ExpectedGlobalTransform.SetLocation(ReferenceGlobalTransform.GetLocation() + TranslationOffset);
+                if (!AuthorControlRigExpectedSetTransformSolve(
+                    ControlRigBlueprint,
+                    TargetBone,
+                    TranslationOffset,
+                    ExpectedGlobalTransform,
+                    bPropagateToChildren,
+                    OutFailureReason))
+                {
+                    return nullptr;
+                }
+            }
+            SetControlRigMetadataValue(ControlRigBlueprint, TEXT("CodexControlRigSourceAsset"), SourceAssetPath);
+        }
+    }
+
+    if (!bModular)
+    {
+        ControlRigBlueprint->RecompileVM();
+    }
+    FKismetEditorUtilities::CompileBlueprint(ControlRigBlueprint);
+    ControlRigBlueprint->PostEditChange();
+    ControlRigBlueprint->MarkPackageDirty();
+    if (bCreated)
+    {
+        FAssetRegistryModule::AssetCreated(ControlRigBlueprint);
+    }
+    return ControlRigBlueprint;
+}
+
+} // namespace CodexAssetAutomation::CommandletPrivate

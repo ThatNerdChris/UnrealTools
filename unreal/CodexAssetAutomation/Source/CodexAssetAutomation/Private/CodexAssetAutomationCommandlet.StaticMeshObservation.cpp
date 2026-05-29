@@ -1,3 +1,429 @@
+#include "CodexAssetAutomationCommandlet.Internal.h"
+
+namespace CodexAssetAutomation::CommandletPrivate
+{
+
+FString SanitizeObservationFileName(const FString& Value)
+{
+    FString Safe;
+    Safe.Reserve(Value.Len());
+    for (const TCHAR Character : Value)
+    {
+        Safe.AppendChar(FChar::IsAlnum(Character) ? Character : TEXT('_'));
+    }
+    return Safe.IsEmpty() ? TEXT("asset") : Safe;
+}
+
+TSharedRef<FJsonObject> BuildImageRecord(const FString& Kind, const FString& AssetPath, const FString& ViewName)
+{
+    TSharedRef<FJsonObject> Image = MakeShared<FJsonObject>();
+    Image->SetStringField(TEXT("kind"), Kind);
+    Image->SetStringField(TEXT("asset"), AssetPath);
+    if (!ViewName.IsEmpty())
+    {
+        Image->SetStringField(TEXT("view"), ViewName);
+    }
+    return Image;
+}
+
+bool SaveImagePng(const FImageView& Image, const FString& PngPath, int64& OutBytes, FString& OutError)
+{
+    TArray64<uint8> PngData;
+    if (!FImageUtils::CompressImage(PngData, TEXT("png"), Image) || PngData.Num() == 0)
+    {
+        OutError = TEXT("Failed to encode PNG");
+        return false;
+    }
+
+    IFileManager::Get().MakeDirectory(*FPaths::GetPath(PngPath), true);
+    if (!FFileHelper::SaveArrayToFile(PngData, *PngPath))
+    {
+        OutError = FString::Printf(TEXT("Failed to write PNG: %s"), *PngPath);
+        return false;
+    }
+
+    OutBytes = PngData.Num();
+    return true;
+}
+
+void DrawPoint(TArrayView64<FColor> Pixels, const int32 Width, const int32 Height, const int32 X, const int32 Y, const FColor& Color, const int32 Radius)
+{
+    for (int32 OffsetY = -Radius; OffsetY <= Radius; ++OffsetY)
+    {
+        for (int32 OffsetX = -Radius; OffsetX <= Radius; ++OffsetX)
+        {
+            const int32 PixelX = X + OffsetX;
+            const int32 PixelY = Y + OffsetY;
+            if (PixelX >= 0 && PixelX < Width && PixelY >= 0 && PixelY < Height)
+            {
+                Pixels[PixelY * Width + PixelX] = Color;
+            }
+        }
+    }
+}
+
+void DrawLine(TArrayView64<FColor> Pixels, const int32 Width, const int32 Height, FIntPoint A, FIntPoint B, const FColor& Color, const int32 Radius )
+{
+    const int32 Dx = FMath::Abs(B.X - A.X);
+    const int32 Sx = A.X < B.X ? 1 : -1;
+    const int32 Dy = -FMath::Abs(B.Y - A.Y);
+    const int32 Sy = A.Y < B.Y ? 1 : -1;
+    int32 Error = Dx + Dy;
+
+    for (;;)
+    {
+        DrawPoint(Pixels, Width, Height, A.X, A.Y, Color, Radius);
+        if (A == B)
+        {
+            break;
+        }
+        const int32 TwiceError = 2 * Error;
+        if (TwiceError >= Dy)
+        {
+            Error += Dy;
+            A.X += Sx;
+        }
+        if (TwiceError <= Dx)
+        {
+            Error += Dx;
+            A.Y += Sy;
+        }
+    }
+}
+
+void DrawFilledRect(TArrayView64<FColor> Pixels, const int32 Width, const int32 Height, const FIntPoint Min, const FIntPoint Max, const FColor& Color)
+{
+    const int32 X0 = FMath::Clamp(FMath::Min(Min.X, Max.X), 0, Width - 1);
+    const int32 X1 = FMath::Clamp(FMath::Max(Min.X, Max.X), 0, Width - 1);
+    const int32 Y0 = FMath::Clamp(FMath::Min(Min.Y, Max.Y), 0, Height - 1);
+    const int32 Y1 = FMath::Clamp(FMath::Max(Min.Y, Max.Y), 0, Height - 1);
+    for (int32 Y = Y0; Y <= Y1; ++Y)
+    {
+        for (int32 X = X0; X <= X1; ++X)
+        {
+            Pixels[Y * Width + X] = Color;
+        }
+    }
+}
+
+void DrawRectOutline(TArrayView64<FColor> Pixels, const int32 Width, const int32 Height, const FIntPoint Min, const FIntPoint Max, const FColor& Color, const int32 Radius )
+{
+    DrawLine(Pixels, Width, Height, FIntPoint(Min.X, Min.Y), FIntPoint(Max.X, Min.Y), Color, Radius);
+    DrawLine(Pixels, Width, Height, FIntPoint(Max.X, Min.Y), FIntPoint(Max.X, Max.Y), Color, Radius);
+    DrawLine(Pixels, Width, Height, FIntPoint(Max.X, Max.Y), FIntPoint(Min.X, Max.Y), Color, Radius);
+    DrawLine(Pixels, Width, Height, FIntPoint(Min.X, Max.Y), FIntPoint(Min.X, Min.Y), Color, Radius);
+}
+
+FColor StableObservationColor(const FString& Value)
+{
+    const uint32 Hash = GetTypeHash(Value);
+    return FColor(
+        static_cast<uint8>(72 + (Hash & 0x7Fu)),
+        static_cast<uint8>(72 + ((Hash >> 8) & 0x7Fu)),
+        static_cast<uint8>(72 + ((Hash >> 16) & 0x7Fu)),
+        255);
+}
+
+FString ObservationColorToRgbaString(const FColor& Color)
+{
+    return FString::Printf(TEXT("%u,%u,%u,%u"), Color.R, Color.G, Color.B, Color.A);
+}
+
+FColor SpectrogramColor(const double Value)
+{
+    const double T = FMath::Clamp(Value, 0.0, 1.0);
+    const uint8 R = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(32.0 + 222.0 * T), 0, 255));
+    const uint8 G = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(40.0 + 185.0 * FMath::Sqrt(T)), 0, 255));
+    const uint8 B = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(70.0 + 72.0 * (1.0 - T)), 0, 255));
+    return FColor(R, G, B, 255);
+}
+
+bool IsNearlyBlackImage(const FImageView& Image)
+{
+    if (Image.RawData == nullptr || Image.GetNumPixels() <= 0)
+    {
+        return true;
+    }
+
+    FImage Converted;
+    FImageView BgraView = Image;
+    if (Image.Format != ERawImageFormat::BGRA8)
+    {
+        Image.CopyTo(Converted, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+        BgraView = Converted;
+    }
+
+    uint8 MaxLuma = 0;
+    uint8 MaxAlpha = 0;
+    for (const FColor& Pixel : BgraView.AsBGRA8())
+    {
+        MaxAlpha = FMath::Max(MaxAlpha, Pixel.A);
+        MaxLuma = FMath::Max<uint8>(MaxLuma, static_cast<uint8>((static_cast<int32>(Pixel.R) + Pixel.G + Pixel.B) / 3));
+        if (MaxAlpha > 0 && MaxLuma >= 4)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool HasVisibleAlphaPixels(const FImageView& Image)
+{
+    if (Image.RawData == nullptr || Image.GetNumPixels() <= 0)
+    {
+        return false;
+    }
+
+    FImage Converted;
+    FImageView BgraView = Image;
+    if (Image.Format != ERawImageFormat::BGRA8)
+    {
+        Image.CopyTo(Converted, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+        BgraView = Converted;
+    }
+
+    int32 VisiblePixels = 0;
+    for (const FColor& Pixel : BgraView.AsBGRA8())
+    {
+        if (Pixel.A > 8)
+        {
+            ++VisiblePixels;
+            if (VisiblePixels >= 16)
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+FIntPoint ProjectedPointToPixel(const FVector2d& Point, const FVector2d& Min, const FVector2d& Max, const int32 Size, const int32 Margin)
+{
+    const double RangeX = FMath::Max(Max.X - Min.X, 1.0);
+    const double RangeY = FMath::Max(Max.Y - Min.Y, 1.0);
+    const double Usable = static_cast<double>(Size - Margin * 2 - 1);
+    const int32 X = Margin + FMath::RoundToInt(((Point.X - Min.X) / RangeX) * Usable);
+    const int32 Y = Size - Margin - 1 - FMath::RoundToInt(((Point.Y - Min.Y) / RangeY) * Usable);
+    return FIntPoint(X, Y);
+}
+
+double TriangleEdgeFunction(const FVector2d& A, const FVector2d& B, const FVector2d& P)
+{
+    return (P.X - A.X) * (B.Y - A.Y) - (P.Y - A.Y) * (B.X - A.X);
+}
+
+void DrawFilledTriangle(TArrayView64<FColor> Pixels, const int32 Width, const int32 Height, const FIntPoint& A, const FIntPoint& B, const FIntPoint& C, const FColor& Color)
+{
+    const int32 MinX = FMath::Clamp(FMath::Min(A.X, FMath::Min(B.X, C.X)), 0, Width - 1);
+    const int32 MaxX = FMath::Clamp(FMath::Max(A.X, FMath::Max(B.X, C.X)), 0, Width - 1);
+    const int32 MinY = FMath::Clamp(FMath::Min(A.Y, FMath::Min(B.Y, C.Y)), 0, Height - 1);
+    const int32 MaxY = FMath::Clamp(FMath::Max(A.Y, FMath::Max(B.Y, C.Y)), 0, Height - 1);
+    if (MinX > MaxX || MinY > MaxY)
+    {
+        return;
+    }
+
+    const FVector2d AF(static_cast<double>(A.X), static_cast<double>(A.Y));
+    const FVector2d BF(static_cast<double>(B.X), static_cast<double>(B.Y));
+    const FVector2d CF(static_cast<double>(C.X), static_cast<double>(C.Y));
+    const double Area = TriangleEdgeFunction(AF, BF, CF);
+    if (FMath::Abs(Area) <= UE_KINDA_SMALL_NUMBER)
+    {
+        return;
+    }
+
+    for (int32 Y = MinY; Y <= MaxY; ++Y)
+    {
+        for (int32 X = MinX; X <= MaxX; ++X)
+        {
+            const FVector2d P(static_cast<double>(X) + 0.5, static_cast<double>(Y) + 0.5);
+            const double W0 = TriangleEdgeFunction(BF, CF, P);
+            const double W1 = TriangleEdgeFunction(CF, AF, P);
+            const double W2 = TriangleEdgeFunction(AF, BF, P);
+            const bool bInsidePositive = W0 >= 0.0 && W1 >= 0.0 && W2 >= 0.0;
+            const bool bInsideNegative = W0 <= 0.0 && W1 <= 0.0 && W2 <= 0.0;
+            if (bInsidePositive || bInsideNegative)
+            {
+                Pixels[static_cast<int64>(Y) * Width + X] = Color;
+            }
+        }
+    }
+}
+
+TSharedRef<FJsonObject> RenderStaticMeshProjection(
+    UStaticMesh* StaticMesh,
+    const FAssetData& AssetData,
+    const FMeshDescription& MeshDescription,
+    const FString& OutputDir,
+    const FString& ViewName,
+    const FVector3d& AxisU,
+    const FVector3d& AxisV)
+{
+    const FString AssetPath = IsValid(StaticMesh) ? StaticMesh->GetPathName() : AssetData.GetObjectPathString();
+    TSharedRef<FJsonObject> Image = BuildImageRecord(TEXT("static_mesh_projection"), AssetPath, ViewName);
+    if (!IsValid(StaticMesh))
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Static mesh could not be loaded"));
+        return Image;
+    }
+    if (MeshDescription.Vertices().Num() == 0 || MeshDescription.Edges().Num() == 0)
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Static mesh LOD0 has no vertices or edges to project"));
+        return Image;
+    }
+
+    TMap<FVertexID, FVector2d> Projected;
+    FVector2d Min(TNumericLimits<double>::Max(), TNumericLimits<double>::Max());
+    FVector2d Max(TNumericLimits<double>::Lowest(), TNumericLimits<double>::Lowest());
+    const FVector3d U = AxisU.GetSafeNormal();
+    const FVector3d V = AxisV.GetSafeNormal();
+
+    for (const FVertexID VertexID : MeshDescription.Vertices().GetElementIDs())
+    {
+        const FVector3f Position3f = MeshDescription.GetVertexPosition(VertexID);
+        const FVector3d Position(Position3f.X, Position3f.Y, Position3f.Z);
+        const FVector2d ProjectedPoint(FVector3d::DotProduct(Position, U), FVector3d::DotProduct(Position, V));
+        Projected.Add(VertexID, ProjectedPoint);
+        Min.X = FMath::Min(Min.X, ProjectedPoint.X);
+        Min.Y = FMath::Min(Min.Y, ProjectedPoint.Y);
+        Max.X = FMath::Max(Max.X, ProjectedPoint.X);
+        Max.Y = FMath::Max(Max.Y, ProjectedPoint.Y);
+    }
+
+    constexpr int32 Size = 512;
+    constexpr int32 Margin = 34;
+    FImage Raster(Size, Size, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+    TArrayView64<FColor> Pixels = Raster.AsBGRA8();
+    for (FColor& Pixel : Pixels)
+    {
+        Pixel = FColor(246, 247, 241, 255);
+    }
+
+    const FColor EdgeColor(21, 75, 130, 255);
+    for (const FEdgeID EdgeID : MeshDescription.Edges().GetElementIDs())
+    {
+        const TArrayView<const FVertexID> EdgeVertices = MeshDescription.GetEdgeVertices(EdgeID);
+        if (EdgeVertices.Num() < 2)
+        {
+            continue;
+        }
+        const FVector2d* AProjected = Projected.Find(EdgeVertices[0]);
+        const FVector2d* BProjected = Projected.Find(EdgeVertices[1]);
+        if (AProjected == nullptr || BProjected == nullptr)
+        {
+            continue;
+        }
+        DrawLine(
+            Pixels,
+            Size,
+            Size,
+            ProjectedPointToPixel(*AProjected, Min, Max, Size, Margin),
+            ProjectedPointToPixel(*BProjected, Min, Max, Size, Margin),
+            EdgeColor,
+            1
+        );
+    }
+
+    const FString PackageName = AssetData.PackageName.IsNone() ? NormalizePackageName(StaticMesh->GetPathName()) : AssetData.PackageName.ToString();
+    const FString PngPath = FPaths::Combine(OutputDir, SanitizeObservationFileName(PackageName + TEXT("_") + ViewName) + TEXT(".png"));
+    int64 Bytes = 0;
+    FString Error;
+    if (!SaveImagePng(Raster, PngPath, Bytes, Error))
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), Error);
+        return Image;
+    }
+
+    Image->SetStringField(TEXT("status"), TEXT("rendered"));
+    Image->SetStringField(TEXT("path"), PngPath);
+    Image->SetNumberField(TEXT("width"), Size);
+    Image->SetNumberField(TEXT("height"), Size);
+    Image->SetNumberField(TEXT("bytes"), static_cast<double>(Bytes));
+    Image->SetNumberField(TEXT("edge_count"), MeshDescription.Edges().Num());
+    return Image;
+}
+
+void AppendStaticMeshProjectionImages(UStaticMesh* StaticMesh, const FAssetData& AssetData, const FString& OutputDir, TArray<TSharedPtr<FJsonValue>>& VisualImages)
+{
+    FMeshDescription* MeshDescription = IsValid(StaticMesh) ? StaticMesh->GetMeshDescription(0) : nullptr;
+    if (MeshDescription == nullptr)
+    {
+        TSharedRef<FJsonObject> Image = BuildImageRecord(TEXT("static_mesh_projection"), IsValid(StaticMesh) ? StaticMesh->GetPathName() : AssetData.GetObjectPathString(), TEXT("lod0"));
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Static mesh LOD0 mesh description is unavailable"));
+        VisualImages.Add(JsonObjectValue(Image));
+        return;
+    }
+
+    struct FProjectionView
+    {
+        const TCHAR* Name;
+        FVector3d U;
+        FVector3d V;
+    };
+
+    const FProjectionView Views[] = {
+        { TEXT("front"), FVector3d(1.0, 0.0, 0.0), FVector3d(0.0, 0.0, 1.0) },
+        { TEXT("back"), FVector3d(-1.0, 0.0, 0.0), FVector3d(0.0, 0.0, 1.0) },
+        { TEXT("left"), FVector3d(0.0, 1.0, 0.0), FVector3d(0.0, 0.0, 1.0) },
+        { TEXT("right"), FVector3d(0.0, -1.0, 0.0), FVector3d(0.0, 0.0, 1.0) },
+        { TEXT("top"), FVector3d(1.0, 0.0, 0.0), FVector3d(0.0, 1.0, 0.0) },
+        { TEXT("bottom"), FVector3d(1.0, 0.0, 0.0), FVector3d(0.0, -1.0, 0.0) },
+        { TEXT("three_quarter"), FVector3d(1.0, -1.0, 0.0), FVector3d(0.35, 0.35, 0.87) }
+    };
+
+    for (const FProjectionView& View : Views)
+    {
+        VisualImages.Add(JsonObjectValue(RenderStaticMeshProjection(StaticMesh, AssetData, *MeshDescription, OutputDir, View.Name, View.U, View.V)));
+    }
+}
+
+TSharedRef<FJsonObject> RenderStaticMeshMaterialSlotProjection(
+    UStaticMesh* StaticMesh,
+    const FAssetData& AssetData,
+    const FMeshDescription& MeshDescription,
+    const FString& OutputDir,
+    const FString& ViewName,
+    const FVector3d& AxisU,
+    const FVector3d& AxisV)
+{
+    const FString AssetPath = IsValid(StaticMesh) ? StaticMesh->GetPathName() : AssetData.GetObjectPathString();
+    TSharedRef<FJsonObject> Image = BuildImageRecord(TEXT("static_mesh_material_slot_projection"), AssetPath, ViewName);
+    if (!IsValid(StaticMesh))
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Static mesh could not be loaded"));
+        return Image;
+    }
+    if (MeshDescription.Vertices().Num() == 0 || MeshDescription.Triangles().Num() == 0)
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Static mesh LOD0 has no vertices or triangles to project"));
+        return Image;
+    }
+
+    const FVector3d U = AxisU.GetSafeNormal();
+    const FVector3d V = AxisV.GetSafeNormal();
+    const FVector3d W = FVector3d::CrossProduct(U, V).GetSafeNormal();
+
+    struct FProjectedMaterialTriangle
+    {
+        FIntPoint A;
+        FIntPoint B;
+        FIntPoint C;
+        FColor FillColor;
+        double Depth = 0.0;
+    };
+
+    struct FMaterialSlotProjectionStats
+    {
+        FName SlotName = NAME_None;
+        FName MaterialSlotName = NAME_None;
+        FName ImportedMaterialSlotName = NAME_None;
+        int32 MaterialIndex = INDEX_NONE;
         FString MaterialPath;
         FColor Color = FColor::White;
         int32 TriangleCount = 0;
@@ -335,12 +761,6 @@ void AppendStaticMeshUvImages(UStaticMesh* StaticMesh, const FAssetData& AssetDa
         VisualImages.Add(JsonObjectValue(RenderStaticMeshUvImage(StaticMesh, AssetData, *MeshDescription, Channel, OutputDir, ViewName)));
     }
 }
-
-struct FObservationLine3d
-{
-    FVector3d A;
-    FVector3d B;
-};
 
 FVector2d ProjectObservationPoint(const FVector3d& Point, const FVector3d& U, const FVector3d& V)
 {
@@ -830,171 +1250,4 @@ void AppendStaticMeshCollisionImages(UStaticMesh* StaticMesh, const FAssetData& 
     VisualImages.Add(JsonObjectValue(RenderStaticMeshSimpleCollisionProjection(StaticMesh, AssetData, OutputDir, TEXT("three_quarter"), FVector3d(1.0, -1.0, 0.0), FVector3d(0.35, 0.35, 0.87))));
 }
 
-TArray<FTransform> BuildReferenceSkeletonComponentTransforms(const FReferenceSkeleton& RefSkeleton)
-{
-    const TArray<FTransform>& LocalTransforms = RefSkeleton.GetRefBonePose();
-    TArray<FTransform> ComponentTransforms;
-    ComponentTransforms.SetNum(LocalTransforms.Num());
-    for (int32 BoneIndex = 0; BoneIndex < LocalTransforms.Num(); ++BoneIndex)
-    {
-        const int32 ParentIndex = RefSkeleton.GetParentIndex(BoneIndex);
-        ComponentTransforms[BoneIndex] = ParentIndex >= 0 && ComponentTransforms.IsValidIndex(ParentIndex)
-            ? LocalTransforms[BoneIndex] * ComponentTransforms[ParentIndex]
-            : LocalTransforms[BoneIndex];
-    }
-    return ComponentTransforms;
-}
-
-TSharedRef<FJsonObject> RenderSkeletalReferenceSkeletonProjection(
-    USkeletalMesh* SkeletalMesh,
-    const FAssetData& AssetData,
-    const FString& OutputDir,
-    const FString& ViewName,
-    const FVector3d& AxisU,
-    const FVector3d& AxisV)
-{
-    const FString AssetPath = IsValid(SkeletalMesh) ? SkeletalMesh->GetPathName() : AssetData.GetObjectPathString();
-    TSharedRef<FJsonObject> Image = BuildImageRecord(TEXT("skeletal_reference_skeleton_projection"), AssetPath, ViewName);
-    if (!IsValid(SkeletalMesh))
-    {
-        Image->SetStringField(TEXT("status"), TEXT("failed"));
-        Image->SetStringField(TEXT("reason"), TEXT("Skeletal mesh could not be loaded"));
-        return Image;
-    }
-    if (OutputDir.IsEmpty())
-    {
-        Image->SetStringField(TEXT("status"), TEXT("failed"));
-        Image->SetStringField(TEXT("reason"), TEXT("No observation_output_dir was provided"));
-        return Image;
-    }
-
-    const FReferenceSkeleton& RefSkeleton = SkeletalMesh->GetRefSkeleton();
-    const int32 BoneCount = RefSkeleton.GetNum();
-    if (BoneCount <= 0)
-    {
-        Image->SetStringField(TEXT("status"), TEXT("failed"));
-        Image->SetStringField(TEXT("reason"), TEXT("Skeletal mesh reference skeleton has no bones"));
-        return Image;
-    }
-
-    const TArray<FTransform> ComponentTransforms = BuildReferenceSkeletonComponentTransforms(RefSkeleton);
-    TArray<FVector2d> Projected;
-    Projected.SetNum(ComponentTransforms.Num());
-    FVector2d Min(TNumericLimits<double>::Max(), TNumericLimits<double>::Max());
-    FVector2d Max(TNumericLimits<double>::Lowest(), TNumericLimits<double>::Lowest());
-    const FVector3d U = AxisU.GetSafeNormal();
-    const FVector3d V = AxisV.GetSafeNormal();
-    for (int32 BoneIndex = 0; BoneIndex < ComponentTransforms.Num(); ++BoneIndex)
-    {
-        const FVector Location = ComponentTransforms[BoneIndex].GetLocation();
-        const FVector3d Position(Location.X, Location.Y, Location.Z);
-        const FVector2d Point(FVector3d::DotProduct(Position, U), FVector3d::DotProduct(Position, V));
-        Projected[BoneIndex] = Point;
-        Min.X = FMath::Min(Min.X, Point.X);
-        Min.Y = FMath::Min(Min.Y, Point.Y);
-        Max.X = FMath::Max(Max.X, Point.X);
-        Max.Y = FMath::Max(Max.Y, Point.Y);
-    }
-
-    constexpr int32 Size = 512;
-    constexpr int32 Margin = 38;
-    FImage Raster(Size, Size, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
-    TArrayView64<FColor> Pixels = Raster.AsBGRA8();
-    for (FColor& Pixel : Pixels)
-    {
-        Pixel = FColor(246, 247, 241, 255);
-    }
-
-    const FColor BoneColor(33, 91, 149, 255);
-    const FColor JointColor(190, 55, 46, 255);
-    int32 DrawnBoneCount = 0;
-    int32 RootCount = 0;
-    for (int32 BoneIndex = 0; BoneIndex < BoneCount; ++BoneIndex)
-    {
-        const FIntPoint BonePoint = ProjectedPointToPixel(Projected[BoneIndex], Min, Max, Size, Margin);
-        const int32 ParentIndex = RefSkeleton.GetParentIndex(BoneIndex);
-        if (ParentIndex >= 0 && Projected.IsValidIndex(ParentIndex))
-        {
-            DrawLine(Pixels, Size, Size, ProjectedPointToPixel(Projected[ParentIndex], Min, Max, Size, Margin), BonePoint, BoneColor, 2);
-            ++DrawnBoneCount;
-        }
-        else
-        {
-            ++RootCount;
-        }
-        DrawPoint(Pixels, Size, Size, BonePoint.X, BonePoint.Y, JointColor, 2);
-    }
-
-    const FString PackageName = AssetData.PackageName.IsNone() ? NormalizePackageName(SkeletalMesh->GetPathName()) : AssetData.PackageName.ToString();
-    const FString PngPath = FPaths::Combine(OutputDir, SanitizeObservationFileName(PackageName + TEXT("_skeleton_") + ViewName) + TEXT(".png"));
-    int64 Bytes = 0;
-    FString Error;
-    if (!SaveImagePng(Raster, PngPath, Bytes, Error))
-    {
-        Image->SetStringField(TEXT("status"), TEXT("failed"));
-        Image->SetStringField(TEXT("reason"), Error);
-        return Image;
-    }
-
-    Image->SetStringField(TEXT("status"), TEXT("rendered"));
-    Image->SetStringField(TEXT("path"), PngPath);
-    Image->SetNumberField(TEXT("width"), Size);
-    Image->SetNumberField(TEXT("height"), Size);
-    Image->SetNumberField(TEXT("bytes"), static_cast<double>(Bytes));
-    Image->SetNumberField(TEXT("bone_count"), BoneCount);
-    Image->SetNumberField(TEXT("drawn_bone_count"), DrawnBoneCount);
-    Image->SetNumberField(TEXT("root_count"), RootCount);
-    Image->SetStringField(TEXT("source"), TEXT("USkeletalMesh.GetRefSkeleton ref-pose component transforms"));
-    return Image;
-}
-
-void AppendSkeletalReferenceSkeletonImages(USkeletalMesh* SkeletalMesh, const FAssetData& AssetData, const FString& OutputDir, TArray<TSharedPtr<FJsonValue>>& VisualImages)
-{
-    struct FProjectionView
-    {
-        const TCHAR* Name;
-        FVector3d U;
-        FVector3d V;
-    };
-
-    const FProjectionView Views[] = {
-        { TEXT("front"), FVector3d(0.0, 1.0, 0.0), FVector3d(0.0, 0.0, 1.0) },
-        { TEXT("side"), FVector3d(1.0, 0.0, 0.0), FVector3d(0.0, 0.0, 1.0) },
-        { TEXT("top"), FVector3d(1.0, 0.0, 0.0), FVector3d(0.0, 1.0, 0.0) },
-        { TEXT("three_quarter"), FVector3d(1.0, -1.0, 0.0), FVector3d(0.35, 0.35, 0.87) }
-    };
-
-    for (const FProjectionView& View : Views)
-    {
-        VisualImages.Add(JsonObjectValue(RenderSkeletalReferenceSkeletonProjection(SkeletalMesh, AssetData, OutputDir, View.Name, View.U, View.V)));
-    }
-}
-
-TSharedRef<FJsonObject> RenderSkeletalSkinWeightHistogram(USkeletalMesh* SkeletalMesh, const FAssetData& AssetData, const FString& OutputDir)
-{
-    const FString AssetPath = IsValid(SkeletalMesh) ? SkeletalMesh->GetPathName() : AssetData.GetObjectPathString();
-    TSharedRef<FJsonObject> Image = BuildImageRecord(TEXT("skeletal_skin_weight_histogram"), AssetPath, TEXT("lod0_influence_counts"));
-    if (!IsValid(SkeletalMesh))
-    {
-        Image->SetStringField(TEXT("status"), TEXT("failed"));
-        Image->SetStringField(TEXT("reason"), TEXT("Skeletal mesh could not be loaded"));
-        return Image;
-    }
-    if (OutputDir.IsEmpty())
-    {
-        Image->SetStringField(TEXT("status"), TEXT("failed"));
-        Image->SetStringField(TEXT("reason"), TEXT("No observation_output_dir was provided"));
-        return Image;
-    }
-
-    const FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel();
-    if (!ImportedModel || ImportedModel->LODModels.Num() <= 0)
-    {
-        Image->SetStringField(TEXT("status"), TEXT("failed"));
-        Image->SetStringField(TEXT("reason"), TEXT("Skeletal imported model or LOD0 data was unavailable"));
-        return Image;
-    }
-
-    TArray<int32> InfluenceCounts;
-    InfluenceCounts.Init(0, MAX_TOTAL_INFLUENCES + 1);
-    int32 VertexCount = 0;
+} // namespace CodexAssetAutomation::CommandletPrivate

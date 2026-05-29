@@ -1,3 +1,120 @@
+#include "CodexAssetAutomationBPLibrary.Internal.h"
+
+namespace CodexAssetAutomation::BPLibraryPrivate
+{
+
+FColor CodexMaterialExpressionClassColor(const UMaterialExpression* Expression)
+{
+    if (!Expression || !Expression->GetClass())
+    {
+        return FColor(130, 130, 124, 255);
+    }
+
+    const FString ClassName = Expression->GetClass()->GetName();
+    if (ClassName.Contains(TEXT("Texture")))
+    {
+        return FColor(47, 111, 165, 255);
+    }
+    if (ClassName.Contains(TEXT("Vector")))
+    {
+        return FColor(190, 103, 48, 255);
+    }
+    if (ClassName.Contains(TEXT("Scalar")) || ClassName.Contains(TEXT("Constant")))
+    {
+        return FColor(123, 91, 154, 255);
+    }
+    if (ClassName.Contains(TEXT("Multiply")) || ClassName.Contains(TEXT("Add")) || ClassName.Contains(TEXT("Subtract")) || ClassName.Contains(TEXT("Divide")))
+    {
+        return FColor(62, 139, 95, 255);
+    }
+    if (ClassName.Contains(TEXT("Parameter")))
+    {
+        return FColor(38, 144, 126, 255);
+    }
+    return CodexStableObservationColor(ClassName);
+}
+
+const FExpressionInput* CodexTryGetExpressionInputProperty(const FStructProperty* StructProperty, const void* Container)
+{
+    if (!StructProperty || !StructProperty->Struct || Container == nullptr)
+    {
+        return nullptr;
+    }
+    const FString StructName = StructProperty->Struct->GetName();
+    if (StructProperty->Struct->FindPropertyByName(TEXT("Expression")) == nullptr
+        || (StructName != TEXT("ExpressionInput") && !StructName.EndsWith(TEXT("MaterialInput"))))
+    {
+        return nullptr;
+    }
+    return StructProperty->ContainerPtrToValuePtr<FExpressionInput>(Container);
+}
+
+void CodexAppendExpressionInputEdges(
+    const void* Container,
+    const UStruct* Struct,
+    const TMap<const UMaterialExpression*, int32>& NodeIndices,
+    const int32 OwnerIndex,
+    TArray<FCodexMaterialObservationEdge>& OutEdges)
+{
+    if (Container == nullptr || Struct == nullptr || OwnerIndex == INDEX_NONE)
+    {
+        return;
+    }
+
+    for (TFieldIterator<FProperty> PropertyIt(Struct, EFieldIteratorFlags::IncludeSuper); PropertyIt; ++PropertyIt)
+    {
+        const FStructProperty* StructProperty = CastField<FStructProperty>(*PropertyIt);
+        const FExpressionInput* Input = CodexTryGetExpressionInputProperty(StructProperty, Container);
+        if (!Input || !Input->Expression)
+        {
+            continue;
+        }
+
+        const int32* SourceIndex = NodeIndices.Find(Input->Expression);
+        if (SourceIndex == nullptr)
+        {
+            continue;
+        }
+
+        FCodexMaterialObservationEdge Edge;
+        Edge.FromIndex = *SourceIndex;
+        Edge.ToIndex = OwnerIndex;
+        OutEdges.Add(Edge);
+    }
+}
+
+void CodexAppendMaterialRootInputEdges(
+    const UMaterialEditorOnlyData* EditorOnlyData,
+    const TMap<const UMaterialExpression*, int32>& NodeIndices,
+    TArray<FCodexMaterialObservationEdge>& OutEdges)
+{
+    if (!EditorOnlyData)
+    {
+        return;
+    }
+
+    for (TFieldIterator<FProperty> PropertyIt(EditorOnlyData->GetClass(), EFieldIteratorFlags::IncludeSuper); PropertyIt; ++PropertyIt)
+    {
+        const FStructProperty* StructProperty = CastField<FStructProperty>(*PropertyIt);
+        const FExpressionInput* Input = CodexTryGetExpressionInputProperty(StructProperty, EditorOnlyData);
+        if (!Input || !Input->Expression)
+        {
+            continue;
+        }
+
+        const int32* SourceIndex = NodeIndices.Find(Input->Expression);
+        if (SourceIndex == nullptr)
+        {
+            continue;
+        }
+
+        FCodexMaterialObservationEdge Edge;
+        Edge.FromIndex = *SourceIndex;
+        Edge.ToIndex = INDEX_NONE;
+        Edge.RootInputName = PropertyIt->GetName();
+        OutEdges.Add(Edge);
+    }
+}
 
 TSharedRef<FJsonObject> CodexRenderMaterialPreviewThumbnail(
     UMaterialInterface* ObservedMaterial,
@@ -685,316 +802,4 @@ TSharedRef<FJsonObject> CodexRenderMaterialInstanceParameterSummary(UMaterialInt
     return Image;
 }
 
-struct FCodexNiagaraObservationEmitter
-{
-    FString Name;
-    FString Mode;
-    bool bEnabled = false;
-    bool bFailed = false;
-    int32 RendererCount = 0;
-    int32 MaterialCount = 0;
-    int32 SpawnParameterCount = 0;
-    double SpawnRate = 0.0;
-};
-
-struct FCodexNiagaraObservationStats
-{
-    TArray<FCodexNiagaraObservationEmitter> Emitters;
-    TSet<FString> MaterialPaths;
-    int32 EnabledEmitterCount = 0;
-    int32 StatelessEmitterCount = 0;
-    int32 StatefulEmitterCount = 0;
-    int32 RendererCount = 0;
-    int32 FailedEmitterDataCount = 0;
-    int32 InnerNiagaraEmitterCount = 0;
-    int32 InnerStatelessEmitterCount = 0;
-    int32 InnerRendererCount = 0;
-    int32 SpawnParameterCount = 0;
-    double AggregateSpawnRate = 0.0;
-    FBox FixedBounds;
-    bool bFixedBoundsValid = false;
-    bool bZeroHandleInnerEmitterMismatch = false;
-};
-
-void CodexAccumulateNiagaraRendererMaterials(
-    const UNiagaraRendererProperties* Renderer,
-    FCodexNiagaraObservationStats& Stats,
-    TSet<FString>& EmitterMaterialPaths)
-{
-    if (!IsValid(Renderer))
-    {
-        return;
-    }
-
-    ++Stats.RendererCount;
-    TArray<UMaterialInterface*> UsedMaterials;
-    Renderer->GetUsedMaterials(nullptr, UsedMaterials);
-    for (UMaterialInterface* Material : UsedMaterials)
-    {
-        if (!IsValid(Material))
-        {
-            continue;
-        }
-
-        const FString MaterialPath = Material->GetPathName();
-        Stats.MaterialPaths.Add(MaterialPath);
-        EmitterMaterialPaths.Add(MaterialPath);
-    }
-}
-
-FCodexNiagaraObservationStats CodexCollectNiagaraObservationStats(UNiagaraSystem* NiagaraSystem)
-{
-    FCodexNiagaraObservationStats Stats;
-    if (!IsValid(NiagaraSystem))
-    {
-        return Stats;
-    }
-
-    Stats.FixedBounds = NiagaraSystem->GetFixedBounds();
-    Stats.bFixedBoundsValid = Stats.FixedBounds.IsValid != 0;
-
-    TArray<UObject*> InnerObjects;
-    GetObjectsWithOuter(NiagaraSystem, InnerObjects, true);
-    for (UObject* InnerObject : InnerObjects)
-    {
-        if (!IsValid(InnerObject))
-        {
-            continue;
-        }
-
-        if (InnerObject->IsA<UNiagaraEmitter>())
-        {
-            ++Stats.InnerNiagaraEmitterCount;
-        }
-        if (InnerObject->IsA<UNiagaraStatelessEmitter>())
-        {
-            ++Stats.InnerStatelessEmitterCount;
-        }
-        if (InnerObject->IsA<UNiagaraRendererProperties>())
-        {
-            ++Stats.InnerRendererCount;
-        }
-    }
-
-    const TArray<FNiagaraEmitterHandle>& EmitterHandles = NiagaraSystem->GetEmitterHandles();
-    Stats.bZeroHandleInnerEmitterMismatch = EmitterHandles.Num() == 0
-        && (Stats.InnerNiagaraEmitterCount + Stats.InnerStatelessEmitterCount) > 0;
-
-    for (const FNiagaraEmitterHandle& Handle : EmitterHandles)
-    {
-        FCodexNiagaraObservationEmitter Emitter;
-        Emitter.Name = Handle.GetName().ToString();
-        Emitter.Mode = EnumToString(Handle.GetEmitterMode());
-        Emitter.bEnabled = Handle.GetIsEnabled();
-        if (Emitter.bEnabled)
-        {
-            ++Stats.EnabledEmitterCount;
-        }
-
-        TSet<FString> EmitterMaterialPaths;
-        if (Handle.GetEmitterMode() == ENiagaraEmitterMode::Stateless)
-        {
-            ++Stats.StatelessEmitterCount;
-            UNiagaraStatelessEmitter* StatelessEmitter = Handle.GetStatelessEmitter();
-            if (!IsValid(StatelessEmitter))
-            {
-                Emitter.bFailed = true;
-                ++Stats.FailedEmitterDataCount;
-                Stats.Emitters.Add(Emitter);
-                continue;
-            }
-
-            for (const UNiagaraRendererProperties* Renderer : StatelessEmitter->GetRenderers())
-            {
-                CodexAccumulateNiagaraRendererMaterials(Renderer, Stats, EmitterMaterialPaths);
-                ++Emitter.RendererCount;
-            }
-
-            const int32 SpawnInfoCount = StatelessEmitter->GetNumSpawnInfos();
-            for (int32 SpawnInfoIndex = 0; SpawnInfoIndex < SpawnInfoCount; ++SpawnInfoIndex)
-            {
-                FNiagaraStatelessSpawnInfo* SpawnInfo = StatelessEmitter->GetSpawnInfoByIndex(SpawnInfoIndex);
-                if (SpawnInfo == nullptr || !SpawnInfo->bEnabled || SpawnInfo->Type != ENiagaraStatelessSpawnInfoType::Rate)
-                {
-                    continue;
-                }
-
-                const double SpawnRate = SpawnInfo->Rate.Min == SpawnInfo->Rate.Max ? SpawnInfo->Rate.Min : SpawnInfo->Rate.Max;
-                Emitter.SpawnRate += SpawnRate;
-                Stats.AggregateSpawnRate += SpawnRate;
-                ++Emitter.SpawnParameterCount;
-                ++Stats.SpawnParameterCount;
-            }
-        }
-        else
-        {
-            ++Stats.StatefulEmitterCount;
-            FVersionedNiagaraEmitterData* EmitterData = Handle.GetEmitterData();
-            if (EmitterData == nullptr)
-            {
-                Emitter.bFailed = true;
-                ++Stats.FailedEmitterDataCount;
-                Stats.Emitters.Add(Emitter);
-                continue;
-            }
-
-            for (const UNiagaraRendererProperties* Renderer : EmitterData->GetRenderers())
-            {
-                CodexAccumulateNiagaraRendererMaterials(Renderer, Stats, EmitterMaterialPaths);
-                ++Emitter.RendererCount;
-            }
-
-            TArray<TSharedPtr<FJsonValue>> SpawnParameters;
-            double EmitterSpawnRate = 0.0;
-            int32 EmitterSpawnParameterCount = 0;
-            AddRapidIterationFloatParameters(EmitterData->EmitterSpawnScriptProps.Script, TEXT("emitter_spawn"), TEXT("SpawnRate"), SpawnParameters, EmitterSpawnRate, EmitterSpawnParameterCount);
-            AddRapidIterationFloatParameters(EmitterData->EmitterUpdateScriptProps.Script, TEXT("emitter_update"), TEXT("SpawnRate"), SpawnParameters, EmitterSpawnRate, EmitterSpawnParameterCount);
-            AddRapidIterationFloatParameters(EmitterData->SpawnScriptProps.Script, TEXT("particle_spawn"), TEXT("SpawnRate"), SpawnParameters, EmitterSpawnRate, EmitterSpawnParameterCount);
-            AddRapidIterationFloatParameters(EmitterData->UpdateScriptProps.Script, TEXT("particle_update"), TEXT("SpawnRate"), SpawnParameters, EmitterSpawnRate, EmitterSpawnParameterCount);
-            Emitter.SpawnRate = EmitterSpawnRate;
-            Emitter.SpawnParameterCount = EmitterSpawnParameterCount;
-            Stats.AggregateSpawnRate += EmitterSpawnRate;
-            Stats.SpawnParameterCount += EmitterSpawnParameterCount;
-        }
-
-        Emitter.MaterialCount = EmitterMaterialPaths.Num();
-        Stats.Emitters.Add(Emitter);
-    }
-
-    return Stats;
-}
-
-TSharedRef<FJsonObject> CodexRenderNiagaraSystemSummary(UNiagaraSystem* NiagaraSystem, const FString& OutputDir)
-{
-    const FString AssetPathText = IsValid(NiagaraSystem) ? NiagaraSystem->GetPathName() : FString();
-    TSharedRef<FJsonObject> Image = CodexBuildImageRecord(TEXT("niagara_system_summary"), AssetPathText, TEXT("emitters_renderers_spawn"));
-    Image->SetStringField(TEXT("runtime"), IsRunningCommandlet() ? TEXT("unreal_commandlet_cpp") : TEXT("live_unreal_editor_cpp_bridge"));
-    Image->SetStringField(TEXT("source"), TEXT("UNiagaraSystem::GetEmitterHandles, renderer materials, stateless spawn infos, rapid-iteration SpawnRate parameters, fixed bounds, and inner Niagara object scan"));
-
-    if (!IsValid(NiagaraSystem))
-    {
-        Image->SetStringField(TEXT("status"), TEXT("failed"));
-        Image->SetStringField(TEXT("reason"), TEXT("Asset is not a UNiagaraSystem"));
-        return Image;
-    }
-    if (OutputDir.IsEmpty())
-    {
-        Image->SetStringField(TEXT("status"), TEXT("failed"));
-        Image->SetStringField(TEXT("reason"), TEXT("No observation_output_dir was provided"));
-        return Image;
-    }
-
-    const FCodexNiagaraObservationStats Stats = CodexCollectNiagaraObservationStats(NiagaraSystem);
-    constexpr int32 Width = 1024;
-    constexpr int32 Height = 576;
-    constexpr int32 MarginX = 48;
-    constexpr int32 TopY = 48;
-    constexpr int32 EmitterTopY = 210;
-    constexpr int32 EmitterBottomY = 480;
-    FImage Raster(Width, Height, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
-    TArrayView64<FColor> Pixels = Raster.AsBGRA8();
-    for (FColor& Pixel : Pixels)
-    {
-        Pixel = FColor(248, 248, 244, 255);
-    }
-
-    const FColor BorderColor(44, 48, 50, 255);
-    const FColor GridColor(207, 209, 202, 255);
-    const FColor EnabledColor(42, 127, 116, 255);
-    const FColor DisabledColor(155, 158, 152, 255);
-    const FColor StatelessColor(58, 105, 170, 255);
-    const FColor StatefulColor(138, 91, 160, 255);
-    const FColor WarningColor(192, 92, 45, 255);
-    const FColor SpawnColor(37, 136, 78, 255);
-    const FColor RendererColor(34, 86, 132, 255);
-    const FColor MaterialColor(190, 132, 40, 255);
-
-    CodexDrawRectOutline(Pixels, Width, Height, FIntPoint(MarginX, TopY), FIntPoint(Width - MarginX, Height - 46), BorderColor, 1);
-    CodexDrawLine(Pixels, Width, Height, FIntPoint(MarginX, EmitterTopY), FIntPoint(Width - MarginX, EmitterTopY), GridColor, 1);
-    CodexDrawLine(Pixels, Width, Height, FIntPoint(MarginX, EmitterBottomY), FIntPoint(Width - MarginX, EmitterBottomY), GridColor, 1);
-
-    const double MaxSpawnForScale = FMath::Max(1.0, Stats.AggregateSpawnRate);
-    const int32 DrawnEmitterCount = FMath::Min(Stats.Emitters.Num(), 32);
-    if (DrawnEmitterCount > 0)
-    {
-        const int32 AvailableWidth = Width - MarginX * 2 - 24;
-        const int32 LaneStep = FMath::Max(24, AvailableWidth / DrawnEmitterCount);
-        const int32 LaneWidth = FMath::Clamp(LaneStep - 8, 18, 72);
-        for (int32 EmitterIndex = 0; EmitterIndex < DrawnEmitterCount; ++EmitterIndex)
-        {
-            const FCodexNiagaraObservationEmitter& Emitter = Stats.Emitters[EmitterIndex];
-            const int32 CenterX = MarginX + 12 + EmitterIndex * LaneStep + LaneStep / 2;
-            const int32 Left = CenterX - LaneWidth / 2;
-            const int32 Right = CenterX + LaneWidth / 2;
-            const FColor BaseColor = Emitter.Mode.Contains(TEXT("Stateless")) ? StatelessColor : StatefulColor;
-            const FColor FillColor = Emitter.bEnabled ? BaseColor : DisabledColor;
-            const int32 BodyTop = EmitterTopY + 18;
-            const int32 BodyBottom = EmitterBottomY - 54;
-            CodexDrawFilledRect(Pixels, Width, Height, FIntPoint(Left, BodyTop), FIntPoint(Right, BodyBottom), FillColor);
-            CodexDrawRectOutline(Pixels, Width, Height, FIntPoint(Left, BodyTop), FIntPoint(Right, BodyBottom), Emitter.bFailed ? WarningColor : BorderColor, Emitter.bFailed ? 3 : 1);
-
-            const int32 RendererBlockHeight = 9;
-            const int32 DrawnRenderers = FMath::Min(Emitter.RendererCount, 10);
-            for (int32 RendererIndex = 0; RendererIndex < DrawnRenderers; ++RendererIndex)
-            {
-                const int32 BlockTop = BodyTop + 8 + RendererIndex * (RendererBlockHeight + 3);
-                CodexDrawFilledRect(Pixels, Width, Height, FIntPoint(Left + 5, BlockTop), FIntPoint(Right - 5, BlockTop + RendererBlockHeight), RendererColor);
-            }
-
-            const double SpawnRatio = FMath::Clamp(Emitter.SpawnRate / MaxSpawnForScale, 0.0, 1.0);
-            const int32 SpawnHeight = FMath::Max(2, FMath::RoundToInt(SpawnRatio * 42.0));
-            CodexDrawFilledRect(Pixels, Width, Height, FIntPoint(Left, EmitterBottomY - SpawnHeight), FIntPoint(Right, EmitterBottomY), SpawnColor);
-
-            const int32 MaterialDots = FMath::Min(Emitter.MaterialCount, 5);
-            for (int32 MaterialIndex = 0; MaterialIndex < MaterialDots; ++MaterialIndex)
-            {
-                CodexDrawPoint(Pixels, Width, Height, Left + 8 + MaterialIndex * 9, BodyBottom + 20, MaterialColor, 3);
-            }
-        }
-    }
-    else
-    {
-        const int32 CenterY = (EmitterTopY + EmitterBottomY) / 2;
-        CodexDrawLine(Pixels, Width, Height, FIntPoint(MarginX + 60, CenterY), FIntPoint(Width - MarginX - 60, CenterY), Stats.bZeroHandleInnerEmitterMismatch ? WarningColor : EnabledColor, Stats.bZeroHandleInnerEmitterMismatch ? 4 : 2);
-        if (Stats.bZeroHandleInnerEmitterMismatch)
-        {
-            CodexDrawLine(Pixels, Width, Height, FIntPoint(Width / 2 - 80, CenterY - 80), FIntPoint(Width / 2 + 80, CenterY + 80), WarningColor, 5);
-            CodexDrawLine(Pixels, Width, Height, FIntPoint(Width / 2 + 80, CenterY - 80), FIntPoint(Width / 2 - 80, CenterY + 80), WarningColor, 5);
-        }
-    }
-
-    const int32 SummaryTop = 82;
-    const int32 SummaryBarHeight = 20;
-    const int32 SummaryMaxWidth = Width - MarginX * 2 - 240;
-    const int32 SummaryLeft = MarginX + 190;
-    const int32 SummaryRight = SummaryLeft + SummaryMaxWidth;
-    const int32 SummaryValues[] = {
-        Stats.Emitters.Num(),
-        Stats.RendererCount,
-        Stats.MaterialPaths.Num(),
-        FMath::RoundToInt(Stats.AggregateSpawnRate),
-        Stats.InnerNiagaraEmitterCount + Stats.InnerStatelessEmitterCount
-    };
-    const FColor SummaryColors[] = {
-        EnabledColor,
-        RendererColor,
-        MaterialColor,
-        SpawnColor,
-        Stats.bZeroHandleInnerEmitterMismatch ? WarningColor : GridColor
-    };
-    int32 MaxSummaryValue = 1;
-    for (const int32 Value : SummaryValues)
-    {
-        MaxSummaryValue = FMath::Max(MaxSummaryValue, Value);
-    }
-    for (int32 RowIndex = 0; RowIndex < 5; ++RowIndex)
-    {
-        const int32 RowY = SummaryTop + RowIndex * 25;
-        CodexDrawRectOutline(Pixels, Width, Height, FIntPoint(SummaryLeft, RowY), FIntPoint(SummaryRight, RowY + SummaryBarHeight), BorderColor, 1);
-        const int32 FillRight = SummaryLeft + FMath::RoundToInt((static_cast<double>(SummaryValues[RowIndex]) / static_cast<double>(MaxSummaryValue)) * static_cast<double>(SummaryMaxWidth));
-        CodexDrawFilledRect(Pixels, Width, Height, FIntPoint(SummaryLeft + 1, RowY + 1), FIntPoint(FillRight, RowY + SummaryBarHeight - 1), SummaryColors[RowIndex]);
-    }
-
-    if (Stats.bFixedBoundsValid)
-    {
-        const FVector Extent = Stats.FixedBounds.GetExtent();
+} // namespace CodexAssetAutomation::BPLibraryPrivate

@@ -1,3 +1,116 @@
+#include "CodexAssetAutomationBPLibrary.Internal.h"
+
+namespace CodexAssetAutomation::BPLibraryPrivate
+{
+
+TSharedRef<FJsonObject> CodexRenderWidgetPreviewImage(UObject* Asset, const FString& OutputDir, const FIntPoint DrawSize, const FString& ViewName)
+{
+    const FString AssetPath = IsValid(Asset) ? Asset->GetPathName() : FString();
+    TSharedRef<FJsonObject> Image = CodexBuildImageRecord(TEXT("widget_umg_render"), AssetPath, ViewName);
+    Image->SetStringField(TEXT("runtime"), TEXT("live_unreal_editor_cpp_bridge"));
+    Image->SetStringField(TEXT("renderer"), TEXT("FWidgetRenderer"));
+    Image->SetNumberField(TEXT("width"), DrawSize.X);
+    Image->SetNumberField(TEXT("height"), DrawSize.Y);
+
+    if (IsRunningCommandlet())
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Widget Blueprint rendered previews require live UnrealEditor.exe runtime, not commandlet runtime"));
+        return Image;
+    }
+    if (!IsValid(Asset))
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Widget asset could not be loaded"));
+        return Image;
+    }
+    if (OutputDir.IsEmpty())
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("No observation_output_dir was provided"));
+        return Image;
+    }
+    if (!FSlateApplication::IsInitialized())
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Slate application is not initialized; Widget Blueprint rendered previews require an initialized Unreal Editor UI runtime"));
+        return Image;
+    }
+
+    const UWidgetBlueprintGeneratedClass* GeneratedClass = nullptr;
+    UWidgetTree* WidgetTree = ResolveWidgetTreeArchetype(Asset, GeneratedClass);
+    if (!WidgetTree || !WidgetTree->RootWidget)
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Widget tree root was unavailable"));
+        return Image;
+    }
+
+    UWorld* EditorWorld = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+    UUserWidget* Instance = nullptr;
+    const bool bCanInstantiate = GeneratedClass
+        && GeneratedClass->IsChildOf(UUserWidget::StaticClass())
+        && EditorWorld != nullptr;
+    if (bCanInstantiate)
+    {
+        Instance = CreateWidget<UUserWidget>(EditorWorld, const_cast<UWidgetBlueprintGeneratedClass*>(GeneratedClass));
+        if (Instance)
+        {
+            Instance->AddToRoot();
+        }
+    }
+
+    TSharedRef<SWidget> SlateWidget = Instance
+        ? Instance->TakeWidget()
+        : WidgetTree->RootWidget->TakeWidget();
+    const FVector2D RenderDrawSize(static_cast<double>(DrawSize.X), static_cast<double>(DrawSize.Y));
+    SlateWidget->SlatePrepass(1.0f);
+
+    FWidgetRenderer WidgetRenderer(/*bUseGammaCorrection*/ true, /*bInClearTarget*/ true);
+    UTextureRenderTarget2D* RenderTarget = FWidgetRenderer::CreateTargetFor(RenderDrawSize, TF_Bilinear, true);
+    if (!RenderTarget)
+    {
+        if (Instance)
+        {
+            Instance->RemoveFromRoot();
+        }
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("FWidgetRenderer did not create a render target"));
+        return Image;
+    }
+
+    RenderTarget->AddToRoot();
+    WidgetRenderer.DrawWidget(RenderTarget, SlateWidget, RenderDrawSize, 0.0f, false);
+    FlushRenderingCommands();
+
+    TArray<FColor> SurfacePixels;
+    FTextureRenderTargetResource* Resource = RenderTarget->GameThread_GetRenderTargetResource();
+    const bool bReadPixels = Resource && Resource->ReadPixels(SurfacePixels);
+    RenderTarget->RemoveFromRoot();
+    if (Instance)
+    {
+        Instance->RemoveFromRoot();
+    }
+
+    if (!bReadPixels || SurfacePixels.Num() != DrawSize.X * DrawSize.Y)
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("Rendered widget pixels could not be read back from the render target"));
+        return Image;
+    }
+
+    FImage Raster(DrawSize.X, DrawSize.Y, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+    TArrayView64<FColor> Pixels = Raster.AsBGRA8();
+    for (int32 Index = 0; Index < SurfacePixels.Num(); ++Index)
+    {
+        Pixels[Index] = SurfacePixels[Index];
+    }
+
+    if (!CodexHasVisibleAlphaPixels(Raster))
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), TEXT("FWidgetRenderer returned a fully transparent or empty image"));
+        return Image;
     }
 
     const UPackage* Package = Asset->GetOutermost();
@@ -595,406 +708,4 @@ void AddWidgetBlueprintQuality(UObject* Asset, const TSharedRef<FJsonObject>& Ob
     Object->SetObjectField(TEXT("menu_animations"), BuildWidgetMenuAnimationQuality(Asset, GeneratedClass));
 }
 
-TSharedRef<FJsonObject> BuildDomainReflectionReport(
-    const FString& Domain,
-    UObject* Asset,
-    const TArray<FString>& RawPropertyNames
-)
-{
-    TSharedRef<FJsonObject> Object = MakeShared<FJsonObject>();
-    Object->SetStringField(TEXT("domain"), Domain);
-    Object->SetStringField(TEXT("asset_path"), AssetPath(Asset));
-    Object->SetStringField(TEXT("asset_class"), IsValid(Asset) && Asset->GetClass() ? Asset->GetClass()->GetName() : FString());
-    Object->SetStringField(TEXT("status"), TEXT("extracted"));
-    AddRawProperties(Asset, RawPropertyNames, Object);
-    return Object;
-}
-
-bool CodexWriteJsonFile(const FString& Path, const TSharedRef<FJsonObject>& Object)
-{
-    IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
-    return FFileHelper::SaveStringToFile(WriteJson(Object), *Path);
-}
-
-bool CodexReadJsonFile(const FString& Path, TSharedPtr<FJsonObject>& OutObject, FString& OutError)
-{
-    FString Text;
-    if (!FFileHelper::LoadFileToString(Text, *Path))
-    {
-        OutError = FString::Printf(TEXT("Failed to read JSON file: %s"), *Path);
-        return false;
-    }
-
-    TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Text);
-    if (!FJsonSerializer::Deserialize(Reader, OutObject) || !OutObject.IsValid())
-    {
-        OutError = FString::Printf(TEXT("Failed to parse JSON file: %s"), *Path);
-        return false;
-    }
-    return true;
-}
-
-void CodexAddIssue(
-    TArray<TSharedPtr<FJsonValue>>& OutIssues,
-    const FString& Severity,
-    const FString& Code,
-    const FString& Message,
-    const FString& Operation = FString())
-{
-    TSharedRef<FJsonObject> Issue = MakeShared<FJsonObject>();
-    Issue->SetStringField(TEXT("severity"), Severity);
-    Issue->SetStringField(TEXT("code"), Code);
-    Issue->SetStringField(TEXT("message"), Message);
-    if (!Operation.IsEmpty())
-    {
-        Issue->SetStringField(TEXT("operation"), Operation);
-    }
-    OutIssues.Add(ObjectValue(Issue));
-}
-
-FString CodexNormalizePackageName(const FString& AssetPath)
-{
-    FString Input = AssetPath;
-    Input.TrimStartAndEndInline();
-    if (Input.IsEmpty())
-    {
-        return FString();
-    }
-
-    if (Input.Contains(TEXT(".")))
-    {
-        return FPackageName::ObjectPathToPackageName(Input);
-    }
-    return Input;
-}
-
-FString CodexPackageNameToObjectPath(const FString& PackageName)
-{
-    if (PackageName.Contains(TEXT(".")))
-    {
-        return PackageName;
-    }
-    return PackageName + TEXT(".") + FPackageName::GetLongPackageAssetName(PackageName);
-}
-
-FAssetData CodexResolveAssetData(IAssetRegistry& AssetRegistry, const FString& AssetPath)
-{
-    const FString PackageName = CodexNormalizePackageName(AssetPath);
-    const FString ObjectPath = AssetPath.Contains(TEXT(".")) ? AssetPath : CodexPackageNameToObjectPath(PackageName);
-
-    FAssetData ByObject = AssetRegistry.GetAssetByObjectPath(FSoftObjectPath(ObjectPath));
-    if (ByObject.IsValid())
-    {
-        return ByObject;
-    }
-
-    TArray<FAssetData> PackageAssets;
-    if (!PackageName.IsEmpty() && AssetRegistry.GetAssetsByPackageName(FName(*PackageName), PackageAssets, false, false) && PackageAssets.Num() > 0)
-    {
-        PackageAssets.Sort([](const FAssetData& A, const FAssetData& B) {
-            return A.AssetName.LexicalLess(B.AssetName);
-        });
-        return PackageAssets[0];
-    }
-
-    return FAssetData();
-}
-
-UObject* CodexLoadAssetFromPath(IAssetRegistry& AssetRegistry, const FString& AssetPath, FAssetData& OutAssetData)
-{
-    OutAssetData = CodexResolveAssetData(AssetRegistry, AssetPath);
-    if (OutAssetData.IsValid())
-    {
-        UObject* LoadedAsset = LoadObject<UObject>(nullptr, *OutAssetData.GetSoftObjectPath().ToString(), nullptr, LOAD_EditorOnly);
-        if (LoadedAsset && LoadedAsset->GetOutermost())
-        {
-            LoadedAsset->GetOutermost()->FullyLoad();
-        }
-        return LoadedAsset ? LoadedAsset : OutAssetData.GetAsset();
-    }
-
-    const FString ObjectPath = AssetPath.Contains(TEXT(".")) ? AssetPath : CodexPackageNameToObjectPath(CodexNormalizePackageName(AssetPath));
-    UObject* LoadedAsset = LoadObject<UObject>(nullptr, *ObjectPath, nullptr, LOAD_EditorOnly);
-    if (LoadedAsset && LoadedAsset->GetOutermost())
-    {
-        LoadedAsset->GetOutermost()->FullyLoad();
-    }
-    return LoadedAsset;
-}
-
-UTexture2D* CodexLoadTexture2DFromPath(const FString& AssetPath, FString& OutFailureReason)
-{
-    if (AssetPath.TrimStartAndEnd().IsEmpty())
-    {
-        OutFailureReason = TEXT("Texture asset path is empty");
-        return nullptr;
-    }
-
-    const FString ObjectPath = AssetPath.Contains(TEXT(".")) ? AssetPath : CodexPackageNameToObjectPath(CodexNormalizePackageName(AssetPath));
-    UTexture2D* Texture = LoadObject<UTexture2D>(nullptr, *ObjectPath, nullptr, LOAD_EditorOnly);
-    if (!IsValid(Texture))
-    {
-        OutFailureReason = FString::Printf(TEXT("Texture2D could not be loaded: %s"), *AssetPath);
-        return nullptr;
-    }
-    return Texture;
-}
-
-UStaticMesh* CodexLoadStaticMeshFromPath(const FString& AssetPath, FString& OutFailureReason)
-{
-    if (AssetPath.TrimStartAndEnd().IsEmpty())
-    {
-        OutFailureReason = TEXT("Static mesh asset path is empty");
-        return nullptr;
-    }
-
-    const FString ObjectPath = AssetPath.Contains(TEXT(".")) ? AssetPath : CodexPackageNameToObjectPath(CodexNormalizePackageName(AssetPath));
-    UStaticMesh* StaticMesh = LoadObject<UStaticMesh>(nullptr, *ObjectPath, nullptr, LOAD_EditorOnly);
-    if (!IsValid(StaticMesh))
-    {
-        OutFailureReason = FString::Printf(TEXT("StaticMesh could not be loaded: %s"), *AssetPath);
-        return nullptr;
-    }
-    return StaticMesh;
-}
-
-bool CodexResolveAuthorAssetPath(const FString& InputAssetPath, FString& OutPackageName, FString& OutAssetName, FString& OutFailureReason)
-{
-    FString AssetPathText = InputAssetPath;
-    AssetPathText.TrimStartAndEndInline();
-    if (!AssetPathText.StartsWith(TEXT("/Game/")))
-    {
-        OutFailureReason = TEXT("Authored asset path must start with /Game/");
-        return false;
-    }
-
-    OutPackageName = CodexNormalizePackageName(AssetPathText);
-    FText PackageNameReason;
-    if (!FPackageName::IsValidLongPackageName(OutPackageName, false, &PackageNameReason))
-    {
-        OutFailureReason = FString::Printf(TEXT("Invalid authored package name: %s"), *PackageNameReason.ToString());
-        return false;
-    }
-
-    OutAssetName = FPackageName::GetLongPackageAssetName(OutPackageName);
-    if (OutAssetName.IsEmpty() || ObjectTools::SanitizeObjectName(OutAssetName) != OutAssetName)
-    {
-        OutFailureReason = FString::Printf(TEXT("Invalid authored asset name: %s"), *OutAssetName);
-        return false;
-    }
-    return true;
-}
-
-bool CodexPrepareAuthorPackage(
-    const FString& AssetPathText,
-    const bool bReplaceExisting,
-    const UClass* ExpectedClass,
-    UPackage*& OutPackage,
-    UObject*& OutExistingObject,
-    FString& OutPackageName,
-    FString& OutAssetName,
-    FString& OutFailureReason)
-{
-    OutPackage = nullptr;
-    OutExistingObject = nullptr;
-    if (!CodexResolveAuthorAssetPath(AssetPathText, OutPackageName, OutAssetName, OutFailureReason))
-    {
-        return false;
-    }
-
-    FString ExistingPackageFile;
-    const bool bPackageExists = FPackageName::DoesPackageExist(OutPackageName, &ExistingPackageFile);
-    if (bPackageExists && !bReplaceExisting)
-    {
-        OutFailureReason = FString::Printf(TEXT("Destination package already exists: %s"), *OutPackageName);
-        return false;
-    }
-
-    if (bPackageExists && bReplaceExisting && FindPackage(nullptr, *OutPackageName) == nullptr)
-    {
-        if (!IFileManager::Get().Delete(*ExistingPackageFile, false, true, true))
-        {
-            OutFailureReason = FString::Printf(TEXT("Failed to delete existing package before replacement: %s"), *ExistingPackageFile);
-            return false;
-        }
-        OutPackage = CreatePackage(*OutPackageName);
-    }
-    else
-    {
-        OutPackage = bPackageExists ? LoadPackage(nullptr, *OutPackageName, LOAD_EditorOnly) : CreatePackage(*OutPackageName);
-    }
-
-    if (OutPackage == nullptr)
-    {
-        OutFailureReason = FString::Printf(TEXT("Failed to create or load package: %s"), *OutPackageName);
-        return false;
-    }
-    OutPackage->FullyLoad();
-
-    OutExistingObject = StaticFindObject(UObject::StaticClass(), OutPackage, *OutAssetName);
-    if (OutExistingObject != nullptr)
-    {
-        if (!bReplaceExisting)
-        {
-            OutFailureReason = FString::Printf(TEXT("Destination object already exists: %s.%s"), *OutPackageName, *OutAssetName);
-            return false;
-        }
-        if (!OutExistingObject->IsA(ExpectedClass))
-        {
-            OutFailureReason = FString::Printf(
-                TEXT("Destination object exists but is %s, not %s"),
-                OutExistingObject->GetClass() ? *OutExistingObject->GetClass()->GetName() : TEXT("unknown"),
-                ExpectedClass ? *ExpectedClass->GetName() : TEXT("expected class")
-            );
-            return false;
-        }
-    }
-    return true;
-}
-
-bool CodexMoveExistingObjectAsideForReplacement(UObject* ExistingObject, const FString& AssetName, FString& OutFailureReason)
-{
-    if (!IsValid(ExistingObject))
-    {
-        return true;
-    }
-
-    ExistingObject->ClearFlags(RF_Public | RF_Standalone);
-    const FName ReplacementName = MakeUniqueObjectName(
-        GetTransientPackage(),
-        ExistingObject->GetClass(),
-        FName(*(AssetName + TEXT("_Replaced")))
-    );
-    if (!ExistingObject->Rename(*ReplacementName.ToString(), GetTransientPackage(), REN_DontCreateRedirectors | REN_ForceNoResetLoaders | REN_NonTransactional))
-    {
-        OutFailureReason = FString::Printf(TEXT("Failed to move existing object aside before replacement: %s"), *ExistingObject->GetPathName());
-        return false;
-    }
-    return true;
-}
-
-bool CodexTryReadLinearColorArray(const TArray<TSharedPtr<FJsonValue>>& Values, FLinearColor& OutColor, FString& OutFailureReason)
-{
-    if (Values.Num() < 3 || Values.Num() > 4)
-    {
-        OutFailureReason = TEXT("Expected color array with 3 or 4 numbers");
-        return false;
-    }
-
-    double Components[4] = {0.0, 0.0, 0.0, 1.0};
-    for (int32 Index = 0; Index < Values.Num(); ++Index)
-    {
-        if (!Values[Index].IsValid() || Values[Index]->Type != EJson::Number)
-        {
-            OutFailureReason = TEXT("Color array contains a non-numeric value");
-            return false;
-        }
-        Components[Index] = Values[Index]->AsNumber();
-    }
-
-    OutColor = FLinearColor(
-        static_cast<float>(FMath::Clamp(Components[0], 0.0, 1.0)),
-        static_cast<float>(FMath::Clamp(Components[1], 0.0, 1.0)),
-        static_cast<float>(FMath::Clamp(Components[2], 0.0, 1.0)),
-        static_cast<float>(FMath::Clamp(Components[3], 0.0, 1.0))
-    );
-    return true;
-}
-
-bool CodexTryReadLinearColorValue(const TSharedPtr<FJsonValue>& Value, FLinearColor& OutColor, FString& OutFailureReason)
-{
-    if (!Value.IsValid() || Value->Type != EJson::Array)
-    {
-        OutFailureReason = TEXT("Expected color array [r,g,b,a]");
-        return false;
-    }
-    return CodexTryReadLinearColorArray(Value->AsArray(), OutColor, OutFailureReason);
-}
-
-bool CodexTryReadLinearColorField(const TSharedPtr<FJsonObject>& Object, const FString& FieldName, FLinearColor& OutColor, FString& OutFailureReason)
-{
-    const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
-    if (!Object.IsValid() || !Object->TryGetArrayField(FieldName, Values) || Values == nullptr)
-    {
-        OutFailureReason = FString::Printf(TEXT("Missing color field: %s"), *FieldName);
-        return false;
-    }
-    return CodexTryReadLinearColorArray(*Values, OutColor, OutFailureReason);
-}
-
-bool CodexTryReadVector3Field(const TSharedPtr<FJsonObject>& Object, const FString& FieldName, FLinearColor& OutVector, FString& OutFailureReason)
-{
-    const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
-    if (!Object.IsValid() || !Object->TryGetArrayField(FieldName, Values) || Values == nullptr)
-    {
-        OutFailureReason = FString::Printf(TEXT("Missing vector field: %s"), *FieldName);
-        return false;
-    }
-    if (Values->Num() != 3)
-    {
-        OutFailureReason = FString::Printf(TEXT("%s must contain exactly 3 numbers"), *FieldName);
-        return false;
-    }
-
-    double Components[3] = {0.0, 0.0, 0.0};
-    for (int32 Index = 0; Index < 3; ++Index)
-    {
-        if (!(*Values)[Index].IsValid() || (*Values)[Index]->Type != EJson::Number)
-        {
-            OutFailureReason = FString::Printf(TEXT("%s contains a non-numeric value"), *FieldName);
-            return false;
-        }
-        Components[Index] = (*Values)[Index]->AsNumber();
-    }
-
-    OutVector = FLinearColor(
-        static_cast<float>(Components[0]),
-        static_cast<float>(Components[1]),
-        static_cast<float>(Components[2]),
-        1.0f
-    );
-    return true;
-}
-
-bool CodexExpressionCollectionContains(FMaterialExpressionCollection& Collection, UMaterialExpression* Expression)
-{
-    for (const TObjectPtr<UMaterialExpression>& Existing : Collection.Expressions)
-    {
-        if (Existing.Get() == Expression)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
-void CodexEnsureExpressionInCollections(UMaterial* Material, UMaterialExpression* Expression)
-{
-    if (!Material || !Expression)
-    {
-        return;
-    }
-
-    Expression->Material = Material;
-    FMaterialExpressionCollection& MaterialCollection = Material->GetExpressionCollection();
-    if (!CodexExpressionCollectionContains(MaterialCollection, Expression))
-    {
-        MaterialCollection.AddExpression(Expression);
-    }
-
-    if (UMaterialEditorOnlyData* EditorOnly = Material->GetEditorOnlyData())
-    {
-        if (!CodexExpressionCollectionContains(EditorOnly->ExpressionCollection, Expression))
-        {
-            EditorOnly->ExpressionCollection.AddExpression(Expression);
-        }
-        EditorOnly->MarkPackageDirty();
-    }
-}
-
-UMaterialExpressionVectorParameter* CodexAddVectorParameterExpression(UMaterial* Material, const FName ParameterName, const FLinearColor Value, const int32 X, const int32 Y)
-{
-    UMaterialExpressionVectorParameter* Expression = Cast<UMaterialExpressionVectorParameter>(
-        UMaterialEditingLibrary::CreateMaterialExpression(Material, UMaterialExpressionVectorParameter::StaticClass(), X, Y)
-    );
-    if (!Expression)
+} // namespace CodexAssetAutomation::BPLibraryPrivate

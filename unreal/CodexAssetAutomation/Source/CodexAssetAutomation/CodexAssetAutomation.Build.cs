@@ -6,6 +6,7 @@ public class CodexAssetAutomation : ModuleRules
     public CodexAssetAutomation(ReadOnlyTargetRules Target) : base(Target)
     {
         PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
+        bUseUnity = false;
 
         PublicDependencyModuleNames.AddRange(new[]
         {

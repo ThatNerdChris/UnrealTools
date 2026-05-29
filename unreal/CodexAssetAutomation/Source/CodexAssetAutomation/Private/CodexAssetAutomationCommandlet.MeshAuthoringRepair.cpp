@@ -1,3 +1,124 @@
+#include "CodexAssetAutomationCommandlet.Internal.h"
+
+namespace CodexAssetAutomation::CommandletPrivate
+{
+
+bool CreateFallbackLightmapUvLayout(FMeshDescription& MeshDescription, const int32 DestinationChannelIndex)
+{
+    if (DestinationChannelIndex < 0 || DestinationChannelIndex >= MAX_MESH_TEXTURE_COORDS_MD)
+    {
+        return false;
+    }
+
+    const int32 TriangleCount = MeshDescription.Triangles().Num();
+    if (TriangleCount <= 0)
+    {
+        return false;
+    }
+
+    FStaticMeshAttributes Attributes(MeshDescription);
+    TVertexInstanceAttributesRef<FVector2f> VertexInstanceUVs = Attributes.GetVertexInstanceUVs();
+    if (DestinationChannelIndex >= VertexInstanceUVs.GetNumChannels())
+    {
+        VertexInstanceUVs.SetNumChannels(DestinationChannelIndex + 1);
+    }
+
+    const int32 GridSize = FMath::Max(1, FMath::CeilToInt(FMath::Sqrt(static_cast<float>(TriangleCount))));
+    const float CellSize = 1.0f / static_cast<float>(GridSize);
+    const float Padding = FMath::Clamp(CellSize * 0.12f, 0.005f, 0.04f);
+
+    int32 TriangleIndex = 0;
+    for (const FTriangleID TriangleID : MeshDescription.Triangles().GetElementIDs())
+    {
+        const TArrayView<const FVertexInstanceID> VertexInstances = MeshDescription.GetTriangleVertexInstances(TriangleID);
+        if (VertexInstances.Num() < 3)
+        {
+            continue;
+        }
+
+        const int32 CellX = TriangleIndex % GridSize;
+        const int32 CellY = TriangleIndex / GridSize;
+        const float MinU = FMath::Clamp(CellX * CellSize + Padding, 0.0f, 1.0f);
+        const float MinV = FMath::Clamp(CellY * CellSize + Padding, 0.0f, 1.0f);
+        const float MaxU = FMath::Clamp((CellX + 1) * CellSize - Padding, 0.0f, 1.0f);
+        const float MaxV = FMath::Clamp((CellY + 1) * CellSize - Padding, 0.0f, 1.0f);
+
+        if (MaxU <= MinU || MaxV <= MinV)
+        {
+            return false;
+        }
+
+        VertexInstanceUVs.Set(VertexInstances[0], DestinationChannelIndex, FVector2f(MinU, MinV));
+        VertexInstanceUVs.Set(VertexInstances[1], DestinationChannelIndex, FVector2f(MaxU, MinV));
+        VertexInstanceUVs.Set(VertexInstances[2], DestinationChannelIndex, FVector2f(MinU, MaxV));
+        ++TriangleIndex;
+    }
+
+    return TriangleIndex > 0;
+}
+
+USkeletalMesh* AuthorVehicleSkeletalMeshAsset(
+    const TSharedPtr<FJsonObject>& Operation,
+    IAssetRegistry& AssetRegistry,
+    FString& OutFailureReason)
+{
+    FString AssetPath;
+    if (!Operation->TryGetStringField(TEXT("asset_path"), AssetPath) || AssetPath.IsEmpty())
+    {
+        OutFailureReason = TEXT("create_vehicle_skeletal_mesh requires asset_path");
+        return nullptr;
+    }
+
+    bool bReplaceExisting = false;
+    Operation->TryGetBoolField(TEXT("replace_existing"), bReplaceExisting);
+
+    double NumberValue = 0.0;
+    float WheelRadius = 34.0f;
+    if (Operation->TryGetNumberField(TEXT("wheel_radius"), NumberValue))
+    {
+        WheelRadius = static_cast<float>(NumberValue);
+    }
+    WheelRadius = FMath::Clamp(WheelRadius, 16.0f, 80.0f);
+
+    float WheelWidth = 22.0f;
+    if (Operation->TryGetNumberField(TEXT("wheel_width"), NumberValue))
+    {
+        WheelWidth = static_cast<float>(NumberValue);
+    }
+    WheelWidth = FMath::Clamp(WheelWidth, 8.0f, 60.0f);
+
+    int32 WheelSides = 40;
+    if (Operation->TryGetNumberField(TEXT("wheel_sides"), NumberValue))
+    {
+        WheelSides = FMath::RoundToInt(NumberValue);
+    }
+    WheelSides = FMath::Clamp(WheelSides, 16, 96);
+
+    auto ResolveMaterial = [&AssetRegistry, &OutFailureReason](const FString& MaterialPath, UMaterialInterface* FallbackMaterial) -> UMaterialInterface*
+    {
+        if (MaterialPath.IsEmpty())
+        {
+            return FallbackMaterial;
+        }
+
+        FAssetData MaterialAssetData;
+        UMaterialInterface* Material = Cast<UMaterialInterface>(LoadAssetFromPath(AssetRegistry, MaterialPath, MaterialAssetData));
+        if (!IsValid(Material))
+        {
+            OutFailureReason = FString::Printf(TEXT("Material could not be loaded or is not a UMaterialInterface: %s"), *MaterialPath);
+            return nullptr;
+        }
+        return Material;
+    };
+
+    FString PaintMaterialPath;
+    Operation->TryGetStringField(TEXT("paint_material"), PaintMaterialPath);
+    FString TireMaterialPath;
+    Operation->TryGetStringField(TEXT("tire_material"), TireMaterialPath);
+    FString HubMaterialPath;
+    Operation->TryGetStringField(TEXT("hub_material"), HubMaterialPath);
+    FString TrimMaterialPath;
+    Operation->TryGetStringField(TEXT("trim_material"), TrimMaterialPath);
 
     UMaterialInterface* DefaultMaterial = UMaterial::GetDefaultMaterial(MD_Surface);
     UMaterialInterface* PaintMaterial = ResolveMaterial(PaintMaterialPath, DefaultMaterial);
@@ -998,3 +1119,8 @@ UStaticMesh* RepairStaticMeshAsset(const TSharedPtr<FJsonObject>& Operation, IAs
     }
 
     StaticMesh->MarkPackageDirty();
+    StaticMesh->PostEditChange();
+    return StaticMesh;
+}
+
+} // namespace CodexAssetAutomation::CommandletPrivate

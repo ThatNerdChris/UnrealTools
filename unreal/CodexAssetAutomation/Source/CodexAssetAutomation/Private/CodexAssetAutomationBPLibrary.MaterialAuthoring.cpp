@@ -1,3 +1,643 @@
+#include "CodexAssetAutomationBPLibrary.Internal.h"
+
+namespace CodexAssetAutomation::BPLibraryPrivate
+{
+
+void CodexFinalizeMaterialEdit(UMaterial* Material)
+{
+    if (!Material)
+    {
+        return;
+    }
+
+    UMaterialEditingLibrary::LayoutMaterialExpressions(Material);
+    UMaterialEditingLibrary::RecompileMaterial(Material);
+    Material->BuildEditorParameterList();
+    Material->ForceRecompileForRendering(EMaterialShaderPrecompileMode::Synchronous);
+    FAssetCompilingManager::Get().FinishAllCompilation();
+    Material->MarkPackageDirty();
+    if (UMaterialEditorOnlyData* EditorOnly = Material->GetEditorOnlyData())
+    {
+        EditorOnly->MarkPackageDirty();
+    }
+
+    FPropertyChangedEvent PropertyChangedEvent(nullptr);
+    Material->PostEditChangeProperty(PropertyChangedEvent);
+    Material->PostEditChange();
+}
+
+bool CodexTryParseMaterialBlendMode(FString Value, EBlendMode& OutBlendMode)
+{
+    Value.TrimStartAndEndInline();
+    Value.ToLowerInline();
+    Value.ReplaceInline(TEXT("_"), TEXT("-"));
+    if (Value == TEXT("opaque"))
+    {
+        OutBlendMode = BLEND_Opaque;
+        return true;
+    }
+    if (Value == TEXT("masked") || Value == TEXT("mask"))
+    {
+        OutBlendMode = BLEND_Masked;
+        return true;
+    }
+    if (Value == TEXT("translucent") || Value == TEXT("transparency"))
+    {
+        OutBlendMode = BLEND_Translucent;
+        return true;
+    }
+    if (Value == TEXT("additive") || Value == TEXT("add"))
+    {
+        OutBlendMode = BLEND_Additive;
+        return true;
+    }
+    return false;
+}
+
+bool CodexTryParseMaterialShadingModel(FString Value, EMaterialShadingModel& OutShadingModel)
+{
+    Value.TrimStartAndEndInline();
+    Value.ToLowerInline();
+    Value.ReplaceInline(TEXT("_"), TEXT("-"));
+    if (Value.IsEmpty() || Value == TEXT("default-lit") || Value == TEXT("lit"))
+    {
+        OutShadingModel = MSM_DefaultLit;
+        return true;
+    }
+    if (Value == TEXT("unlit"))
+    {
+        OutShadingModel = MSM_Unlit;
+        return true;
+    }
+    return false;
+}
+
+bool CodexTryParseMaterialFunctionKind(FString Value, FString& OutKind)
+{
+    Value.TrimStartAndEndInline();
+    Value.ToLowerInline();
+    Value.ReplaceInline(TEXT("_"), TEXT("-"));
+    if (Value.IsEmpty() || Value == TEXT("default") || Value == TEXT("regular") || Value == TEXT("function"))
+    {
+        OutKind = TEXT("default");
+        return true;
+    }
+    if (Value == TEXT("layer") || Value == TEXT("material-layer"))
+    {
+        OutKind = TEXT("material-layer");
+        return true;
+    }
+    if (Value == TEXT("blend") || Value == TEXT("layer-blend") || Value == TEXT("material-layer-blend"))
+    {
+        OutKind = TEXT("material-layer-blend");
+        return true;
+    }
+    return false;
+}
+
+UMaterialExpressionVectorParameter* CodexAddFunctionVectorParameterExpression(UMaterialFunction* Function, const FName ParameterName, const FLinearColor Value, const int32 X, const int32 Y)
+{
+    UMaterialExpressionVectorParameter* Expression = Cast<UMaterialExpressionVectorParameter>(
+        UMaterialEditingLibrary::CreateMaterialExpressionInFunction(Function, UMaterialExpressionVectorParameter::StaticClass(), X, Y));
+    if (!Expression)
+    {
+        return nullptr;
+    }
+    Expression->ParameterName = ParameterName;
+    Expression->DefaultValue = Value;
+    Expression->UpdateMaterialExpressionGuid(true, true);
+    return Expression;
+}
+
+UMaterialExpressionScalarParameter* CodexAddFunctionScalarParameterExpression(UMaterialFunction* Function, const FName ParameterName, const float Value, const int32 X, const int32 Y)
+{
+    UMaterialExpressionScalarParameter* Expression = Cast<UMaterialExpressionScalarParameter>(
+        UMaterialEditingLibrary::CreateMaterialExpressionInFunction(Function, UMaterialExpressionScalarParameter::StaticClass(), X, Y));
+    if (!Expression)
+    {
+        return nullptr;
+    }
+    Expression->ParameterName = ParameterName;
+    Expression->DefaultValue = Value;
+    Expression->UpdateMaterialExpressionGuid(true, true);
+    return Expression;
+}
+
+UMaterialExpressionFunctionInput* CodexAddFunctionInputExpression(
+    UMaterialFunction* Function,
+    const FName InputName,
+    const EFunctionInputType InputType,
+    const FVector4f PreviewValue,
+    const int32 SortPriority,
+    const EBlendInputRelevance BlendInputRelevance,
+    const int32 X,
+    const int32 Y)
+{
+    UMaterialExpressionFunctionInput* Expression = Cast<UMaterialExpressionFunctionInput>(
+        UMaterialEditingLibrary::CreateMaterialExpressionInFunction(Function, UMaterialExpressionFunctionInput::StaticClass(), X, Y));
+    if (!Expression)
+    {
+        return nullptr;
+    }
+    Expression->InputName = InputName;
+    Expression->InputType = InputType;
+    Expression->PreviewValue = PreviewValue;
+    Expression->bUsePreviewValueAsDefault = true;
+    Expression->SortPriority = SortPriority;
+    Expression->BlendInputRelevance = BlendInputRelevance;
+    Expression->ConditionallyGenerateId(true);
+#if WITH_EDITOR
+    Expression->ValidateName();
+#endif
+    return Expression;
+}
+
+UMaterialExpressionFunctionOutput* CodexAddFunctionOutputExpression(
+    UMaterialFunction* Function,
+    const FName OutputName,
+    const int32 SortPriority,
+    const int32 X,
+    const int32 Y)
+{
+    UMaterialExpressionFunctionOutput* Expression = Cast<UMaterialExpressionFunctionOutput>(
+        UMaterialEditingLibrary::CreateMaterialExpressionInFunction(Function, UMaterialExpressionFunctionOutput::StaticClass(), X, Y));
+    if (!Expression)
+    {
+        return nullptr;
+    }
+    Expression->OutputName = OutputName;
+    Expression->SortPriority = SortPriority;
+    Expression->ConditionallyGenerateId(true);
+#if WITH_EDITOR
+    Expression->ValidateName();
+#endif
+    return Expression;
+}
+
+UMaterialExpressionMultiply* CodexAddFunctionMultiplyExpression(UMaterialFunction* Function, const int32 X, const int32 Y)
+{
+    return Cast<UMaterialExpressionMultiply>(
+        UMaterialEditingLibrary::CreateMaterialExpressionInFunction(Function, UMaterialExpressionMultiply::StaticClass(), X, Y));
+}
+
+bool CodexSetDeprecatedObjectArrayProperty(
+    UObject* Owner,
+    const FName PropertyName,
+    const TArray<UObject*>& Objects,
+    FString& OutFailureReason)
+{
+    if (!Owner)
+    {
+        OutFailureReason = FString::Printf(TEXT("Cannot mirror %s because the owning object is invalid"), *PropertyName.ToString());
+        return false;
+    }
+
+    FArrayProperty* ArrayProperty = FindFProperty<FArrayProperty>(Owner->GetClass(), PropertyName);
+    if (!ArrayProperty)
+    {
+        OutFailureReason = FString::Printf(TEXT("Required reflected array property %s was not found on %s"), *PropertyName.ToString(), *Owner->GetClass()->GetName());
+        return false;
+    }
+
+    FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(ArrayProperty->Inner);
+    if (!ObjectProperty || !ObjectProperty->PropertyClass)
+    {
+        OutFailureReason = FString::Printf(TEXT("Reflected array property %s is not an object-reference array"), *PropertyName.ToString());
+        return false;
+    }
+
+    for (UObject* Object : Objects)
+    {
+        if (Object && !Object->IsA(ObjectProperty->PropertyClass))
+        {
+            OutFailureReason = FString::Printf(
+                TEXT("Cannot mirror %s into %s because %s is not a %s"),
+                *Object->GetName(),
+                *PropertyName.ToString(),
+                *Object->GetClass()->GetName(),
+                *ObjectProperty->PropertyClass->GetName());
+            return false;
+        }
+    }
+
+    void* ArrayValue = ArrayProperty->ContainerPtrToValuePtr<void>(Owner);
+    FScriptArrayHelper ArrayHelper(ArrayProperty, ArrayValue);
+    ArrayHelper.EmptyAndAddValues(Objects.Num());
+    for (int32 Index = 0; Index < Objects.Num(); ++Index)
+    {
+        ObjectProperty->SetObjectPropertyValue(ArrayHelper.GetRawPtr(Index), Objects[Index]);
+    }
+    Owner->MarkPackageDirty();
+    return true;
+}
+
+void CodexAssignMaterialFunctionExpressionOwners(UMaterialFunction* Function)
+{
+    if (!Function)
+    {
+        return;
+    }
+
+    FMaterialExpressionCollection& Collection = Function->GetExpressionCollection();
+    for (const TObjectPtr<UMaterialExpression>& Expression : Collection.Expressions)
+    {
+        if (!Expression)
+        {
+            continue;
+        }
+
+        Expression->Modify();
+        Expression->Material = nullptr;
+        Expression->Function = Function;
+        Expression->ClearFlags(RF_Transient);
+        Expression->SetFlags(RF_Transactional);
+        Expression->MarkPackageDirty();
+    }
+
+    for (const TObjectPtr<UMaterialExpressionComment>& Comment : Collection.EditorComments)
+    {
+        if (!Comment)
+        {
+            continue;
+        }
+
+        Comment->Modify();
+        Comment->Material = nullptr;
+        Comment->Function = Function;
+        Comment->ClearFlags(RF_Transient);
+        Comment->SetFlags(RF_Transactional);
+        Comment->MarkPackageDirty();
+    }
+
+    if (UMaterialFunctionEditorOnlyData* EditorOnly = Function->GetEditorOnlyData())
+    {
+        EditorOnly->Modify();
+        EditorOnly->MarkPackageDirty();
+    }
+
+    Function->MarkPackageDirty();
+}
+
+bool CodexMirrorMaterialFunctionGraphForPackageSave(UMaterialFunction* Function, FString& OutFailureReason)
+{
+    if (!Function)
+    {
+        OutFailureReason = TEXT("Cannot mirror material function graph because the function is invalid");
+        return false;
+    }
+
+    CodexAssignMaterialFunctionExpressionOwners(Function);
+
+    TArray<UObject*> Expressions;
+    for (const TObjectPtr<UMaterialExpression>& Expression : Function->GetExpressionCollection().Expressions)
+    {
+        if (Expression)
+        {
+            Expression->SetFlags(RF_Transactional);
+            Expression->MarkPackageDirty();
+            Expressions.Add(Expression.Get());
+        }
+    }
+
+    if (Expressions.Num() == 0)
+    {
+        OutFailureReason = TEXT("Cannot mirror material function graph because no function expressions were authored");
+        return false;
+    }
+
+    if (!FindFProperty<FArrayProperty>(Function->GetClass(), TEXT("FunctionExpressions_DEPRECATED")))
+    {
+        UE_LOG(
+            LogTemp,
+            Warning,
+            TEXT("Material function graph mirroring skipped: FunctionExpressions_DEPRECATED is not reflected on %s. Fresh reload validation must prove graph persistence."),
+            *Function->GetClass()->GetName());
+        return true;
+    }
+
+    if (!CodexSetDeprecatedObjectArrayProperty(Function, TEXT("FunctionExpressions_DEPRECATED"), Expressions, OutFailureReason))
+    {
+        return false;
+    }
+
+    TArray<UObject*> Comments;
+    for (const TObjectPtr<UMaterialExpressionComment>& Comment : Function->GetExpressionCollection().EditorComments)
+    {
+        if (Comment)
+        {
+            Comment->SetFlags(RF_Transactional);
+            Comment->MarkPackageDirty();
+            Comments.Add(Comment.Get());
+        }
+    }
+
+    if (!FindFProperty<FArrayProperty>(Function->GetClass(), TEXT("FunctionEditorComments_DEPRECATED")))
+    {
+        UE_LOG(
+            LogTemp,
+            Warning,
+            TEXT("Material function editor-comment mirroring skipped: FunctionEditorComments_DEPRECATED is not reflected on %s."),
+            *Function->GetClass()->GetName());
+        return true;
+    }
+
+    if (!CodexSetDeprecatedObjectArrayProperty(Function, TEXT("FunctionEditorComments_DEPRECATED"), Comments, OutFailureReason))
+    {
+        return false;
+    }
+
+    return true;
+}
+
+bool CodexFinalizeMaterialFunctionEdit(UMaterialFunction* Function, FString& OutFailureReason)
+{
+    if (!Function)
+    {
+        OutFailureReason = TEXT("Cannot finalize material function because the function is invalid");
+        return false;
+    }
+
+    CodexAssignMaterialFunctionExpressionOwners(Function);
+    UMaterialEditingLibrary::LayoutMaterialFunctionExpressions(Function);
+    UMaterialEditingLibrary::UpdateMaterialFunction(Function, nullptr);
+    CodexAssignMaterialFunctionExpressionOwners(Function);
+    Function->UpdateInputOutputTypes();
+    Function->MarkPackageDirty();
+    if (UMaterialFunctionEditorOnlyData* EditorOnly = Function->GetEditorOnlyData())
+    {
+        EditorOnly->MarkPackageDirty();
+    }
+
+    FPropertyChangedEvent PropertyChangedEvent(nullptr);
+    Function->PostEditChangeProperty(PropertyChangedEvent);
+    CodexAssignMaterialFunctionExpressionOwners(Function);
+    return CodexMirrorMaterialFunctionGraphForPackageSave(Function, OutFailureReason);
+}
+
+bool CodexBuildDefaultMaterialFunctionGraph(
+    UMaterialFunction* Function,
+    const FLinearColor Tint,
+    const double Scale,
+    FString& OutFailureReason)
+{
+    UMaterialEditingLibrary::DeleteAllMaterialExpressionsInFunction(Function);
+
+    UMaterialExpressionFunctionInput* InputColor = CodexAddFunctionInputExpression(
+        Function,
+        TEXT("InputColor"),
+        FunctionInput_Vector3,
+        FVector4f(1.0f, 1.0f, 1.0f, 1.0f),
+        0,
+        EBlendInputRelevance::General,
+        -760,
+        -120);
+    UMaterialExpressionVectorParameter* TintExpression = CodexAddFunctionVectorParameterExpression(Function, TEXT("Tint"), Tint, -760, 80);
+    UMaterialExpressionScalarParameter* ScaleExpression = CodexAddFunctionScalarParameterExpression(Function, TEXT("Scale"), static_cast<float>(Scale), -760, 280);
+    UMaterialExpressionMultiply* TintMultiply = CodexAddFunctionMultiplyExpression(Function, -380, -80);
+    UMaterialExpressionMultiply* ScaleMultiply = CodexAddFunctionMultiplyExpression(Function, -120, 40);
+    UMaterialExpressionFunctionOutput* OutputColor = CodexAddFunctionOutputExpression(Function, TEXT("OutColor"), 0, 180, 40);
+    if (!InputColor || !TintExpression || !ScaleExpression || !TintMultiply || !ScaleMultiply || !OutputColor)
+    {
+        OutFailureReason = TEXT("Failed to create material function expressions for default function graph");
+        return false;
+    }
+
+    InputColor->ConnectExpression(&TintMultiply->A, 0);
+    TintExpression->ConnectExpression(&TintMultiply->B, 0);
+    TintMultiply->ConnectExpression(&ScaleMultiply->A, 0);
+    ScaleExpression->ConnectExpression(&ScaleMultiply->B, 0);
+    ScaleMultiply->ConnectExpression(&OutputColor->A, 0);
+    return true;
+}
+
+bool CodexBuildMaterialLayerFunctionGraph(
+    UMaterialFunction* Function,
+    const FLinearColor BaseColor,
+    const double Roughness,
+    const double Metallic,
+    FString& OutFailureReason)
+{
+    UMaterialEditingLibrary::DeleteAllMaterialExpressionsInFunction(Function);
+
+    UMaterialExpressionVectorParameter* BaseColorExpression = CodexAddFunctionVectorParameterExpression(Function, TEXT("LayerBaseColor"), BaseColor, -760, -160);
+    UMaterialExpressionScalarParameter* RoughnessExpression = CodexAddFunctionScalarParameterExpression(Function, TEXT("LayerRoughness"), static_cast<float>(FMath::Clamp(Roughness, 0.0, 1.0)), -760, 40);
+    UMaterialExpressionScalarParameter* MetallicExpression = CodexAddFunctionScalarParameterExpression(Function, TEXT("LayerMetallic"), static_cast<float>(FMath::Clamp(Metallic, 0.0, 1.0)), -760, 240);
+    UMaterialExpressionMakeMaterialAttributes* MakeAttributes = Cast<UMaterialExpressionMakeMaterialAttributes>(
+        UMaterialEditingLibrary::CreateMaterialExpressionInFunction(Function, UMaterialExpressionMakeMaterialAttributes::StaticClass(), -320, 40));
+    UMaterialExpressionFunctionOutput* OutputAttributes = CodexAddFunctionOutputExpression(Function, TEXT("MaterialAttributes"), 0, 120, 40);
+    if (!BaseColorExpression || !RoughnessExpression || !MetallicExpression || !MakeAttributes || !OutputAttributes)
+    {
+        OutFailureReason = TEXT("Failed to create material layer function expressions");
+        return false;
+    }
+
+    BaseColorExpression->ConnectExpression(&MakeAttributes->BaseColor, 0);
+    RoughnessExpression->ConnectExpression(&MakeAttributes->Roughness, 0);
+    MetallicExpression->ConnectExpression(&MakeAttributes->Metallic, 0);
+    MakeAttributes->ConnectExpression(&OutputAttributes->A, 0);
+    return true;
+}
+
+bool CodexBuildMaterialLayerBlendFunctionGraph(UMaterialFunction* Function, const double Alpha, FString& OutFailureReason)
+{
+    UMaterialEditingLibrary::DeleteAllMaterialExpressionsInFunction(Function);
+
+    UMaterialExpressionFunctionInput* BottomLayer = CodexAddFunctionInputExpression(
+        Function,
+        TEXT("Bottom Layer"),
+        FunctionInput_MaterialAttributes,
+        FVector4f(0.0f, 0.0f, 0.0f, 0.0f),
+        0,
+        EBlendInputRelevance::Bottom,
+        -760,
+        -120);
+    UMaterialExpressionFunctionInput* TopLayer = CodexAddFunctionInputExpression(
+        Function,
+        TEXT("Top Layer"),
+        FunctionInput_MaterialAttributes,
+        FVector4f(0.0f, 0.0f, 0.0f, 0.0f),
+        1,
+        EBlendInputRelevance::Top,
+        -760,
+        80);
+    UMaterialExpressionScalarParameter* AlphaExpression = CodexAddFunctionScalarParameterExpression(Function, TEXT("BlendAlpha"), static_cast<float>(FMath::Clamp(Alpha, 0.0, 1.0)), -760, 280);
+    UMaterialExpressionBlendMaterialAttributes* BlendAttributes = Cast<UMaterialExpressionBlendMaterialAttributes>(
+        UMaterialEditingLibrary::CreateMaterialExpressionInFunction(Function, UMaterialExpressionBlendMaterialAttributes::StaticClass(), -300, 40));
+    UMaterialExpressionFunctionOutput* OutputAttributes = CodexAddFunctionOutputExpression(Function, TEXT("MaterialAttributes"), 0, 140, 40);
+    if (!BottomLayer || !TopLayer || !AlphaExpression || !BlendAttributes || !OutputAttributes)
+    {
+        OutFailureReason = TEXT("Failed to create material layer blend function expressions");
+        return false;
+    }
+
+    BottomLayer->ConnectExpression(&BlendAttributes->A, 0);
+    TopLayer->ConnectExpression(&BlendAttributes->B, 0);
+    AlphaExpression->ConnectExpression(&BlendAttributes->Alpha, 0);
+    BlendAttributes->ConnectExpression(&OutputAttributes->A, 0);
+    return true;
+}
+
+UMaterialFunction* CodexAuthorMaterialFunctionAsset(const TSharedPtr<FJsonObject>& Operation, FString& OutFailureReason)
+{
+    FString AssetPathText;
+    Operation->TryGetStringField(TEXT("asset_path"), AssetPathText);
+
+    bool bReplaceExisting = false;
+    Operation->TryGetBoolField(TEXT("replace_existing"), bReplaceExisting);
+
+    FString KindText = TEXT("default");
+    Operation->TryGetStringField(TEXT("function_kind"), KindText);
+    FString FunctionKind;
+    if (!CodexTryParseMaterialFunctionKind(KindText, FunctionKind))
+    {
+        OutFailureReason = FString::Printf(TEXT("Unsupported material function kind: %s"), *KindText);
+        return nullptr;
+    }
+
+    FLinearColor Tint = FLinearColor(1.0f, 1.0f, 1.0f, 1.0f);
+    if (Operation->HasField(TEXT("tint")) && !CodexTryReadLinearColorField(Operation, TEXT("tint"), Tint, OutFailureReason))
+    {
+        return nullptr;
+    }
+    FLinearColor LayerBaseColor = FLinearColor(0.8f, 0.8f, 0.8f, 1.0f);
+    if (Operation->HasField(TEXT("base_color")) && !CodexTryReadLinearColorField(Operation, TEXT("base_color"), LayerBaseColor, OutFailureReason))
+    {
+        return nullptr;
+    }
+    double Scale = 1.0;
+    Operation->TryGetNumberField(TEXT("scale"), Scale);
+    double Roughness = 0.5;
+    Operation->TryGetNumberField(TEXT("roughness"), Roughness);
+    double Metallic = 0.0;
+    Operation->TryGetNumberField(TEXT("metallic"), Metallic);
+    double Alpha = 0.5;
+    Operation->TryGetNumberField(TEXT("alpha"), Alpha);
+
+    UClass* FunctionClass = UMaterialFunction::StaticClass();
+    UFactory* Factory = NewObject<UMaterialFunctionFactoryNew>();
+    if (FunctionKind == TEXT("material-layer"))
+    {
+        FunctionClass = UMaterialFunctionMaterialLayer::StaticClass();
+        Factory = NewObject<UMaterialFunctionMaterialLayerFactory>();
+    }
+    else if (FunctionKind == TEXT("material-layer-blend"))
+    {
+        FunctionClass = UMaterialFunctionMaterialLayerBlend::StaticClass();
+        Factory = NewObject<UMaterialFunctionMaterialLayerBlendFactory>();
+    }
+
+    UPackage* Package = nullptr;
+    UObject* ExistingObject = nullptr;
+    FString PackageName;
+    FString AssetName;
+    if (!CodexPrepareAuthorPackage(AssetPathText, bReplaceExisting, FunctionClass, Package, ExistingObject, PackageName, AssetName, OutFailureReason))
+    {
+        return nullptr;
+    }
+
+    if (ExistingObject && bReplaceExisting)
+    {
+        if (!CodexMoveExistingObjectAsideForReplacement(ExistingObject, AssetName, OutFailureReason))
+        {
+            return nullptr;
+        }
+        ExistingObject = nullptr;
+    }
+
+    UMaterialFunction* Function = Cast<UMaterialFunction>(ExistingObject);
+    const bool bCreated = Function == nullptr;
+    if (Function == nullptr)
+    {
+        FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools"));
+        UObject* CreatedAsset = AssetToolsModule.Get().CreateAsset(
+            AssetName,
+            FPackageName::GetLongPackagePath(PackageName),
+            FunctionClass,
+            Factory);
+        Function = Cast<UMaterialFunction>(CreatedAsset);
+        if (!Function)
+        {
+            Function = Cast<UMaterialFunction>(Factory->FactoryCreateNew(
+                FunctionClass,
+                Package,
+                FName(*AssetName),
+                RF_Public | RF_Standalone | RF_Transactional,
+                nullptr,
+                GWarn));
+        }
+    }
+
+    if (!IsValid(Function))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to create material function: %s"), *AssetPathText);
+        return nullptr;
+    }
+
+    Function->Modify();
+    Function->PreEditChange(nullptr);
+    Function->Description = TEXT("Codex-authored material function smoke asset");
+    Function->UserExposedCaption = AssetName;
+    Function->bExposeToLibrary = true;
+    if (FunctionKind == TEXT("material-layer"))
+    {
+        Function->SetMaterialFunctionUsage(EMaterialFunctionUsage::MaterialLayer);
+    }
+    else if (FunctionKind == TEXT("material-layer-blend"))
+    {
+        Function->SetMaterialFunctionUsage(EMaterialFunctionUsage::MaterialLayerBlend);
+    }
+    else
+    {
+        Function->SetMaterialFunctionUsage(EMaterialFunctionUsage::Default);
+    }
+
+    bool bGraphBuilt = false;
+    if (FunctionKind == TEXT("material-layer"))
+    {
+        bGraphBuilt = CodexBuildMaterialLayerFunctionGraph(Function, LayerBaseColor, Roughness, Metallic, OutFailureReason);
+    }
+    else if (FunctionKind == TEXT("material-layer-blend"))
+    {
+        bGraphBuilt = CodexBuildMaterialLayerBlendFunctionGraph(Function, Alpha, OutFailureReason);
+    }
+    else
+    {
+        bGraphBuilt = CodexBuildDefaultMaterialFunctionGraph(Function, Tint, Scale, OutFailureReason);
+    }
+    if (!bGraphBuilt)
+    {
+        return nullptr;
+    }
+
+    if (!CodexFinalizeMaterialFunctionEdit(Function, OutFailureReason))
+    {
+        return nullptr;
+    }
+    Package->SetDirtyFlag(true);
+    if (bCreated)
+    {
+        FAssetRegistryModule::AssetCreated(Function);
+    }
+    return Function;
+}
+
+UMaterial* CodexAuthorMaterialAsset(const TSharedPtr<FJsonObject>& Operation, FString& OutFailureReason)
+{
+    FString AssetPathText;
+    Operation->TryGetStringField(TEXT("asset_path"), AssetPathText);
+
+    bool bReplaceExisting = false;
+    Operation->TryGetBoolField(TEXT("replace_existing"), bReplaceExisting);
+
+    FLinearColor BaseColor = FLinearColor(0.8f, 0.8f, 0.8f, 1.0f);
+    if (Operation->HasField(TEXT("base_color")) && !CodexTryReadLinearColorField(Operation, TEXT("base_color"), BaseColor, OutFailureReason))
+    {
+        return nullptr;
+    }
+
+    double Roughness = 0.5;
+    Operation->TryGetNumberField(TEXT("roughness"), Roughness);
+    double Metallic = 0.0;
     Operation->TryGetNumberField(TEXT("metallic"), Metallic);
     double Opacity = 1.0;
     const bool bHasOpacity = Operation->TryGetNumberField(TEXT("opacity"), Opacity);
@@ -571,430 +1211,4 @@ UMaterialInstanceConstant* CodexAuthorMaterialInstanceAsset(
     return Instance;
 }
 
-UMaterialInterface* CodexResolveNiagaraRendererMaterial(const FString& RendererMaterialPath, FString& OutFailureReason)
-{
-    UMaterialInterface* RendererMaterial = nullptr;
-    if (!RendererMaterialPath.TrimStartAndEnd().IsEmpty())
-    {
-        FString NormalizedRendererMaterialPath = RendererMaterialPath.TrimStartAndEnd();
-        if (!NormalizedRendererMaterialPath.Contains(TEXT(".")) && NormalizedRendererMaterialPath.StartsWith(TEXT("/")))
-        {
-            NormalizedRendererMaterialPath = CodexPackageNameToObjectPath(CodexNormalizePackageName(NormalizedRendererMaterialPath));
-        }
-        RendererMaterial = Cast<UMaterialInterface>(FSoftObjectPath(NormalizedRendererMaterialPath).TryLoad());
-        if (!IsValid(RendererMaterial))
-        {
-            RendererMaterial = LoadObject<UMaterialInterface>(nullptr, *NormalizedRendererMaterialPath);
-        }
-        if (!IsValid(RendererMaterial))
-        {
-            OutFailureReason = FString::Printf(TEXT("Niagara renderer material could not be loaded: %s"), *RendererMaterialPath);
-            return nullptr;
-        }
-    }
-    if (!IsValid(RendererMaterial))
-    {
-        RendererMaterial = Cast<UMaterialInterface>(FSoftObjectPath(TEXT("Material'/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial'")).TryLoad());
-    }
-    if (!IsValid(RendererMaterial))
-    {
-        OutFailureReason = TEXT("Niagara default sprite material could not be loaded: /Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial");
-        return nullptr;
-    }
-    return RendererMaterial;
-}
-
-UNiagaraStatelessEmitterTemplate* CodexResolveDefaultStatelessEmitterTemplate(FString& OutFailureReason)
-{
-    UClass* TemplateClass = FindObject<UClass>(nullptr, TEXT("/Script/Niagara.NiagaraStatelessEmitterDefault"));
-    if (!TemplateClass)
-    {
-        TemplateClass = LoadObject<UClass>(nullptr, TEXT("/Script/Niagara.NiagaraStatelessEmitterDefault"));
-    }
-    UNiagaraStatelessEmitterTemplate* EmitterTemplate = TemplateClass
-        ? Cast<UNiagaraStatelessEmitterTemplate>(TemplateClass->GetDefaultObject())
-        : nullptr;
-    if (!IsValid(EmitterTemplate))
-    {
-        OutFailureReason = TEXT("Niagara stateless default emitter template class could not be resolved: /Script/Niagara.NiagaraStatelessEmitterDefault");
-        return nullptr;
-    }
-    return EmitterTemplate;
-}
-
-template <typename TModule>
-TModule* CodexGetMutableStatelessModule(UNiagaraStatelessEmitter* StatelessEmitter)
-{
-    return IsValid(StatelessEmitter)
-        ? Cast<TModule>(StatelessEmitter->GetModule(TModule::StaticClass()))
-        : nullptr;
-}
-
-void CodexSetRange(FNiagaraDistributionRangeVector2& Distribution, const FVector2f& MinValue, const FVector2f& MaxValue)
-{
-    Distribution.Mode = ENiagaraDistributionMode::NonUniformRange;
-    Distribution.Min = MinValue;
-    Distribution.Max = MaxValue;
-}
-
-void CodexSetRange(FNiagaraDistributionRangeVector3& Distribution, const FVector3f& MinValue, const FVector3f& MaxValue)
-{
-    Distribution.Mode = ENiagaraDistributionMode::NonUniformRange;
-    Distribution.Min = MinValue;
-    Distribution.Max = MaxValue;
-}
-
-bool CodexConfigureMagentaTrailEmitter(UNiagaraStatelessEmitter* StatelessEmitter, const bool bSparkEmitter, FString& OutFailureReason)
-{
-    if (!IsValid(StatelessEmitter))
-    {
-        OutFailureReason = TEXT("Cannot configure invalid Niagara stateless emitter.");
-        return false;
-    }
-
-    UNiagaraStatelessModule_InitializeParticle* Initialize = CodexGetMutableStatelessModule<UNiagaraStatelessModule_InitializeParticle>(StatelessEmitter);
-    UNiagaraStatelessModule_ShapeLocation* Shape = CodexGetMutableStatelessModule<UNiagaraStatelessModule_ShapeLocation>(StatelessEmitter);
-    UNiagaraStatelessModule_AddVelocity* AddVelocity = CodexGetMutableStatelessModule<UNiagaraStatelessModule_AddVelocity>(StatelessEmitter);
-    UNiagaraStatelessModule_CurlNoiseForce* CurlNoise = CodexGetMutableStatelessModule<UNiagaraStatelessModule_CurlNoiseForce>(StatelessEmitter);
-    UNiagaraStatelessModule_Drag* Drag = CodexGetMutableStatelessModule<UNiagaraStatelessModule_Drag>(StatelessEmitter);
-    UNiagaraStatelessModule_ScaleColor* ScaleColor = CodexGetMutableStatelessModule<UNiagaraStatelessModule_ScaleColor>(StatelessEmitter);
-    UNiagaraStatelessModule_ScaleSpriteSize* ScaleSpriteSize = CodexGetMutableStatelessModule<UNiagaraStatelessModule_ScaleSpriteSize>(StatelessEmitter);
-    UNiagaraStatelessModule_SpriteRotationRate* RotationRate = CodexGetMutableStatelessModule<UNiagaraStatelessModule_SpriteRotationRate>(StatelessEmitter);
-
-    if (!Initialize || !Shape || !AddVelocity || !CurlNoise || !Drag || !ScaleColor || !ScaleSpriteSize || !RotationRate)
-    {
-        OutFailureReason = FString::Printf(
-            TEXT("Niagara stateless default template did not expose required modules for magenta fire trail: Initialize=%d Shape=%d Velocity=%d Curl=%d Drag=%d ScaleColor=%d ScaleSize=%d RotationRate=%d"),
-            Initialize != nullptr,
-            Shape != nullptr,
-            AddVelocity != nullptr,
-            CurlNoise != nullptr,
-            Drag != nullptr,
-            ScaleColor != nullptr,
-            ScaleSpriteSize != nullptr,
-            RotationRate != nullptr);
-        return false;
-    }
-
-    Initialize->SetIsModuleEnabled(true);
-    Shape->SetIsModuleEnabled(true);
-    AddVelocity->SetIsModuleEnabled(true);
-    CurlNoise->SetIsModuleEnabled(true);
-    Drag->SetIsModuleEnabled(true);
-    ScaleColor->SetIsModuleEnabled(true);
-    ScaleSpriteSize->SetIsModuleEnabled(true);
-    RotationRate->SetIsModuleEnabled(true);
-
-    if (bSparkEmitter)
-    {
-        Initialize->LifetimeDistribution = FNiagaraDistributionRangeFloat(0.22f, 0.72f);
-        Initialize->ColorDistribution.InitConstant(FLinearColor(1.0f, 0.05f, 0.95f, 1.0f));
-        CodexSetRange(Initialize->SpriteSizeDistribution, FVector2f(3.0f, 10.0f), FVector2f(9.0f, 26.0f));
-        CodexSetRange(Initialize->MeshScaleDistribution, FVector3f(0.35f, 0.18f, 0.18f), FVector3f(1.15f, 0.48f, 0.48f));
-        Initialize->SpriteRotationDistribution = FNiagaraDistributionRangeFloat(-180.0f, 180.0f);
-
-        Shape->ShapePrimitive = ENSM_ShapePrimitive::Cylinder;
-        Shape->CylinderHeight = FNiagaraDistributionRangeFloat(24.0f);
-        Shape->CylinderRadius = FNiagaraDistributionRangeFloat(16.0f);
-        Shape->CylinderHeightMidpoint = FNiagaraDistributionRangeFloat(0.45f);
-        Shape->bCylinderSurfaceOnly = false;
-        Shape->CoordinateSpace = ENiagaraCoordinateSpace::Local;
-
-        AddVelocity->VelocityType = ENSM_VelocityType::Linear;
-        CodexSetRange(AddVelocity->LinearVelocityDistribution, FVector3f(-720.0f, -170.0f, 70.0f), FVector3f(-260.0f, 170.0f, 360.0f));
-        AddVelocity->LinearVelocityScale = FNiagaraDistributionRangeFloat(1.0f);
-        AddVelocity->CoordinateSpace = ENiagaraCoordinateSpace::Local;
-
-        CurlNoise->NoiseStrength = 80.0f;
-        CurlNoise->NoiseFrequency = 58.0f;
-        Drag->DragDistribution = FNiagaraDistributionRangeFloat(0.08f, 0.55f);
-        ScaleColor->ScaleDistribution.InitConstant(FLinearColor(2.2f, 0.12f, 2.6f, 1.0f));
-        ScaleSpriteSize->ScaleDistribution.InitConstant(FVector2f(0.65f, 0.18f));
-        RotationRate->RotationRateDistribution = FNiagaraDistributionRangeFloat(-540.0f, 540.0f);
-    }
-    else
-    {
-        Initialize->LifetimeDistribution = FNiagaraDistributionRangeFloat(0.46f, 1.05f);
-        Initialize->ColorDistribution.InitConstant(FLinearColor(1.0f, 0.0f, 0.72f, 0.92f));
-        CodexSetRange(Initialize->SpriteSizeDistribution, FVector2f(30.0f, 42.0f), FVector2f(92.0f, 138.0f));
-        CodexSetRange(Initialize->MeshScaleDistribution, FVector3f(0.62f, 0.54f, 0.54f), FVector3f(1.55f, 1.22f, 1.22f));
-        Initialize->SpriteRotationDistribution = FNiagaraDistributionRangeFloat(-80.0f, 80.0f);
-
-        Shape->ShapePrimitive = ENSM_ShapePrimitive::Cylinder;
-        Shape->CylinderHeight = FNiagaraDistributionRangeFloat(52.0f);
-        Shape->CylinderRadius = FNiagaraDistributionRangeFloat(22.0f);
-        Shape->CylinderHeightMidpoint = FNiagaraDistributionRangeFloat(0.38f);
-        Shape->bCylinderSurfaceOnly = false;
-        Shape->CoordinateSpace = ENiagaraCoordinateSpace::Local;
-
-        AddVelocity->VelocityType = ENSM_VelocityType::Linear;
-        CodexSetRange(AddVelocity->LinearVelocityDistribution, FVector3f(-430.0f, -84.0f, 34.0f), FVector3f(-155.0f, 84.0f, 250.0f));
-        AddVelocity->LinearVelocityScale = FNiagaraDistributionRangeFloat(1.0f);
-        AddVelocity->CoordinateSpace = ENiagaraCoordinateSpace::Local;
-
-        CurlNoise->NoiseStrength = 54.0f;
-        CurlNoise->NoiseFrequency = 32.0f;
-        Drag->DragDistribution = FNiagaraDistributionRangeFloat(0.65f, 1.45f);
-        ScaleColor->ScaleDistribution.InitConstant(FLinearColor(1.55f, 0.08f, 1.95f, 0.88f));
-        ScaleSpriteSize->ScaleDistribution.InitConstant(FVector2f(1.18f, 1.42f));
-        RotationRate->RotationRateDistribution = FNiagaraDistributionRangeFloat(-220.0f, 220.0f);
-    }
-
-    return true;
-}
-
-bool CodexAddStatelessSpriteEmitterToSystem(
-    UNiagaraSystem* NiagaraSystem,
-    const FString& EmitterName,
-    UMaterialInterface* RendererMaterial,
-    const float SpawnRate,
-    const bool bSparkEmitter,
-    FString& OutFailureReason)
-{
-    if (!IsValid(NiagaraSystem))
-    {
-        OutFailureReason = TEXT("Cannot add Niagara emitter to an invalid system.");
-        return false;
-    }
-    if (!IsValid(RendererMaterial))
-    {
-        OutFailureReason = FString::Printf(TEXT("Cannot add Niagara emitter '%s' without a valid renderer material."), *EmitterName);
-        return false;
-    }
-    if (UMaterial* BaseRendererMaterial = RendererMaterial->GetMaterial())
-    {
-        BaseRendererMaterial->Modify();
-        BaseRendererMaterial->bUsedWithNiagaraSprites = true;
-        BaseRendererMaterial->bUsedWithParticleSprites = true;
-        bool bNeedsUsageRecompile = false;
-        BaseRendererMaterial->SetMaterialUsage(bNeedsUsageRecompile, MATUSAGE_NiagaraSprites, RendererMaterial);
-        BaseRendererMaterial->SetMaterialUsage(bNeedsUsageRecompile, MATUSAGE_ParticleSprites, RendererMaterial);
-        BaseRendererMaterial->ForceRecompileForRendering(EMaterialShaderPrecompileMode::Synchronous);
-        FAssetCompilingManager::Get().FinishAllCompilation();
-        BaseRendererMaterial->MarkPackageDirty();
-        CodexSaveAuthoredAssetPackage(BaseRendererMaterial);
-    }
-    if (!RendererMaterial->CheckMaterialUsage_Concurrent(MATUSAGE_NiagaraSprites))
-    {
-        OutFailureReason = FString::Printf(
-            TEXT("Renderer material '%s' does not pass MATUSAGE_NiagaraSprites; UE would render the default material instead."),
-            *RendererMaterial->GetPathName());
-        return false;
-    }
-
-    UNiagaraStatelessEmitter* StatelessEmitter = NewObject<UNiagaraStatelessEmitter>(
-        NiagaraSystem,
-        MakeUniqueObjectName(NiagaraSystem, UNiagaraStatelessEmitter::StaticClass(), FName(*FString::Printf(TEXT("Stateless_%s"), *EmitterName))),
-        RF_Transactional);
-    if (!IsValid(StatelessEmitter))
-    {
-        OutFailureReason = FString::Printf(TEXT("Failed to create Niagara stateless sprite emitter: %s"), *EmitterName);
-        return false;
-    }
-
-    StatelessEmitter->SetUniqueEmitterName(*EmitterName);
-
-    FNiagaraStatelessSpawnInfo& SpawnInfo = StatelessEmitter->AddSpawnInfo();
-    SpawnInfo.Type = ENiagaraStatelessSpawnInfoType::Rate;
-    SpawnInfo.Rate = FNiagaraDistributionRangeFloat(SpawnRate);
-    SpawnInfo.bEnabled = true;
-
-    UNiagaraStatelessEmitterTemplate* EmitterTemplate = CodexResolveDefaultStatelessEmitterTemplate(OutFailureReason);
-    if (!IsValid(EmitterTemplate))
-    {
-        return false;
-    }
-    StatelessEmitter->SetEmitterTemplate(EmitterTemplate);
-
-    if (!CodexConfigureMagentaTrailEmitter(StatelessEmitter, bSparkEmitter, OutFailureReason))
-    {
-        return false;
-    }
-
-    UNiagaraSpriteRendererProperties* Renderer = NewObject<UNiagaraSpriteRendererProperties>(
-        StatelessEmitter,
-        MakeUniqueObjectName(StatelessEmitter, UNiagaraSpriteRendererProperties::StaticClass(), FName(*FString::Printf(TEXT("Renderer_%s"), *EmitterName))),
-        RF_Transactional);
-    if (!IsValid(Renderer))
-    {
-        OutFailureReason = FString::Printf(TEXT("Failed to create Niagara sprite renderer for emitter: %s"), *EmitterName);
-        return false;
-    }
-    Renderer->Material = RendererMaterial;
-    Renderer->PositionBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_POSITION);
-    Renderer->ColorBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_COLOR);
-    Renderer->VelocityBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_VELOCITY);
-    Renderer->SpriteRotationBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SPRITE_ROTATION);
-    Renderer->SpriteSizeBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SPRITE_SIZE);
-    Renderer->SpriteFacingBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SPRITE_FACING);
-    Renderer->SpriteAlignmentBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SPRITE_ALIGNMENT);
-    Renderer->SubImageIndexBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SUB_IMAGE_INDEX);
-    Renderer->DynamicMaterialBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_DYNAMIC_MATERIAL_PARAM);
-    Renderer->DynamicMaterial1Binding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_DYNAMIC_MATERIAL_PARAM_1);
-    Renderer->DynamicMaterial2Binding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_DYNAMIC_MATERIAL_PARAM_2);
-    Renderer->DynamicMaterial3Binding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_DYNAMIC_MATERIAL_PARAM_3);
-    Renderer->CameraOffsetBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_CAMERA_OFFSET);
-    Renderer->UVScaleBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_UV_SCALE);
-    Renderer->PivotOffsetBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_PIVOT_OFFSET);
-    Renderer->MaterialRandomBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_MATERIAL_RANDOM);
-    Renderer->NormalizedAgeBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_NORMALIZED_AGE);
-    Renderer->RendererVisibilityTagBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_VISIBILITY_TAG);
-    Renderer->CustomSortingBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_AGE);
-    StatelessEmitter->AddRenderer(Renderer, FGuid());
-
-    UNiagaraEmitter* EmptyEmitter = NewObject<UNiagaraEmitter>(
-        GetTransientPackage(),
-        MakeUniqueObjectName(GetTransientPackage(), UNiagaraEmitter::StaticClass(), FName(*EmitterName)),
-        RF_Transactional);
-    if (!IsValid(EmptyEmitter))
-    {
-        OutFailureReason = FString::Printf(TEXT("Failed to create Niagara backing emitter for stateless sprite emitter: %s"), *EmitterName);
-        return false;
-    }
-    UNiagaraEmitterFactoryNew::InitializeEmitter(EmptyEmitter, false);
-    EmptyEmitter->SetUniqueEmitterName(EmitterName);
-    EmptyEmitter->bIsInheritable = false;
-
-    const FGuid AddedEmitterId = FNiagaraEditorUtilities::AddEmitterToSystem(
-        *NiagaraSystem,
-        *EmptyEmitter,
-        FGuid(),
-        true);
-    if (!AddedEmitterId.IsValid() || NiagaraSystem->GetNumEmitters() == 0)
-    {
-        OutFailureReason = FString::Printf(TEXT("Failed to add Niagara stateless sprite emitter to system: %s"), *EmitterName);
-        return false;
-    }
-
-    FNiagaraEmitterHandle* AddedHandle = nullptr;
-    for (FNiagaraEmitterHandle& Handle : NiagaraSystem->GetEmitterHandles())
-    {
-        if (Handle.GetId() == AddedEmitterId)
-        {
-            AddedHandle = &Handle;
-            break;
-        }
-    }
-    if (AddedHandle == nullptr)
-    {
-        OutFailureReason = FString::Printf(TEXT("Niagara system did not expose newly-added emitter handle: %s"), *AddedEmitterId.ToString(EGuidFormats::DigitsWithHyphens));
-        return false;
-    }
-    AddedHandle->SetName(FName(*EmitterName), *NiagaraSystem);
-    AddedHandle->SetStatelessEmitter(StatelessEmitter);
-    AddedHandle->SetEmitterMode(*NiagaraSystem, ENiagaraEmitterMode::Stateless);
-    return true;
-}
-
-bool CodexAddStatelessMeshEmitterToSystem(
-    UNiagaraSystem* NiagaraSystem,
-    const FString& EmitterName,
-    UMaterialInterface* RendererMaterial,
-    UStaticMesh* ParticleMesh,
-    const float SpawnRate,
-    const bool bSparkEmitter,
-    FString& OutFailureReason)
-{
-    if (!IsValid(NiagaraSystem))
-    {
-        OutFailureReason = TEXT("Cannot add Niagara mesh emitter to an invalid system.");
-        return false;
-    }
-    if (!IsValid(RendererMaterial))
-    {
-        OutFailureReason = FString::Printf(TEXT("Cannot add Niagara mesh emitter '%s' without a valid renderer material."), *EmitterName);
-        return false;
-    }
-    if (!IsValid(ParticleMesh))
-    {
-        OutFailureReason = FString::Printf(TEXT("Cannot add Niagara mesh emitter '%s' without a valid particle mesh."), *EmitterName);
-        return false;
-    }
-    if (UMaterial* BaseRendererMaterial = RendererMaterial->GetMaterial())
-    {
-        BaseRendererMaterial->Modify();
-        BaseRendererMaterial->bUsedWithNiagaraMeshParticles = true;
-        bool bNeedsUsageRecompile = false;
-        BaseRendererMaterial->SetMaterialUsage(bNeedsUsageRecompile, MATUSAGE_NiagaraMeshParticles, RendererMaterial);
-        BaseRendererMaterial->ForceRecompileForRendering(EMaterialShaderPrecompileMode::Synchronous);
-        FAssetCompilingManager::Get().FinishAllCompilation();
-        BaseRendererMaterial->MarkPackageDirty();
-        CodexSaveAuthoredAssetPackage(BaseRendererMaterial);
-    }
-    if (!RendererMaterial->CheckMaterialUsage_Concurrent(MATUSAGE_NiagaraMeshParticles))
-    {
-        OutFailureReason = FString::Printf(
-            TEXT("Renderer material '%s' does not pass MATUSAGE_NiagaraMeshParticles; UE would render the default material instead."),
-            *RendererMaterial->GetPathName());
-        return false;
-    }
-
-    UNiagaraStatelessEmitter* StatelessEmitter = NewObject<UNiagaraStatelessEmitter>(
-        NiagaraSystem,
-        MakeUniqueObjectName(NiagaraSystem, UNiagaraStatelessEmitter::StaticClass(), FName(*FString::Printf(TEXT("Stateless_%s"), *EmitterName))),
-        RF_Transactional);
-    if (!IsValid(StatelessEmitter))
-    {
-        OutFailureReason = FString::Printf(TEXT("Failed to create Niagara stateless mesh emitter: %s"), *EmitterName);
-        return false;
-    }
-
-    StatelessEmitter->SetUniqueEmitterName(*EmitterName);
-
-    FNiagaraStatelessSpawnInfo& SpawnInfo = StatelessEmitter->AddSpawnInfo();
-    SpawnInfo.Type = ENiagaraStatelessSpawnInfoType::Rate;
-    SpawnInfo.Rate = FNiagaraDistributionRangeFloat(SpawnRate);
-    SpawnInfo.bEnabled = true;
-
-    UNiagaraStatelessEmitterTemplate* EmitterTemplate = CodexResolveDefaultStatelessEmitterTemplate(OutFailureReason);
-    if (!IsValid(EmitterTemplate))
-    {
-        return false;
-    }
-    StatelessEmitter->SetEmitterTemplate(EmitterTemplate);
-
-    if (!CodexConfigureMagentaTrailEmitter(StatelessEmitter, bSparkEmitter, OutFailureReason))
-    {
-        return false;
-    }
-
-    UNiagaraMeshRendererProperties* Renderer = NewObject<UNiagaraMeshRendererProperties>(
-        StatelessEmitter,
-        MakeUniqueObjectName(StatelessEmitter, UNiagaraMeshRendererProperties::StaticClass(), FName(*FString::Printf(TEXT("Renderer_%s"), *EmitterName))),
-        RF_Transactional);
-    if (!IsValid(Renderer))
-    {
-        OutFailureReason = FString::Printf(TEXT("Failed to create Niagara mesh renderer for emitter: %s"), *EmitterName);
-        return false;
-    }
-
-    Renderer->Modify();
-    Renderer->Meshes.Reset();
-    Renderer->OverrideMaterials.Reset();
-
-    FNiagaraMeshRendererMeshProperties& MeshProperties = Renderer->Meshes.AddDefaulted_GetRef();
-    MeshProperties.Mesh = ParticleMesh;
-    MeshProperties.Scale = bSparkEmitter ? FVector(0.82, 0.72, 0.72) : FVector(1.0, 1.0, 1.0);
-    MeshProperties.Rotation = FRotator(0.0, 90.0, 0.0);
-    MeshProperties.PivotOffset = FVector::ZeroVector;
-    MeshProperties.PivotOffsetSpace = ENiagaraMeshPivotOffsetSpace::Mesh;
-    MeshProperties.LODMode = ENiagaraMeshLODMode::LODLevel;
-    MeshProperties.LODLevel = 0;
-
-    Renderer->SourceMode = ENiagaraRendererSourceDataMode::Particles;
-    Renderer->FacingMode = ENiagaraMeshFacingMode::Velocity;
-    Renderer->MeshBoundsScale = FVector(2.75, 2.75, 2.75);
-    Renderer->bOverrideMaterials = true;
-    Renderer->bEnableFrustumCulling = false;
-    Renderer->bEnableCameraDistanceCulling = false;
-    Renderer->bCastShadows = 0;
-    Renderer->RendererVisibility = 0;
-    const int32 MaterialSlotCount = FMath::Max(1, ParticleMesh->GetStaticMaterials().Num());
-    Renderer->OverrideMaterials.Reserve(MaterialSlotCount);
-    for (int32 SlotIndex = 0; SlotIndex < MaterialSlotCount; ++SlotIndex)
-    {
-        FNiagaraMeshMaterialOverride& MaterialOverride = Renderer->OverrideMaterials.AddDefaulted_GetRef();
-        MaterialOverride.ExplicitMat = RendererMaterial;
-    }
-
-    StatelessEmitter->AddRenderer(Renderer, FGuid());
+} // namespace CodexAssetAutomation::BPLibraryPrivate

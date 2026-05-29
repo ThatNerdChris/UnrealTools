@@ -1,3 +1,317 @@
+#include "CodexAssetAutomationBPLibrary.Internal.h"
+
+using namespace CodexAssetAutomation::BPLibraryPrivate;
+
+TSharedRef<FJsonObject> CodexRenderActorBlueprintPreviewImage(UObject* Asset, const FString& OutputDir)
+{
+    const FString AssetPathText = IsValid(Asset) ? Asset->GetPathName() : FString();
+    TSharedRef<FJsonObject> Image = CodexBuildImageRecord(TEXT("actor_blueprint_lit_preview_scene"), AssetPathText, TEXT("assembled_vehicle_preview"));
+    Image->SetStringField(TEXT("runtime"), TEXT("live_unreal_editor_cpp_bridge"));
+    Image->SetStringField(TEXT("renderer"), TEXT("FAdvancedPreviewScene + generated Actor Blueprint instance + USceneCaptureComponent2D"));
+    Image->SetStringField(TEXT("source"), TEXT("Live editor preview scene with a transient generated Actor Blueprint instance, real component templates, Control Rig control samples, Niagara activation, and UE scene capture"));
+    Image->SetBoolField(TEXT("uses_generated_actor_instance"), true);
+    Image->SetBoolField(TEXT("uses_scene_capture_component"), true);
+
+    auto Fail = [&Image](const FString& Reason) -> TSharedRef<FJsonObject>
+    {
+        Image->SetStringField(TEXT("status"), TEXT("failed"));
+        Image->SetStringField(TEXT("reason"), Reason);
+        return Image;
+    };
+
+    UBlueprint* Blueprint = Cast<UBlueprint>(Asset);
+    if (!IsValid(Blueprint) || !Blueprint->GeneratedClass || !Blueprint->GeneratedClass->IsChildOf(AActor::StaticClass()))
+    {
+        return Fail(TEXT("Asset is not a compiled Actor Blueprint"));
+    }
+    if (OutputDir.IsEmpty())
+    {
+        return Fail(TEXT("No observation_output_dir was provided"));
+    }
+    if (IsRunningCommandlet())
+    {
+        return Fail(TEXT("Actor Blueprint preview rendering requires live UnrealEditor.exe runtime, not commandlet runtime"));
+    }
+    if (!FApp::CanEverRender() || GEditor == nullptr)
+    {
+        return Fail(TEXT("UE editor preview-scene rendering is not available in this runtime"));
+    }
+    if (!GIsRHIInitialized)
+    {
+        return Fail(TEXT("RHI is not initialized for Actor Blueprint preview-scene rendering"));
+    }
+
+    constexpr uint32 PreviewSize = 960;
+    constexpr float FrameDelta = 1.0f / 24.0f;
+
+    const FName RenderTargetName = MakeUniqueObjectName(GetTransientPackage(), UTextureRenderTarget2D::StaticClass(), TEXT("CodexActorBlueprintPreviewRT"));
+    UTextureRenderTarget2D* RenderTargetTexture = NewObject<UTextureRenderTarget2D>(GetTransientPackage(), RenderTargetName, RF_Transient);
+    if (!RenderTargetTexture)
+    {
+        return Fail(TEXT("Failed to create transient Actor Blueprint preview render target"));
+    }
+    const FLinearColor PreviewBackgroundColor(0.070f, 0.074f, 0.084f, 1.0f);
+    RenderTargetTexture->ClearColor = PreviewBackgroundColor;
+    RenderTargetTexture->RenderTargetFormat = ETextureRenderTargetFormat::RTF_RGBA8_SRGB;
+    RenderTargetTexture->TargetGamma = GEngine ? GEngine->GetDisplayGamma() : 2.2f;
+    RenderTargetTexture->InitAutoFormat(PreviewSize, PreviewSize);
+    RenderTargetTexture->UpdateResourceImmediate(true);
+    RenderTargetTexture->AddToRoot();
+
+    FTextureRenderTargetResource* RenderTargetResource = RenderTargetTexture->GameThread_GetRenderTargetResource();
+    if (!RenderTargetResource)
+    {
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Actor Blueprint preview render target resource was unavailable"));
+    }
+
+    FlushAsyncLoading();
+    FAssetCompilingManager::Get().FinishAllCompilation();
+    UTexture::ForceUpdateTextureStreaming();
+    IStreamingManager::Get().StreamAllResources();
+
+    TSharedPtr<FAdvancedPreviewScene> PreviewScene = MakeShareable(new FAdvancedPreviewScene(FPreviewScene::ConstructionValues()));
+    UWorld* PreviewWorld = PreviewScene->GetWorld();
+    if (!PreviewWorld)
+    {
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Actor Blueprint preview scene world was unavailable"));
+    }
+    PreviewScene->SetFloorVisibility(false);
+
+    FActorSpawnParameters SpawnParameters;
+    SpawnParameters.ObjectFlags = RF_Transient;
+    SpawnParameters.Name = MakeUniqueObjectName(PreviewWorld, Blueprint->GeneratedClass, TEXT("CodexActorBlueprintPreview"));
+    AActor* PreviewActor = PreviewWorld->SpawnActor<AActor>(Blueprint->GeneratedClass, FTransform::Identity, SpawnParameters);
+    if (!IsValid(PreviewActor))
+    {
+        RenderTargetTexture->RemoveFromRoot();
+        return Fail(TEXT("Failed to spawn a transient instance of the Actor Blueprint in the preview scene"));
+    }
+    PreviewActor->RegisterAllComponents();
+
+    TArray<USkeletalMeshComponent*> MeshComponents;
+    PreviewActor->GetComponents(MeshComponents);
+    TArray<UControlRigComponent*> ControlRigComponents;
+    PreviewActor->GetComponents(ControlRigComponents);
+    TArray<TSharedPtr<FJsonValue>> MeshMaterialReports;
+    int32 SynchronouslyCompiledMaterialCount = 0;
+    auto PrecompileMaterialForActorPreview = [&SynchronouslyCompiledMaterialCount](UMaterialInterface* MaterialInterface, const EMaterialUsage Usage) -> bool
+    {
+        if (!IsValid(MaterialInterface))
+        {
+            return false;
+        }
+        const bool bUsagePass = MaterialInterface->CheckMaterialUsage_Concurrent(Usage);
+        if (UMaterial* BaseMaterial = MaterialInterface->GetMaterial())
+        {
+            BaseMaterial->ForceRecompileForRendering(EMaterialShaderPrecompileMode::Synchronous);
+            ++SynchronouslyCompiledMaterialCount;
+        }
+        return bUsagePass;
+    };
+    for (USkeletalMeshComponent* MeshComponent : MeshComponents)
+    {
+        if (!IsValid(MeshComponent))
+        {
+            continue;
+        }
+        const int32 MaterialCount = MeshComponent->GetNumMaterials();
+        for (int32 MaterialIndex = 0; MaterialIndex < MaterialCount; ++MaterialIndex)
+        {
+            UMaterialInterface* MaterialInterface = MeshComponent->GetMaterial(MaterialIndex);
+            const bool bSkeletalUsagePass = PrecompileMaterialForActorPreview(MaterialInterface, MATUSAGE_SkeletalMesh);
+            TSharedRef<FJsonObject> MaterialReport = MakeShared<FJsonObject>();
+            MaterialReport->SetStringField(TEXT("component"), MeshComponent->GetName());
+            MaterialReport->SetNumberField(TEXT("index"), MaterialIndex);
+            MaterialReport->SetStringField(TEXT("material"), IsValid(MaterialInterface) ? MaterialInterface->GetPathName() : FString());
+            MaterialReport->SetBoolField(TEXT("check_usage_skeletal_mesh"), bSkeletalUsagePass);
+            if (UMaterial* BaseMaterial = IsValid(MaterialInterface) ? MaterialInterface->GetMaterial() : nullptr)
+            {
+                MaterialReport->SetStringField(TEXT("base_material"), BaseMaterial->GetPathName());
+            }
+            MeshMaterialReports.Add(ObjectValue(MaterialReport));
+        }
+    }
+    for (UControlRigComponent* ControlRigComponent : ControlRigComponents)
+    {
+        if (!IsValid(ControlRigComponent))
+        {
+            continue;
+        }
+        if (MeshComponents.Num() > 0 && IsValid(MeshComponents[0]))
+        {
+            ControlRigComponent->Initialize();
+            ControlRigComponent->ClearMappedElements();
+            ControlRigComponent->AddMappedCompleteSkeletalMesh(MeshComponents[0], EControlRigComponentMapDirection::Output);
+        }
+        ControlRigComponent->SetControlFloat(TEXT("DriveDistanceCm"), 160.0f);
+        ControlRigComponent->SetControlFloat(TEXT("SteerDegrees"), 24.0f);
+        ControlRigComponent->Update(FrameDelta);
+    }
+
+    TArray<UNiagaraComponent*> NiagaraComponents;
+    PreviewActor->GetComponents(NiagaraComponents);
+    for (UNiagaraComponent* NiagaraComponent : NiagaraComponents)
+    {
+        if (IsValid(NiagaraComponent))
+        {
+            NiagaraComponent->SetAllowScalability(false);
+            NiagaraComponent->SetForceSolo(true);
+            NiagaraComponent->SetAgeUpdateMode(ENiagaraAgeUpdateMode::DesiredAge);
+            NiagaraComponent->SetSeekDelta(static_cast<float>(FrameDelta));
+            NiagaraComponent->SetLockDesiredAgeDeltaTimeToSeekDelta(true);
+            NiagaraComponent->SetCanRenderWhileSeeking(true);
+            NiagaraComponent->SetRenderingEnabled(true);
+            NiagaraComponent->SetVisibility(true, true);
+            NiagaraComponent->SetHiddenInGame(false);
+            if (UNiagaraSystem* NiagaraSystem = NiagaraComponent->GetAsset())
+            {
+                for (const FNiagaraEmitterHandle& Handle : NiagaraSystem->GetEmitterHandles())
+                {
+                    if (Handle.GetEmitterMode() == ENiagaraEmitterMode::Stateless)
+                    {
+                        if (const UNiagaraStatelessEmitter* StatelessEmitter = Handle.GetStatelessEmitter())
+                        {
+                            for (const UNiagaraRendererProperties* Renderer : StatelessEmitter->GetRenderers())
+                            {
+                                TArray<UMaterialInterface*> UsedMaterials;
+                                Renderer->GetUsedMaterials(nullptr, UsedMaterials);
+                                for (UMaterialInterface* MaterialInterface : UsedMaterials)
+                                {
+                                    PrecompileMaterialForActorPreview(MaterialInterface, MATUSAGE_NiagaraMeshParticles);
+                                    PrecompileMaterialForActorPreview(MaterialInterface, MATUSAGE_NiagaraSprites);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    if (FVersionedNiagaraEmitterData* EmitterData = Handle.GetEmitterData())
+                    {
+                        for (const UNiagaraRendererProperties* Renderer : EmitterData->GetRenderers())
+                        {
+                            TArray<UMaterialInterface*> UsedMaterials;
+                            Renderer->GetUsedMaterials(nullptr, UsedMaterials);
+                            for (UMaterialInterface* MaterialInterface : UsedMaterials)
+                            {
+                                PrecompileMaterialForActorPreview(MaterialInterface, MATUSAGE_NiagaraMeshParticles);
+                                PrecompileMaterialForActorPreview(MaterialInterface, MATUSAGE_NiagaraSprites);
+                            }
+                        }
+                    }
+                }
+            }
+            NiagaraComponent->SetAutoActivate(true);
+            NiagaraComponent->Activate(true);
+            NiagaraComponent->TickComponent(FrameDelta, LEVELTICK_All, nullptr);
+        }
+    }
+    FAssetCompilingManager::Get().FinishAllCompilation();
+    FlushRenderingCommands();
+
+    auto DriveNiagaraComponentsToTime = [&NiagaraComponents, PreviewWorld](const double SampleTimeSeconds, const double DeltaSeconds) -> void
+    {
+        if (!PreviewWorld)
+        {
+            return;
+        }
+
+        const float DeltaTime = static_cast<float>(DeltaSeconds);
+        const float SampleTime = static_cast<float>(SampleTimeSeconds);
+        PreviewWorld->TimeSeconds = SampleTime;
+        PreviewWorld->UnpausedTimeSeconds = SampleTime;
+        PreviewWorld->RealTimeSeconds = SampleTime;
+        PreviewWorld->DeltaRealTimeSeconds = DeltaTime;
+        PreviewWorld->DeltaTimeSeconds = DeltaTime;
+
+        for (UNiagaraComponent* NiagaraComponent : NiagaraComponents)
+        {
+            if (!IsValid(NiagaraComponent))
+            {
+                continue;
+            }
+            if (!NiagaraComponent->IsActive() || SampleTimeSeconds + UE_SMALL_NUMBER < NiagaraComponent->GetDesiredAge())
+            {
+                NiagaraComponent->ReinitializeSystem();
+                NiagaraComponent->Activate(true);
+            }
+            NiagaraComponent->SetSeekDelta(DeltaTime);
+            NiagaraComponent->SeekToDesiredAge(SampleTime);
+            NiagaraComponent->TickComponent(DeltaTime, LEVELTICK_All, nullptr);
+            NiagaraComponent->SetLastRenderTime(SampleTime);
+            if (FNiagaraSystemInstanceControllerPtr Controller = NiagaraComponent->GetSystemInstanceController())
+            {
+                if (Controller->IsValid())
+                {
+                    Controller->SetForceSolo(true);
+                    Controller->SetPaused(false);
+                    Controller->SetLastRenderTime(SampleTime);
+                }
+            }
+            NiagaraComponent->UpdateBounds();
+            NiagaraComponent->MarkRenderDynamicDataDirty();
+        }
+
+        PreviewWorld->SendAllEndOfFrameUpdates();
+        if (FNiagaraWorldManager* WorldManager = FNiagaraWorldManager::Get(PreviewWorld))
+        {
+            WorldManager->FlushComputeAndDeferredQueues(false);
+        }
+        FlushRenderingCommands();
+    };
+
+    for (int32 TickIndex = 0; TickIndex < 12; ++TickIndex)
+    {
+        const double SampleTimeSeconds = static_cast<double>(TickIndex + 1) * static_cast<double>(FrameDelta);
+        PreviewWorld->Tick(LEVELTICK_All, FrameDelta);
+        DriveNiagaraComponentsToTime(SampleTimeSeconds, FrameDelta);
+        for (UNiagaraComponent* NiagaraComponent : NiagaraComponents)
+        {
+            if (IsValid(NiagaraComponent))
+            {
+                NiagaraComponent->TickComponent(FrameDelta, LEVELTICK_All, nullptr);
+            }
+        }
+        for (UControlRigComponent* ControlRigComponent : ControlRigComponents)
+        {
+            if (IsValid(ControlRigComponent))
+            {
+                ControlRigComponent->Update(FrameDelta);
+            }
+        }
+    }
+
+    PreviewActor->UpdateComponentTransforms();
+    FBox Bounds(EForceInit::ForceInit);
+    for (USkeletalMeshComponent* MeshComponent : MeshComponents)
+    {
+        if (IsValid(MeshComponent))
+        {
+            Bounds += MeshComponent->Bounds.GetBox();
+        }
+    }
+    int32 PrimitiveComponentCount = 0;
+    TArray<UPrimitiveComponent*> PrimitiveComponents;
+    PreviewActor->GetComponents(PrimitiveComponents);
+    if (!Bounds.IsValid)
+    {
+        for (UPrimitiveComponent* PrimitiveComponent : PrimitiveComponents)
+        {
+            if (!IsValid(PrimitiveComponent))
+            {
+                continue;
+            }
+            Bounds += PrimitiveComponent->Bounds.GetBox();
+        }
+    }
+    for (UPrimitiveComponent* PrimitiveComponent : PrimitiveComponents)
+    {
+        if (IsValid(PrimitiveComponent))
+        {
+            PrimitiveComponent->SetVisibility(true, true);
+            PrimitiveComponent->SetHiddenInGame(false);
+            PrimitiveComponent->MarkRenderStateDirty();
             ++PrimitiveComponentCount;
         }
     }
