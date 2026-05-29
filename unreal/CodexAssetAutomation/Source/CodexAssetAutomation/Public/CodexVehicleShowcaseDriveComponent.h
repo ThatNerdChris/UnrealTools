@@ -73,8 +73,6 @@ private:
     float PreviewTimeSeconds = 0.0f;
     bool bHasPreviousTransform = false;
     bool bMappedRigToMesh = false;
-    mutable bool bWarnedControlRigComponentFallback = false;
-    mutable bool bWarnedSkeletalMeshComponentFallback = false;
 
     UControlRigComponent* FindControlRigComponent() const;
     USkeletalMeshComponent* FindSkeletalMeshComponent() const;
