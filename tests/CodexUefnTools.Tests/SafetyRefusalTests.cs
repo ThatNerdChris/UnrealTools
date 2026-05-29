@@ -276,6 +276,10 @@ internal static class SafetyRefusalTests
                 args: packet => ["export", "--packet", packet, "--timeout-seconds", "5"],
                 expected: "missing its resolved overwrite decision"),
 
+            ExportReportStatusCase("export failed report refused", "failed"),
+
+            ExportReportStatusCase("export blocked report refused", "blocked"),
+
             new(
                 "plan overwrite decision required",
                 fixture =>
@@ -332,6 +336,32 @@ internal static class SafetyRefusalTests
             },
             1,
             expected);
+    }
+
+    private static RefusalCase ExportReportStatusCase(string name, string reportStatus)
+    {
+        return new RefusalCase(
+            name,
+            fixture =>
+            {
+                var packetPath = fixture.CreateApprovalPacket(approved: true);
+                MutatePacket(
+                    packetPath,
+                    packet => packet["request"]!.AsObject()["fixture_execute_export_status"] = reportStatus,
+                    refreshPacketHash: true,
+                    refreshApprovedHash: true);
+                return ["export", "--packet", packetPath, "--timeout-seconds", "5"];
+            },
+            1,
+            null,
+            (fixture, _) =>
+            {
+                var report = Directory.EnumerateFiles(Path.Combine(fixture.Root, ".codexuefn", "reports"), "ExecuteExport-*.json")
+                    .OrderByDescending(File.GetLastWriteTimeUtc)
+                    .First();
+                var json = ReadJsonObject(report);
+                AssertEqual(reportStatus, (string?)json["status"], "execute export report status");
+            });
     }
 
     private static IReadOnlyList<RefusalCase> BuildPlanProvenanceCases()

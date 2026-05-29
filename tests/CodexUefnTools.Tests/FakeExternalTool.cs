@@ -66,12 +66,7 @@ internal static class FakeExternalTool
             "planexport" => BuildPlanExportReport(request, outPath),
             "authorassets" => BuildEditReport("author_assets", request),
             "repairassets" => BuildEditReport("repair_assets", request),
-            "executeexport" => new JsonObject
-            {
-                ["status"] = "completed",
-                ["mode"] = "execute_export",
-                ["expected_files"] = new JsonArray()
-            },
+            "executeexport" => BuildExecuteExportReport(request),
             _ => new JsonObject
             {
                 ["status"] = "completed",
@@ -205,6 +200,17 @@ internal static class FakeExternalTool
                 ["unknown_is_pass"] = false
             },
             ["package_files"] = packageFiles
+        };
+    }
+
+    private static JsonObject BuildExecuteExportReport(JsonObject? request)
+    {
+        var status = (string?)request?["fixture_execute_export_status"] ?? "completed";
+        return new JsonObject
+        {
+            ["status"] = status,
+            ["mode"] = "execute_export",
+            ["expected_files"] = new JsonArray()
         };
     }
 
