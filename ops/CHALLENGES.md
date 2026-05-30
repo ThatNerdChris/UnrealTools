@@ -4,7 +4,7 @@ it through composable operations with visual feedback, or blocks/forces ugly wor
 Mark status: not-started | attempted-blocked | passed. "passed" = tool did it cleanly.
 1. [attempted-blocked] Two-layer blended material: two distinct surface looks combined through a
    mask the artist controls. (Tests composition, not parameter-setting.)
-2. [not-started] Procedural pattern from a node network: e.g. tiling bricks/hex via math +
+2. [attempted-blocked] Procedural pattern from a node network: e.g. tiling bricks/hex via math +
    coordinate nodes, no imported texture. (Tests arbitrary graph authoring.)
 3. [not-started] A Custom/HLSL expression node feeding a real input. (Tests low-level
    expression authoring beyond the fixed parameter set.)
