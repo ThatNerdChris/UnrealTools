@@ -1,11 +1,12 @@
 # Loop Status
-loop_state: running        # running | blocked | converged
-blocked_reason:
-last_updated_utc: 2026-05-30T22:55:00Z
+loop_state: blocked        # running | blocked | converged
+blocked_reason: Every non-passed challenge is attempted-blocked with an open pending report awaiting overseer/fix-worker action.
+last_updated_utc: 2026-05-30T22:55:45Z
 # counts are advisory; the pending/ directories are the real source of truth
 reports_awaiting_overseer: 4
 goals_awaiting_codex: 2     # the two seed goals below
 ## Log (append-only, newest first)
+- 2026-05-30T22:55:45Z ENGINE set loop_state:blocked because challenges 1-4 are attempted-blocked with open pending reports awaiting fixes; challenges 5-6 are passed.
 - 2026-05-30T22:55:00Z ENGINE passed challenge 6; iterated MI_AsphaltLookdev dry->damp->wet through three material-instance edits, each followed by observe --runtime editor with 5 rendered visuals and 0 failures.
 - 2026-05-30T22:51:00Z ENGINE passed challenge 5; authored MF_SharedAzureTint, used it from two materials, rendered both, and plan dependency closure included the shared material function package.
 - 2026-05-30T22:47:00Z ENGINE attempted challenge 4 and opened ops/reports/pending/0004-triplanar-worldspace-projection.md; triplanar/world-space projection intent was silently ignored and the graph only contained fixed parameters plus constant WPO.
