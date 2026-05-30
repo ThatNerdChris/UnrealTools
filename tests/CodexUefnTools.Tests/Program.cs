@@ -23,6 +23,7 @@ internal static class Program
             new("Game asset path rule accepts only /Game package paths", GameAssetPathRuleIsNarrow),
             new("Golden CLI characterization covers the dispatch surface", GoldenCliCharacterization.CoversCommandDispatch),
             new("Safety refusal gates reject adversarial CLI fixtures", SafetyRefusalTests.RefusalGatesRejectAdversarialFixtures),
+            new("CLI failure gates reject adversarial fixtures", CliFailureCoverageTests.FailureGatesRejectAdversarialFixtures),
             new("Runtime JSON contracts round-trip through typed fixtures", JsonContractRoundTripTests.RoundTripFixtures)
         };
 
