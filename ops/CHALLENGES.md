@@ -2,7 +2,7 @@
 For each: the artist wants the result; the question is whether the TOOL lets them build
 it through composable operations with visual feedback, or blocks/forces ugly workarounds.
 Mark status: not-started | attempted-blocked | passed. "passed" = tool did it cleanly.
-1. [not-started] Two-layer blended material: two distinct surface looks combined through a
+1. [attempted-blocked] Two-layer blended material: two distinct surface looks combined through a
    mask the artist controls. (Tests composition, not parameter-setting.)
 2. [not-started] Procedural pattern from a node network: e.g. tiling bricks/hex via math +
    coordinate nodes, no imported texture. (Tests arbitrary graph authoring.)
