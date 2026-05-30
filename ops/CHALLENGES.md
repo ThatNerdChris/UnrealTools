@@ -6,7 +6,7 @@ Mark status: not-started | attempted-blocked | passed. "passed" = tool did it cl
    mask the artist controls. (Tests composition, not parameter-setting.)
 2. [attempted-blocked] Procedural pattern from a node network: e.g. tiling bricks/hex via math +
    coordinate nodes, no imported texture. (Tests arbitrary graph authoring.)
-3. [not-started] A Custom/HLSL expression node feeding a real input. (Tests low-level
+3. [attempted-blocked] A Custom/HLSL expression node feeding a real input. (Tests low-level
    expression authoring beyond the fixed parameter set.)
 4. [not-started] Triplanar / world-space projection driven by vertex or world data.
    (Tests advanced inputs the parametric command does not cover.)
