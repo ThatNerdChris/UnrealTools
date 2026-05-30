@@ -1,11 +1,12 @@
 # Loop Status
 loop_state: running        # running | blocked | converged
 blocked_reason:
-last_updated_utc: 2026-05-30T22:47:00Z
+last_updated_utc: 2026-05-30T22:51:00Z
 # counts are advisory; the pending/ directories are the real source of truth
 reports_awaiting_overseer: 4
 goals_awaiting_codex: 2     # the two seed goals below
 ## Log (append-only, newest first)
+- 2026-05-30T22:51:00Z ENGINE passed challenge 5; authored MF_SharedAzureTint, used it from two materials, rendered both, and plan dependency closure included the shared material function package.
 - 2026-05-30T22:47:00Z ENGINE attempted challenge 4 and opened ops/reports/pending/0004-triplanar-worldspace-projection.md; triplanar/world-space projection intent was silently ignored and the graph only contained fixed parameters plus constant WPO.
 - 2026-05-30T22:45:00Z ENGINE attempted challenge 3 and opened ops/reports/pending/0003-custom-hlsl-expression.md; custom-HLSL intent was silently ignored and a three-parameter material was reported as success.
 - 2026-05-30T22:43:00Z ENGINE attempted challenge 2 and opened ops/reports/pending/0002-procedural-node-network.md; procedural material authoring is fixed-style only and refused the requested hex/brick node-network target.

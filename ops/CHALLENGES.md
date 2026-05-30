@@ -10,7 +10,7 @@ Mark status: not-started | attempted-blocked | passed. "passed" = tool did it cl
    expression authoring beyond the fixed parameter set.)
 4. [attempted-blocked] Triplanar / world-space projection driven by vertex or world data.
    (Tests advanced inputs the parametric command does not cover.)
-5. [not-started] A reusable material function used by two different materials. (Tests
+5. [passed] A reusable material function used by two different materials. (Tests
    reuse/composition across assets.)
 6. [not-started] Iterative look-dev: starting from a base material, reach a target look
    ("wet asphalt") through a SEQUENCE of small edits, each verified by a render. (Tests
