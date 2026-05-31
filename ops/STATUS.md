@@ -1,11 +1,12 @@
 # Loop Status
 loop_state: blocked        # running | blocked | converged
 blocked_reason: Every non-passed challenge is attempted-blocked with an open pending report awaiting overseer/fix-worker action.
-last_updated_utc: 2026-05-30T22:55:45Z
+last_updated_utc: 2026-05-30T23:56:42Z
 # counts are advisory; the pending/ directories are the real source of truth
 reports_awaiting_overseer: 4
-goals_awaiting_codex: 2     # the two seed goals below
+goals_awaiting_codex: 1     # 0002 remains pending
 ## Log (append-only, newest first)
+- 2026-05-30T23:56:42Z HANDS passed goal 0001-crash-status-golden-deterministic; added a behavior-neutral `CODEX_CRASH_STATUS_LOCALAPPDATA_ROOT` test hook, re-baselined crash-status/archive-crashes goldens, green-gate passed, and crash-status hash `d7a9fb1609d8a052be5338ee0797696f58b63880cd0762daf5977f1b39bc7364` stayed identical before/after a real host crash-root probe toggle.
 - 2026-05-30T22:55:45Z ENGINE set loop_state:blocked because challenges 1-4 are attempted-blocked with open pending reports awaiting fixes; challenges 5-6 are passed.
 - 2026-05-30T22:55:00Z ENGINE passed challenge 6; iterated MI_AsphaltLookdev dry->damp->wet through three material-instance edits, each followed by observe --runtime editor with 5 rendered visuals and 0 failures.
 - 2026-05-30T22:51:00Z ENGINE passed challenge 5; authored MF_SharedAzureTint, used it from two materials, rendered both, and plan dependency closure included the shared material function package.

@@ -806,7 +806,7 @@ internal static partial class Program
     private static IEnumerable<string> ResolveUnrealCrashDumpRoots(JsonObject? config)
     {
         var roots = new List<string>();
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var localAppData = GetCrashStatusLocalAppDataRoot();
         if (!string.IsNullOrWhiteSpace(localAppData))
         {
             roots.Add(Path.Combine(localAppData, "CrashReportClient", "Saved", "Crashes"));
@@ -820,6 +820,17 @@ internal static partial class Program
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .Select(Path.GetFullPath)
             .Distinct(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static string? GetCrashStatusLocalAppDataRoot()
+    {
+        var overrideRoot = Environment.GetEnvironmentVariable("CODEX_CRASH_STATUS_LOCALAPPDATA_ROOT");
+        if (!string.IsNullOrWhiteSpace(overrideRoot))
+        {
+            return overrideRoot;
+        }
+
+        return Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     }
 
     private static IEnumerable<string> ResolveUnrealCrashReportClientConfigRoots(JsonObject? config)

@@ -21,3 +21,4 @@ Done when:
 Constraints: do not weaken any other test. HALT-ON-AMBIGUITY if making it deterministic
 would require changing crash-status behavior. Process this goal FIRST — the gate's
 reliability depends on it.
+PASS: crash-status and archive-crashes golden fixtures now isolate host crash roots via `CODEX_CRASH_STATUS_LOCALAPPDATA_ROOT`; full green-gate passed and the crash-status hash stayed `d7a9fb1609d8a052be5338ee0797696f58b63880cd0762daf5977f1b39bc7364` before/after a real `%LOCALAPPDATA%\\UnrealEditorFortnite\\Saved\\Crashes\\CodexGoldenProbe-*` toggle.

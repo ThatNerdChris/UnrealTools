@@ -131,12 +131,12 @@ internal static class GoldenCliCharacterization
         ["uefn-bridge-command"] = "788332e87773673a5eb363e5dad899bb2bce36762c9546a0efa2cf2b28932b88",
         ["uefn-readiness"] = "e559ed673eac27ad1bbeb6f278123caca8b594cee8330254f8a37e96486f33ec",
         ["uefn-python-mode"] = "d4652370aa94279110775c9aa97b66c611c3f166c3653de5d291fb5b35fafa78",
-        ["crash-status"] = "86649ed9f67ac9ffac3e171f23ce1491db390f0532c687dc4dc4c51aa3f20eec",
+        ["crash-status"] = "d7a9fb1609d8a052be5338ee0797696f58b63880cd0762daf5977f1b39bc7364",
         ["builddoc-audit"] = "55bb215944299c67b51b0bdff806ebb2447af200a3a3ec9c15799fec554d6f31",
         ["ue5-production-audit"] = "69c3b7de69992ff07ff28d7e0a607d96fc3b42850522c961bbc2923579dd76a7",
         ["uefn-export-audit"] = "2461d3c747b877ed4a7e7272d5a240884ff42eceb5fb4cc9ce52321452847d71",
         ["ue5-editor-inspect"] = "ff871b12b9f0f32f8db3d6ca33e68af84fac4a555f4d6c74403de143a19b3d8e",
-        ["archive-crashes"] = "4ac96137745b4aa7fda0fbe1ea486ac826a727dc155fcb871ffb6d0d1484bbb7",
+        ["archive-crashes"] = "0d148a55f0c28c8cde555d4e9224f3514712ed68bba02aff9330d324deae914b",
         ["restore-crashes"] = "6eddb4feed2728221ca1c44123d3c95b34dc28c935c03861bfdc4e8af8e272bb",
         ["install-plugin"] = "16b3223e2e2416ea8f4a851c30833bcade6dfe6d90c91bd8f3e5e26f48f92772",
         ["build-plugin"] = "4b79ac0fab4fb70ab5674b9ec49eec5f1fe6e9bf5a3c419d256f17691d5e49e5",
@@ -380,6 +380,8 @@ internal static class GoldenCliCharacterization
 
         public string UefnContentPath { get; private set; } = "";
 
+        public string FixtureLocalAppData { get; private set; } = "";
+
         public string FakeEditorExe => TestExe;
 
         public static FixtureWorkspace Create(string command)
@@ -409,6 +411,7 @@ internal static class GoldenCliCharacterization
             psi.RedirectStandardOutput = true;
             psi.RedirectStandardError = true;
             psi.Environment["DOTNET_NOLOGO"] = "1";
+            psi.Environment["CODEX_CRASH_STATUS_LOCALAPPDATA_ROOT"] = FixtureLocalAppData;
             return psi;
         }
 
@@ -673,10 +676,17 @@ internal static class GoldenCliCharacterization
         private void Initialize()
         {
             File.WriteAllText(Path.Combine(Root, "BuildDoc.md"), "# Fixture BuildDoc\n");
+            InitializeFixtureLocalAppData();
             CopyCliToFixture();
             CreateFakeProjects();
             CreateFakePluginSource();
             SaveConfig();
+        }
+
+        private void InitializeFixtureLocalAppData()
+        {
+            FixtureLocalAppData = Path.Combine(Root, "FakeLocalAppData");
+            Directory.CreateDirectory(FixtureLocalAppData);
         }
 
         private void CopyCliToFixture()
