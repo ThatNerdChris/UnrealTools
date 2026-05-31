@@ -206,12 +206,25 @@ internal static class FakeExternalTool
     private static JsonObject BuildExecuteExportReport(JsonObject? request)
     {
         var status = (string?)request?["fixture_execute_export_status"] ?? "completed";
-        return new JsonObject
+        var expectedFiles = request?["fixture_execute_export_expected_files"]?.DeepClone() as JsonArray ?? new JsonArray();
+        var expectedFileCount = (double?)request?["fixture_execute_export_expected_file_count"] ?? expectedFiles.Count;
+        var existingAfterExportCount = (double?)request?["fixture_execute_export_existing_after_export_count"] ?? 0;
+        var skippedConflictCount = (double?)request?["fixture_execute_export_skipped_conflict_count"] ?? 0;
+        var reason = (string?)request?["fixture_execute_export_reason"];
+        var report = new JsonObject
         {
             ["status"] = status,
             ["mode"] = "execute_export",
-            ["expected_files"] = new JsonArray()
+            ["expected_files"] = expectedFiles,
+            ["expected_file_count"] = expectedFileCount,
+            ["existing_after_export_count"] = existingAfterExportCount,
+            ["skipped_conflict_count"] = skippedConflictCount
         };
+        if (!string.IsNullOrWhiteSpace(reason))
+        {
+            report["reason"] = reason;
+        }
+        return report;
     }
 
     private static IReadOnlyList<string> ReadAssets(JsonObject? request)

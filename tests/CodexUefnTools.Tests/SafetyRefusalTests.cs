@@ -280,6 +280,8 @@ internal static class SafetyRefusalTests
 
             ExportReportStatusCase("export blocked report refused", "blocked"),
 
+            ExportIncompleteStagingCase(),
+
             new(
                 "plan overwrite decision required",
                 fixture =>
@@ -361,6 +363,49 @@ internal static class SafetyRefusalTests
                     .First();
                 var json = ReadJsonObject(report);
                 AssertEqual(reportStatus, (string?)json["status"], "execute export report status");
+            });
+    }
+
+    private static RefusalCase ExportIncompleteStagingCase()
+    {
+        return new RefusalCase(
+            "export incomplete staging refused",
+            fixture =>
+            {
+                var packetPath = fixture.CreateApprovalPacket(approved: true);
+                var destination = Path.Combine(fixture.UefnContentPath, "MissingAsset.uasset");
+                MutatePacket(
+                    packetPath,
+                    packet =>
+                    {
+                        var request = packet["request"]!.AsObject();
+                        request["fixture_execute_export_status"] = "completed_with_warnings";
+                        request["fixture_execute_export_expected_file_count"] = 1;
+                        request["fixture_execute_export_existing_after_export_count"] = 0;
+                        request["fixture_execute_export_expected_files"] = new JsonArray
+                        {
+                            new JsonObject
+                            {
+                                ["package"] = "/Game/Fixture/MissingAsset",
+                                ["destination_file"] = destination
+                            }
+                        };
+                    },
+                    refreshPacketHash: true,
+                    refreshApprovedHash: true);
+                return ["export", "--packet", packetPath, "--timeout-seconds", "5"];
+            },
+            1,
+            "ExecuteExport staged 0 of 1 expected files.",
+            (fixture, _) =>
+            {
+                var report = Directory.EnumerateFiles(Path.Combine(fixture.Root, ".codexuefn", "reports"), "ExecuteExport-*.json")
+                    .OrderByDescending(File.GetLastWriteTimeUtc)
+                    .First();
+                var json = ReadJsonObject(report);
+                AssertEqual("completed_with_warnings", (string?)json["status"], "execute export report status");
+                AssertEqual(1, Convert.ToInt32((double?)json["expected_file_count"] ?? 0), "expected file count");
+                AssertEqual(0, Convert.ToInt32((double?)json["existing_after_export_count"] ?? 0), "existing after export count");
             });
     }
 

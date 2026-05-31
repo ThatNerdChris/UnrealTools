@@ -162,7 +162,7 @@ internal static class GoldenCliCharacterization
         ["repair-audio"] = "670a321fcaf456d3b293789ec3b0728692aa7b3d3a05a5925edda9f123394231",
         ["plan"] = "f37090b33ff26de0ab68eaff7ed2232c47d5f9e39b23defc975efa41745892c0",
         ["approve"] = "b57f89d9c78a8f6056d78bd481f756966e84dc04d1b9d292ba7119b27417afe6",
-        ["export"] = "9264d668ae6bdb93894c85a574bf55444de4a6c07361c240c239df3e09f58061",
+        ["export"] = "23c363c890264297c715f9f9581d387ef8a11a79ca1f0f17189b6590d3598166",
         ["verify-uefn"] = "7292c6e350c2debcd73355869a6cd19e8d0584a8cdc9a6c489edf3e4500f88ba",
         ["rollback"] = "e5d27651c1ddc1d48725f78c1400ce669c3ed69a92fa438e17bbd9176e7cbd4a",
         ["quarantine"] = "73dfc499c5608dc970d75c2e0d87b29d59f3342eb265e6708eb54c9acf09e7e1"

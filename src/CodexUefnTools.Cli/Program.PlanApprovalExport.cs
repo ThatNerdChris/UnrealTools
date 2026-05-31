@@ -877,9 +877,10 @@ internal static partial class Program
         {
             var exportReport = JsonNode.Parse(File.ReadAllText(reportPath))!.AsObject();
             AugmentExportReportWithPostExportFileEvidence(exportReport, uefnContentPath);
-            if (string.Equals((string?)exportReport["status"], "failed", StringComparison.OrdinalIgnoreCase)
-                || string.Equals((string?)exportReport["status"], "blocked", StringComparison.OrdinalIgnoreCase))
+            var blockingReason = GetBlockingExecuteExportReason(exportReport);
+            if (!string.IsNullOrWhiteSpace(blockingReason))
             {
+                Console.Error.WriteLine(blockingReason);
                 reportStatusExit = 1;
             }
             if (exportReport["plan"] is JsonObject exportPlan)
@@ -944,6 +945,44 @@ internal static partial class Program
         }
 
         exportReport["post_export_file_checks"] = checks;
+    }
+
+    private static string? GetBlockingExecuteExportReason(JsonObject exportReport)
+    {
+        var status = (string?)exportReport["status"] ?? "";
+        if (string.Equals(status, "failed", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(status, "blocked", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"ExecuteExport report status is '{status}'.";
+        }
+
+        var expectedFileCount = Convert.ToInt32((double?)exportReport["expected_file_count"] ?? 0);
+        var existingAfterExportCount = Convert.ToInt32((double?)exportReport["existing_after_export_count"] ?? 0);
+        if (expectedFileCount > 0 && existingAfterExportCount < expectedFileCount)
+        {
+            return $"ExecuteExport staged {existingAfterExportCount} of {expectedFileCount} expected files.";
+        }
+
+        if (exportReport["post_export_file_checks"] is JsonArray checks && checks.Count > 0)
+        {
+            var expectedChecks = 0;
+            var existingChecks = 0;
+            foreach (var node in checks.OfType<JsonObject>())
+            {
+                expectedChecks++;
+                if ((bool?)node["exists"] == true)
+                {
+                    existingChecks++;
+                }
+            }
+
+            if (expectedChecks > 0 && existingChecks < expectedChecks)
+            {
+                return $"ExecuteExport post-export evidence found {existingChecks} of {expectedChecks} expected files.";
+            }
+        }
+
+        return null;
     }
 
 

@@ -479,24 +479,28 @@ TSharedRef<FJsonObject> ExecuteExport(const TSharedPtr<FJsonObject>& Request)
         }
     }
 
-    TArray<FString> RootPackageStrings;
+    TArray<FString> MigrationPackageStrings;
     const TSharedPtr<FJsonObject>* RootValidation = nullptr;
     if (Plan->TryGetObjectField(TEXT("validation"), RootValidation) && RootValidation && RootValidation->IsValid())
     {
-        (*RootValidation)->TryGetStringArrayField(TEXT("root_packages"), RootPackageStrings);
+        (*RootValidation)->TryGetStringArrayField(TEXT("dependency_packages"), MigrationPackageStrings);
+        if (MigrationPackageStrings.IsEmpty())
+        {
+            (*RootValidation)->TryGetStringArrayField(TEXT("root_packages"), MigrationPackageStrings);
+        }
     }
-    if (RootPackageStrings.IsEmpty())
+    if (MigrationPackageStrings.IsEmpty())
     {
         Result->SetStringField(TEXT("status"), TEXT("failed"));
         Result->SetStringField(TEXT("reason"), TEXT("No root packages were available to migrate"));
         return Result;
     }
 
-    TArray<FName> RootPackages;
-    RootPackages.Reserve(RootPackageStrings.Num());
-    for (const FString& RootPackageString : RootPackageStrings)
+    TArray<FName> MigrationPackages;
+    MigrationPackages.Reserve(MigrationPackageStrings.Num());
+    for (const FString& MigrationPackageString : MigrationPackageStrings)
     {
-        RootPackages.Add(FName(*RootPackageString));
+        MigrationPackages.Add(FName(*MigrationPackageString));
     }
 
     FString ConflictPolicy = TEXT("skip");
@@ -530,7 +534,7 @@ TSharedRef<FJsonObject> ExecuteExport(const TSharedPtr<FJsonObject>& Request)
         }
     );
 
-    AssetTools.MigratePackages(RootPackages, DestinationContentPath, Options);
+    AssetTools.MigratePackages(MigrationPackages, DestinationContentPath, Options);
     AssetTools.GetOnPackageMigration().Remove(Handle);
 
     TArray<TSharedPtr<FJsonValue>> ExpectedFiles;
@@ -574,7 +578,14 @@ TSharedRef<FJsonObject> ExecuteExport(const TSharedPtr<FJsonObject>& Request)
     Result->SetNumberField(TEXT("existing_after_export_count"), ExistingCount);
     Result->SetNumberField(TEXT("skipped_conflict_count"), SkippedConflictCount);
     Result->SetStringField(TEXT("conflict_policy"), ConflictPolicy);
-    Result->SetStringField(TEXT("status"), ExistingCount > 0 && ExistingCount == ExpectedFiles.Num() && SkippedConflictCount == 0 ? TEXT("completed") : TEXT("completed_with_warnings"));
+    if (ExpectedFiles.Num() > 0 && ExistingCount < ExpectedFiles.Num())
+    {
+        Result->SetStringField(TEXT("status"), TEXT("failed"));
+        Result->SetStringField(TEXT("reason"), FString::Printf(TEXT("ExecuteExport staged %d of %d expected files"), ExistingCount, ExpectedFiles.Num()));
+        return Result;
+    }
+
+    Result->SetStringField(TEXT("status"), SkippedConflictCount == 0 ? TEXT("completed") : TEXT("completed_with_warnings"));
     return Result;
 }
 
