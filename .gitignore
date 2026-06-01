@@ -17,3 +17,6 @@
 
 # Local generated artifacts. Promote intentional fixtures to test-assets/ or docs/.
 generated/
+
+# Development automation state lives only on work branches.
+/ops/
