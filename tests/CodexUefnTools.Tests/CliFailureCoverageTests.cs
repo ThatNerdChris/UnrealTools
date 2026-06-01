@@ -236,6 +236,18 @@ internal static class CliFailureCoverageTests
                 "advanced material authoring fields require --runtime editor"),
 
             Case(
+                "author material unsupported custom hlsl refused",
+                _ => ["author-material", "--path", "/Game/Generated/M_Test", "--custom-hlsl", "return float3(0,1,0);", "--custom-output", "BaseColor"],
+                "unsupported option(s) for author-material: --custom-hlsl, --custom-output",
+                assert: AssertNoTrackedArtifactsChanged),
+
+            Case(
+                "author material unsupported triplanar refused",
+                _ => ["author-material", "--path", "/Game/Generated/M_Test", "--triplanar", "true", "--projection-space", "world", "--projection-scale", "128"],
+                "unsupported option(s) for author-material: --projection-scale, --projection-space, --triplanar",
+                assert: AssertNoTrackedArtifactsChanged),
+
+            Case(
                 "author material function commandlet runtime refused",
                 _ => ["author-material-function", "--path", "/Game/Generated/MF_Test", "--runtime", "commandlet"],
                 "material function authoring requires --runtime editor"),
@@ -246,6 +258,12 @@ internal static class CliFailureCoverageTests
                 "--kind must be default, material-layer, or material-layer-blend."),
 
             Case(
+                "author material function unsupported custom hlsl refused",
+                _ => ["author-material-function", "--path", "/Game/Generated/MF_Test", "--runtime", "editor", "--custom-hlsl", "return 1;"],
+                "unsupported option(s) for author-material-function: --custom-hlsl",
+                assert: AssertNoTrackedArtifactsChanged),
+
+            Case(
                 "author material instance requires parent refused",
                 _ => ["author-material-instance", "--path", "/Game/Generated/MI_Test"],
                 "--parent must be a /Game/... material asset path."),
@@ -254,6 +272,12 @@ internal static class CliFailureCoverageTests
                 "author material instance orm texture path refused",
                 _ => ["author-material-instance", "--path", "/Game/Generated/MI_Test", "--parent", "/Game/Generated/M_Test", "--orm-texture", "Texture/T_Orm"],
                 "--orm-texture must be a /Game/... texture asset path."),
+
+            Case(
+                "author material instance unsupported custom hlsl refused",
+                _ => ["author-material-instance", "--path", "/Game/Generated/MI_Test", "--parent", "/Game/Generated/M_Test", "--custom-hlsl", "return 1;"],
+                "unsupported option(s) for author-material-instance: --custom-hlsl",
+                assert: AssertNoTrackedArtifactsChanged),
 
             Case(
                 "author widget requires path refused",
@@ -437,6 +461,20 @@ internal static class CliFailureCoverageTests
         if (!combined.Contains(expected, StringComparison.Ordinal))
         {
             throw new InvalidOperationException($"Expected output to contain '{expected}'.");
+        }
+    }
+
+    private static void AssertNoTrackedArtifactsChanged(FixtureWorkspace fixture, ProcessResult _)
+    {
+        var artifacts = Directory.EnumerateFiles(fixture.Root, "*", SearchOption.AllDirectories)
+            .Where(fixture.IsTrackableArtifact)
+            .OrderBy(path => fixture.RelativePath(path), StringComparer.Ordinal)
+            .Select(path => fixture.RelativePath(path))
+            .ToArray();
+        if (artifacts.Any(path => path.StartsWith(".codexuefn/requests/", StringComparison.Ordinal)
+            || path.StartsWith(".codexuefn/reports/", StringComparison.Ordinal)))
+        {
+            throw new InvalidOperationException("Expected no request or report artifacts to be written.");
         }
     }
 

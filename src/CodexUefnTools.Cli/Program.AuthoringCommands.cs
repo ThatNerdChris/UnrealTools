@@ -557,6 +557,47 @@ internal static partial class Program
 
     private static int AuthorMaterial(Dictionary<string, List<string>> options)
     {
+        if (TryFailOnUnsupportedOptions(
+            options,
+            "author-material",
+            [
+                "path",
+                "asset",
+                "base-color",
+                "roughness",
+                "metallic",
+                "emissive-color",
+                "emissive-strength",
+                "opacity",
+                "opacity-mask",
+                "blend-mode",
+                "shading-model",
+                "used-with-skeletal-mesh",
+                "used-with-niagara-sprites",
+                "used-with-niagara-mesh-particles",
+                "niagara-sprites",
+                "niagara-mesh-particles",
+                "niagara-meshes",
+                "skeletal-mesh",
+                "skeletal-meshes",
+                "base-color-texture",
+                "base-color-function",
+                "material-function",
+                "normal-texture",
+                "orm-texture",
+                "packed-orm-texture",
+                "world-position-offset",
+                "replace-existing",
+                "runtime",
+                "timeout-seconds",
+                "conflict",
+                "json"
+            ],
+            out var unsupportedOptions))
+        {
+            return Fail(unsupportedOptions);
+        }
+
         var assetPath = Get(options, "path") ?? Get(options, "asset");
         if (!IsGameAssetPath(assetPath))
         {
@@ -687,6 +728,31 @@ internal static partial class Program
 
     private static int AuthorMaterialFunction(Dictionary<string, List<string>> options)
     {
+        if (TryFailOnUnsupportedOptions(
+            options,
+            "author-material-function",
+            [
+                "path",
+                "asset",
+                "kind",
+                "function-kind",
+                "tint",
+                "scale",
+                "base-color",
+                "roughness",
+                "metallic",
+                "alpha",
+                "replace-existing",
+                "runtime",
+                "timeout-seconds",
+                "conflict",
+                "json"
+            ],
+            out var unsupportedOptions))
+        {
+            return Fail(unsupportedOptions);
+        }
+
         var assetPath = Get(options, "path") ?? Get(options, "asset");
         if (!IsGameAssetPath(assetPath))
         {
@@ -1000,6 +1066,36 @@ internal static partial class Program
 
     private static int AuthorMaterialInstance(Dictionary<string, List<string>> options)
     {
+        if (TryFailOnUnsupportedOptions(
+            options,
+            "author-material-instance",
+            [
+                "path",
+                "asset",
+                "parent",
+                "base-color",
+                "roughness",
+                "metallic",
+                "emissive-color",
+                "opacity",
+                "opacity-mask",
+                "orm-texture",
+                "packed-orm-texture",
+                "world-position-offset",
+                "scalar",
+                "vector",
+                "texture",
+                "replace-existing",
+                "runtime",
+                "timeout-seconds",
+                "conflict",
+                "json"
+            ],
+            out var unsupportedOptions))
+        {
+            return Fail(unsupportedOptions);
+        }
+
         var assetPath = Get(options, "path") ?? Get(options, "asset");
         if (!IsGameAssetPath(assetPath))
         {
@@ -1324,5 +1420,26 @@ internal static partial class Program
            || operation.ContainsKey("blend_mode")
            || operation.ContainsKey("base_color_function")
            || operation.ContainsKey("world_position_offset");
+
+    private static bool TryFailOnUnsupportedOptions(
+        Dictionary<string, List<string>> options,
+        string command,
+        IEnumerable<string> supportedOptions,
+        out string message)
+    {
+        var supported = new HashSet<string>(supportedOptions, StringComparer.OrdinalIgnoreCase);
+        var unsupported = options.Keys
+            .Where(key => !string.Equals(key, "_", StringComparison.OrdinalIgnoreCase) && !supported.Contains(key))
+            .OrderBy(key => key, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (unsupported.Length == 0)
+        {
+            message = string.Empty;
+            return false;
+        }
+
+        message = $"unsupported option(s) for {command}: {string.Join(", ", unsupported.Select(static key => $"--{key}"))}";
+        return true;
+    }
 
 }

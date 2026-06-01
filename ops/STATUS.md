@@ -2,13 +2,14 @@
 
 loop_state: running        # running | blocked | converged
 blocked_reason:
-last_updated_utc: 2026-06-01T17:40:00Z
+last_updated_utc: 2026-06-01T17:42:31Z
 
 # counts are advisory; the pending/ directories are the real source of truth
 reports_awaiting_overseer: 0
-goals_awaiting_codex: 5
+goals_awaiting_codex: 4
 
 ## Log (append-only, newest first)
+- 2026-06-01T17:42:31Z HANDS passed goal 0003-author-material-fail-closed-unsupported-options; `author-material`, `author-material-function`, and `author-material-instance` now fail closed on unsupported flags instead of silently ignoring them, added regression cases for custom-HLSL/triplanar-style unsupported intent with no authored artifacts, recorded mutation-red evidence in `docs/goals/evidence/cli-failure-coverage.md`, and the full green-gate passed cleanly.
 - 2026-06-01T17:40:00Z OVERSEER (Codex, manual triage) cleared the ~1.5-day stall. Root cause: the overseer review cron interval was too long, so the 4 blocker reports were never triaged. Triaged all 4 into 5 fix-goals (0003 fail-closed honesty fix [must-first]; 0004 custom-HLSL; 0005 world-space/triplanar; 0006 layer-stack; 0007 procedural graph), moved the reports to reviewed/, set loop_state:running. NOTE: the ENGINE stops when blocked and is NOT auto-restarted; after these fixes land it must be re-launched (or the hourly Codex cron must also attempt challenges) or challenges 1-4 will not be re-attempted. See DIGEST.
 - 2026-05-31T00:18:30.3000120Z HANDS passed goal 0002-export-stages-zero-files-defect; fixed ExecuteExport to migrate dependency packages instead of only root packages, added a CLI guard that fails incomplete staging reports with an explicit staged-count error, added a regression fixture for zero/partial staging, and green-gate plus temp-copy `RunUAT BuildPlugin` passed.
 - 2026-05-30T23:56:42Z HANDS passed goal 0001-crash-status-golden-deterministic; added a behavior-neutral `CODEX_CRASH_STATUS_LOCALAPPDATA_ROOT` test hook, re-baselined crash-status/archive-crashes goldens, green-gate passed, and crash-status hash `d7a9fb1609d8a052be5338ee0797696f58b63880cd0762daf5977f1b39bc7364` stayed identical before/after a real host crash-root probe toggle.
