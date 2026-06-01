@@ -1,11 +1,15 @@
 # Loop Status
-loop_state: blocked        # running | blocked | converged
-blocked_reason: Every non-passed challenge is attempted-blocked with an open pending report awaiting overseer/fix-worker action.
-last_updated_utc: 2026-05-31T00:18:30.3000120Z
+
+loop_state: running        # running | blocked | converged
+blocked_reason:
+last_updated_utc: 2026-06-01T17:40:00Z
+
 # counts are advisory; the pending/ directories are the real source of truth
-reports_awaiting_overseer: 4
-goals_awaiting_codex: 0
+reports_awaiting_overseer: 0
+goals_awaiting_codex: 5
+
 ## Log (append-only, newest first)
+- 2026-06-01T17:40:00Z OVERSEER (Codex, manual triage) cleared the ~1.5-day stall. Root cause: the overseer review cron interval was too long, so the 4 blocker reports were never triaged. Triaged all 4 into 5 fix-goals (0003 fail-closed honesty fix [must-first]; 0004 custom-HLSL; 0005 world-space/triplanar; 0006 layer-stack; 0007 procedural graph), moved the reports to reviewed/, set loop_state:running. NOTE: the ENGINE stops when blocked and is NOT auto-restarted; after these fixes land it must be re-launched (or the hourly Codex cron must also attempt challenges) or challenges 1-4 will not be re-attempted. See DIGEST.
 - 2026-05-31T00:18:30.3000120Z HANDS passed goal 0002-export-stages-zero-files-defect; fixed ExecuteExport to migrate dependency packages instead of only root packages, added a CLI guard that fails incomplete staging reports with an explicit staged-count error, added a regression fixture for zero/partial staging, and green-gate plus temp-copy `RunUAT BuildPlugin` passed.
 - 2026-05-30T23:56:42Z HANDS passed goal 0001-crash-status-golden-deterministic; added a behavior-neutral `CODEX_CRASH_STATUS_LOCALAPPDATA_ROOT` test hook, re-baselined crash-status/archive-crashes goldens, green-gate passed, and crash-status hash `d7a9fb1609d8a052be5338ee0797696f58b63880cd0762daf5977f1b39bc7364` stayed identical before/after a real host crash-root probe toggle.
 - 2026-05-30T22:55:45Z ENGINE set loop_state:blocked because challenges 1-4 are attempted-blocked with open pending reports awaiting fixes; challenges 5-6 are passed.
