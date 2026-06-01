@@ -37,7 +37,7 @@ At most 3 auto-landed-but-unreviewed fixes outstanding (count `reviewed: no` ent
 1. `git pull`.
 2. CHEAP GATE: no unreviewed REVIEW-LOG entries AND empty `escalations/` AND loop_state not blocked/converged -> stop.
 3. Audit each unreviewed REVIEW-LOG fix against its report + evidence + regression test. Sound -> mark `reviewed: ok`. Wrong/low-quality/over-reach/misclassified -> `git revert` it (or write a corrective goal) and note why in DIGEST.
-4. Pre-gate escalations -> bounded, fully-specified goals in `ops/goals/pending/`, or flag genuine owner decisions under "Needs your decision" in DIGEST. Move handled escalations to `escalations/reviewed/`.
+4. Pre-gate escalations -> bounded, fully-specified goals in `ops/goals/pending/`, or, if it is a genuine owner call you cannot safely make, add a framed entry (question + options + your recommendation + what it unblocks) to `ops/DECISIONS-NEEDED.md` and increment `owner_decisions_pending` in STATUS. `ops/DECISIONS-NEEDED.md` is the SINGLE owner-decision inbox — only the overseer writes there; never route the owner through DIGEST or raw escalations. Move handled escalations to `escalations/reviewed/`.
 5. Update STATUS + DIGEST; commit ops/; push.
 
 ## Phase-in (recommended)
