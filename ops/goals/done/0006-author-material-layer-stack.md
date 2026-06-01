@@ -11,4 +11,4 @@ Done when:
 
 Constraints: this is a substantial new authoring surface. HALT-ON-AMBIGUITY on any architectural/design fork â€” stop and write a report for owner review rather than guessing. Do not weaken gates.
 
-FAILED: HALT-ON-AMBIGUITY â€” implementing layer-stack composition now would require choosing the public command/API shape for multi-layer composition and mask exposure; see `ops/reports/pending/0007-layer-stack-surface-ambiguity.md`.
+FAILED: HALT-ON-AMBIGUITY - implementing layer-stack composition now would require choosing the public command/API shape for multi-layer composition and mask exposure; see `ops/reports/pending/0007-layer-stack-surface-ambiguity.md`.

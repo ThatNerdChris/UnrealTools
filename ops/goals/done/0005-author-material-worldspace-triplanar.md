@@ -11,4 +11,4 @@ Done when:
 
 Constraints: HALT-ON-AMBIGUITY on design forks â€” stop and write a report. Do not weaken gates. (Lands after 0003.)
 
-FAILED: HALT-ON-AMBIGUITY â€” implementing world-space/triplanar authoring now would require choosing the public graph contract for source-space inputs, axis blending, and projection controls; see `ops/reports/pending/0006-triplanar-contract-ambiguity.md`.
+FAILED: HALT-ON-AMBIGUITY - implementing world-space/triplanar authoring now would require choosing the public graph contract for source-space inputs, axis blending, and projection controls; see `ops/reports/pending/0006-triplanar-contract-ambiguity.md`.

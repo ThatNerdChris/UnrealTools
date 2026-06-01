@@ -11,4 +11,4 @@ Done when:
 
 Constraints: HALT-ON-AMBIGUITY on any real design fork (input typing, compile-error handling) â€” stop and write a report rather than guessing. Do not weaken gates. (Lands after 0003.)
 
-FAILED: HALT-ON-AMBIGUITY â€” implementing Custom/HLSL authoring now would require inventing the public contract for input typing, output typing/inference, and compile-error semantics; see `ops/reports/pending/0005-custom-hlsl-contract-ambiguity.md`.
+FAILED: HALT-ON-AMBIGUITY - implementing Custom/HLSL authoring now would require inventing the public contract for input typing, output typing/inference, and compile-error semantics; see `ops/reports/pending/0005-custom-hlsl-contract-ambiguity.md`.

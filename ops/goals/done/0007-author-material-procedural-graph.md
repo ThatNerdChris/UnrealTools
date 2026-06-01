@@ -11,4 +11,4 @@ Done when:
 
 Constraints: substantial new surface. HALT-ON-AMBIGUITY on scope/design forks â€” stop and write a report for owner review. Do not weaken gates.
 
-FAILED: HALT-ON-AMBIGUITY â€” implementing procedural graph authoring now would require picking the first public scope between arbitrary node recipes and curated procedural templates; see `ops/reports/pending/0008-procedural-graph-scope-ambiguity.md`.
+FAILED: HALT-ON-AMBIGUITY - implementing procedural graph authoring now would require picking the first public scope between arbitrary node recipes and curated procedural templates; see `ops/reports/pending/0008-procedural-graph-scope-ambiguity.md`.
