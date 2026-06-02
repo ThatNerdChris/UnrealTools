@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/unreal-tools-agent-pipeline.png" alt="Unreal Tools — an AI agent turning raw meshes, textures, materials, and audio into verified, game-ready Unreal assets through structured commands and evidence reports" width="100%">
+<img src="docs/assets/unreal-tools-agent-pipeline.png" alt="Unreal Tools — an Unreal-style gameplay scene with callouts for Niagara FX, Control Rig NPCs, animated materials, and gun mesh detail" width="100%">
 
 # Unreal Tools
 
