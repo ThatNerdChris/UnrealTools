@@ -523,6 +523,7 @@ FString UCodexAssetAutomationBPLibrary::BuildMaterialReportJson(UObject* Asset)
         Object->SetStringField(TEXT("shading_model"), GetShadingModelString(BaseMaterial->GetShadingModels().GetFirstShadingModel()));
         Object->SetBoolField(TEXT("shading_model_unlit"), BaseMaterial->GetShadingModels().IsUnlit());
         Object->SetBoolField(TEXT("shading_model_lit"), BaseMaterial->GetShadingModels().IsLit());
+        Object->SetBoolField(TEXT("use_material_attributes"), BaseMaterial->bUseMaterialAttributes);
         Object->SetBoolField(TEXT("used_with_particle_sprites"), BaseMaterial->bUsedWithParticleSprites);
         Object->SetBoolField(TEXT("used_with_skeletal_mesh"), BaseMaterial->bUsedWithSkeletalMesh);
         Object->SetBoolField(TEXT("used_with_niagara_sprites"), BaseMaterial->bUsedWithNiagaraSprites);

@@ -216,6 +216,109 @@ internal static class CliFailureCoverageTests
                 "--path must be a /Game/... asset path."),
 
             Case(
+                "author material graph missing file refused",
+                fixture => ["author-material", "--path", "/Game/Generated/M_Test", "--graph-file", Path.Combine(fixture.Root, "missing-graph.json")],
+                "--graph-file not found"),
+
+            Case(
+                "author material graph malformed json refused",
+                fixture =>
+                {
+                    var graph = Path.Combine(fixture.Root, "bad-graph.json");
+                    File.WriteAllText(graph, "{ not json");
+                    return ["author-material", "--path", "/Game/Generated/M_Test", "--graph-file", graph];
+                },
+                "material graph JSON is invalid"),
+
+            Case(
+                "author material graph duplicate node refused",
+                fixture =>
+                {
+                    var graph = Path.Combine(fixture.Root, "duplicate-graph.json");
+                    File.WriteAllText(graph, """
+                    {
+                      "nodes": [
+                        { "id": "color", "type": "VectorParameter" },
+                        { "id": "color", "type": "ScalarParameter" }
+                      ]
+                    }
+                    """);
+                    return ["author-material", "--path", "/Game/Generated/M_Test", "--graph-file", graph];
+                },
+                "material graph node id is duplicated"),
+
+            Case(
+                "author material graph invalid wiring refused",
+                fixture =>
+                {
+                    var graph = Path.Combine(fixture.Root, "bad-wire-graph.json");
+                    File.WriteAllText(graph, """
+                    {
+                      "nodes": [
+                        { "id": "color", "type": "VectorParameter" }
+                      ],
+                      "connections": [
+                        { "from": "missing", "to": "root", "input": "BaseColor" }
+                      ]
+                    }
+                    """);
+                    return ["author-material", "--path", "/Game/Generated/M_Test", "--graph-file", graph];
+                },
+                "material graph connection references unknown from node"),
+
+            Case(
+                "author material layer stack blend count refused",
+                fixture =>
+                {
+                    var graph = Path.Combine(fixture.Root, "bad-layer-stack-count.json");
+                    File.WriteAllText(graph, """
+                    {
+                      "nodes": [
+                        {
+                          "id": "stack",
+                          "type": "MaterialAttributeLayers",
+                          "properties": {
+                            "layers": ["/Game/Generated/MF_Bottom", "/Game/Generated/MF_Top"],
+                            "blends": []
+                          }
+                        }
+                      ],
+                      "connections": [
+                        { "from": "stack", "to": "root", "input": "MaterialAttributes" }
+                      ]
+                    }
+                    """);
+                    return ["author-material", "--path", "/Game/Generated/M_Test", "--graph-file", graph, "--runtime", "editor"];
+                },
+                "requires exactly layers - 1 blend functions"),
+
+            Case(
+                "author material layer stack material attributes root refused",
+                fixture =>
+                {
+                    var graph = Path.Combine(fixture.Root, "bad-layer-stack-root.json");
+                    File.WriteAllText(graph, """
+                    {
+                      "nodes": [
+                        {
+                          "id": "stack",
+                          "type": "MaterialAttributeLayers",
+                          "properties": {
+                            "layers": ["/Game/Generated/MF_Bottom", "/Game/Generated/MF_Top"],
+                            "blends": ["/Game/Generated/MF_Blend"]
+                          }
+                        }
+                      ],
+                      "connections": [
+                        { "from": "stack", "to": "root", "input": "BaseColor" }
+                      ]
+                    }
+                    """);
+                    return ["author-material", "--path", "/Game/Generated/M_Test", "--graph-file", graph, "--runtime", "editor"];
+                },
+                "must connect to root MaterialAttributes"),
+
+            Case(
                 "author material opacity conflict refused",
                 _ => ["author-material", "--path", "/Game/Generated/M_Test", "--opacity", "0.5", "--opacity-mask", "0.5"],
                 "--opacity and --opacity-mask are mutually exclusive."),

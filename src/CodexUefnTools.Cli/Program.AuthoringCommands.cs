@@ -587,6 +587,9 @@ internal static partial class Program
                 "orm-texture",
                 "packed-orm-texture",
                 "world-position-offset",
+                "graph",
+                "graph-file",
+                "graph-json",
                 "replace-existing",
                 "runtime",
                 "timeout-seconds",
@@ -604,15 +607,32 @@ internal static partial class Program
             return Fail("--path must be a /Game/... asset path.");
         }
 
+        if (!TryLoadMaterialGraphOption(options, out var graph, out var graphError))
+        {
+            return Fail(graphError);
+        }
+
         var operation = new JsonObject
         {
             ["operation"] = "create_material",
             ["asset_path"] = assetPath,
-            ["replace_existing"] = Has(options, "replace-existing"),
-            ["base_color"] = ParseColorArray(Get(options, "base-color") ?? "0.8,0.8,0.8,1", "--base-color"),
-            ["roughness"] = ParseDoubleOption(Get(options, "roughness") ?? "0.5", "--roughness"),
-            ["metallic"] = ParseDoubleOption(Get(options, "metallic") ?? "0", "--metallic")
+            ["replace_existing"] = Has(options, "replace-existing")
         };
+
+        if (graph is not null)
+        {
+            if (UseCommandletAuthoringRuntime(options))
+            {
+                return Fail("material graph authoring requires --runtime editor; UE 5.7 commandlet-authored material graphs do not survive fresh reload.");
+            }
+            operation["graph"] = graph.DeepClone();
+        }
+        else
+        {
+            operation["base_color"] = ParseColorArray(Get(options, "base-color") ?? "0.8,0.8,0.8,1", "--base-color");
+            operation["roughness"] = ParseDoubleOption(Get(options, "roughness") ?? "0.5", "--roughness");
+            operation["metallic"] = ParseDoubleOption(Get(options, "metallic") ?? "0", "--metallic");
+        }
         var hasOpacity = Get(options, "opacity") is string;
         var hasOpacityMask = Get(options, "opacity-mask") is string;
         if (hasOpacity && hasOpacityMask)
@@ -1419,7 +1439,260 @@ internal static partial class Program
            || operation.ContainsKey("opacity_mask")
            || operation.ContainsKey("blend_mode")
            || operation.ContainsKey("base_color_function")
+           || operation.ContainsKey("graph")
            || operation.ContainsKey("world_position_offset");
+
+    private static bool TryLoadMaterialGraphOption(Dictionary<string, List<string>> options, out JsonObject? graph, out string error)
+    {
+        graph = null;
+        error = string.Empty;
+
+        var graphFile = Get(options, "graph-file") ?? Get(options, "graph");
+        var graphJson = Get(options, "graph-json");
+        if (string.IsNullOrWhiteSpace(graphFile) && string.IsNullOrWhiteSpace(graphJson))
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(graphFile) && !string.IsNullOrWhiteSpace(graphJson))
+        {
+            error = "Use only one of --graph-file/--graph or --graph-json.";
+            return false;
+        }
+
+        string graphText;
+        if (!string.IsNullOrWhiteSpace(graphFile))
+        {
+            if (!File.Exists(graphFile))
+            {
+                error = $"--graph-file not found: {graphFile}";
+                return false;
+            }
+            graphText = File.ReadAllText(graphFile, Encoding.UTF8);
+        }
+        else
+        {
+            graphText = graphJson!;
+        }
+
+        JsonNode? parsed;
+        try
+        {
+            parsed = JsonNode.Parse(graphText);
+        }
+        catch (JsonException ex)
+        {
+            error = $"material graph JSON is invalid: {ex.Message}";
+            return false;
+        }
+
+        if (parsed is not JsonObject parsedGraph)
+        {
+            error = "material graph JSON must be an object.";
+            return false;
+        }
+        if (!ValidateMaterialGraphSchema(parsedGraph, out error))
+        {
+            return false;
+        }
+
+        graph = parsedGraph;
+        return true;
+    }
+
+    private static bool ValidateMaterialGraphSchema(JsonObject graph, out string error)
+    {
+        error = string.Empty;
+        if (graph["nodes"] is not JsonArray nodes || nodes.Count == 0)
+        {
+            error = "material graph requires a non-empty nodes array.";
+            return false;
+        }
+
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var node in nodes)
+        {
+            if (node is not JsonObject nodeObject)
+            {
+                error = "material graph nodes must be objects.";
+                return false;
+            }
+            var id = ((string?)nodeObject["id"])?.Trim();
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                error = "material graph node id is required.";
+                return false;
+            }
+            if (!ids.Add(id))
+            {
+                error = $"material graph node id is duplicated: {id}";
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace((string?)nodeObject["type"]))
+            {
+                error = $"material graph node '{id}' requires type.";
+                return false;
+            }
+            if (nodeObject["properties"] is not null && nodeObject["properties"] is not JsonObject)
+            {
+                error = $"material graph node '{id}' properties must be an object.";
+                return false;
+            }
+            if (IsMaterialAttributeLayersNodeType((string?)nodeObject["type"]))
+            {
+                if (!ValidateMaterialAttributeLayersNode(nodeObject, id, out error))
+                {
+                    return false;
+                }
+            }
+        }
+
+        var layerStackNodeIds = nodes
+            .OfType<JsonObject>()
+            .Where(node => IsMaterialAttributeLayersNodeType((string?)node["type"]))
+            .Select(node => ((string?)node["id"])?.Trim())
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var connectionsNode = graph["connections"] ?? graph["edges"];
+        if (connectionsNode is null)
+        {
+            if (layerStackNodeIds.Count > 0)
+            {
+                error = $"material graph layer-stack node '{layerStackNodeIds.First()}' must connect to root MaterialAttributes.";
+                return false;
+            }
+            return true;
+        }
+        if (connectionsNode is not JsonArray connections)
+        {
+            error = "material graph connections must be an array.";
+            return false;
+        }
+
+        foreach (var connection in connections)
+        {
+            if (connection is not JsonObject edge)
+            {
+                error = "material graph connections must be objects.";
+                return false;
+            }
+            var from = ((string?)edge["from"])?.Trim();
+            var to = ((string?)edge["to"])?.Trim();
+            var input = ((string?)edge["input"])?.Trim();
+            if (string.IsNullOrWhiteSpace(from) || !ids.Contains(from))
+            {
+                error = $"material graph connection references unknown from node: {from}";
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(to))
+            {
+                error = "material graph connection requires to.";
+                return false;
+            }
+            if (!string.Equals(to, "root", StringComparison.OrdinalIgnoreCase) && !ids.Contains(to))
+            {
+                error = $"material graph connection references unknown to node: {to}";
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(input))
+            {
+                error = $"material graph connection from '{from}' to '{to}' requires input.";
+                return false;
+            }
+        }
+
+        if (layerStackNodeIds.Count > 0)
+        {
+            foreach (var nodeId in layerStackNodeIds)
+            {
+                var rootConnection = connections
+                    .OfType<JsonObject>()
+                    .Any(edge =>
+                        string.Equals(((string?)edge["from"])?.Trim(), nodeId, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(((string?)edge["to"])?.Trim(), "root", StringComparison.OrdinalIgnoreCase)
+                        && IsMaterialAttributesInput((string?)edge["input"]));
+                if (!rootConnection)
+                {
+                    error = $"material graph layer-stack node '{nodeId}' must connect to root MaterialAttributes.";
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static bool ValidateMaterialAttributeLayersNode(JsonObject nodeObject, string nodeId, out string error)
+    {
+        error = string.Empty;
+        var layerSource = nodeObject["properties"] as JsonObject ?? nodeObject;
+        if (!TryGetJsonArray(layerSource, ["layers", "layer_functions"], out var layers) || layers.Count < 2)
+        {
+            error = $"material graph layer-stack node '{nodeId}' requires at least two layer functions.";
+            return false;
+        }
+        if (!TryGetJsonArray(layerSource, ["blends", "blend_functions"], out var blends))
+        {
+            error = $"material graph layer-stack node '{nodeId}' requires blend functions.";
+            return false;
+        }
+        if (blends.Count != layers.Count - 1)
+        {
+            error = $"material graph layer-stack node '{nodeId}' requires exactly layers - 1 blend functions.";
+            return false;
+        }
+
+        foreach (var layer in layers)
+        {
+            if (layer is not JsonValue layerValue
+                || !layerValue.TryGetValue<string>(out var layerPath)
+                || !IsGameAssetPath(layerPath))
+            {
+                error = $"material graph layer-stack node '{nodeId}' layers must be /Game/... material-layer function paths.";
+                return false;
+            }
+        }
+        foreach (var blend in blends)
+        {
+            if (blend is not JsonValue blendValue
+                || !blendValue.TryGetValue<string>(out var blendPath)
+                || !IsGameAssetPath(blendPath))
+            {
+                error = $"material graph layer-stack node '{nodeId}' blends must be /Game/... material-layer-blend function paths.";
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryGetJsonArray(JsonObject source, string[] names, out JsonArray array)
+    {
+        foreach (var name in names)
+        {
+            if (source[name] is JsonArray candidate)
+            {
+                array = candidate;
+                return true;
+            }
+        }
+        array = [];
+        return false;
+    }
+
+    private static bool IsMaterialAttributeLayersNodeType(string? value)
+    {
+        var normalized = NormalizeMaterialGraphToken(value);
+        return normalized is "materialattributelayers" or "materialexpressionmaterialattributelayers" or "layerstack" or "materiallayerstack";
+    }
+
+    private static bool IsMaterialAttributesInput(string? value)
+        => NormalizeMaterialGraphToken(value) is "materialattributes" or "mpmaterialattributes";
+
+    private static string NormalizeMaterialGraphToken(string? value)
+        => string.IsNullOrWhiteSpace(value)
+            ? string.Empty
+            : Regex.Replace(value.Trim().ToLowerInvariant(), "[^a-z0-9]", string.Empty);
 
     private static bool TryFailOnUnsupportedOptions(
         Dictionary<string, List<string>> options,

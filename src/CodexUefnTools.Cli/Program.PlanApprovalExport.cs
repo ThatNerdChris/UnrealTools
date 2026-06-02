@@ -49,7 +49,8 @@ internal static partial class Program
         plan["publish_ready"] = false;
         plan["publish_status"] = "out_of_scope";
         SaveJson(reportPath, plan);
-        var hostEvidence = BuildHostEvidence(plan, (string?)config["uefnContentPath"] ?? "");
+        var destinationContentPath = (string?)request["destination_content_path"] ?? (string?)config["uefnContentPath"] ?? "";
+        var hostEvidence = BuildHostEvidence(plan, destinationContentPath);
         ApplyOverwriteDecisionGate(plan, request, hostEvidence, id);
 
         var packet = new JsonObject
@@ -834,7 +835,9 @@ internal static partial class Program
             return 1;
         }
 
-        var uefnContentPath = (string?)config["uefnContentPath"] ?? throw new InvalidOperationException("config.uefnContentPath is missing");
+        var uefnContentPath = (string?)packet["request"]?["destination_content_path"]
+            ?? (string?)config["uefnContentPath"]
+            ?? throw new InvalidOperationException("config.uefnContentPath is missing");
         var currentEvidence = BuildHostEvidence(packet["plan"]!.AsObject(), uefnContentPath);
         var evidenceDiff = CompareEvidence(packet["hostEvidence"]!.AsObject(), currentEvidence);
         if (evidenceDiff.Count > 0)

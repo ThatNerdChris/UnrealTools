@@ -144,49 +144,7 @@ internal static partial class Program
 
             var command = args[0].ToLowerInvariant();
             var options = ParseOptions(args.Skip(1).ToArray());
-            return command switch
-            {
-                "discover" => Discover(),
-                "init" => Init(options),
-                "prepare-uefn-bridge" => RetiredUefnBridgeCommand("prepare-uefn-bridge", options),
-                "uefn-bridge-command" => RetiredUefnBridgeCommand("uefn-bridge-command", options),
-                "uefn-readiness" => RetiredUefnBridgeCommand("uefn-readiness", options),
-                "uefn-python-mode" => RetiredUefnBridgeCommand("uefn-python-mode", options),
-                "crash-status" => CrashStatus(options),
-                "builddoc-audit" => BuildDocAudit(options),
-                "ue5-production-audit" => Ue5ProductionAudit(options),
-                "uefn-export-audit" => UefnExportAudit(options),
-                "ue5-editor-inspect" => Ue5EditorInspect(options),
-                "archive-crashes" => ArchiveCrashes(options),
-                "restore-crashes" => RestoreArchivedCrashes(options),
-                "install-plugin" => InstallPlugin(options),
-                "build-plugin" => BuildPlugin(options),
-                "capability" => RunCommandletMode("Capability", options),
-                "validate" => RunAssetMode("Validate", options),
-                "observe" => RunAssetMode("Observe", options),
-                "import" => ImportAssetFiles(options),
-                "author-static-mesh" => AuthorStaticMesh(options),
-                "author-vehicle-skeletal-mesh" => AuthorVehicleSkeletalMesh(options),
-                "author-vehicle-showcase-blueprint" => AuthorVehicleShowcaseBlueprint(options),
-                "author-production-material" => AuthorProductionMaterial(options),
-                "author-skeleton-edit" or "author-bone-edit" => AuthorSkeletonEdit(options),
-                "author-material" => AuthorMaterial(options),
-                "author-material-function" => AuthorMaterialFunction(options),
-                "author-material-instance" => AuthorMaterialInstance(options),
-                "author-widget" => AuthorWidget(options),
-                "author-niagara" or "author-niagara-system" => AuthorNiagaraSystem(options),
-                "author-control-rig" => AuthorControlRig(options),
-                "repair-static-mesh" => RepairStaticMesh(options),
-                "repair-texture" => RepairTexture(options),
-                "repair-audio" => RepairAudio(options),
-                "plan" => PlanExport(options),
-                "approve" => ApprovePacket(options),
-                "export" => ExecuteApprovedExport(options),
-                "verify-uefn" => VerifyUefn(options),
-                "rollback" => Rollback(options),
-                "quarantine" => Quarantine(options),
-                _ => Fail($"Unknown command '{args[0]}'. Run 'codex-uefn help'.")
-            };
+            return DispatchCommand(command, options, modelFacing: true);
         }
         catch (Exception ex)
         {
@@ -195,12 +153,71 @@ internal static partial class Program
         }
     }
 
+    private static int DispatchCommand(string command, Dictionary<string, List<string>> options, bool modelFacing)
+    {
+        if (modelFacing && IsUe5BridgeFrontDoorCommand(command))
+        {
+            if (TryFailUe5BridgeLocalRefusal(command, options, out var localRefusal))
+            {
+                return Fail(localRefusal);
+            }
+            return Ue5BridgeFrontDoor(command, options, options, "model_facing_mandatory_front_door");
+        }
+
+        return command switch
+        {
+            "discover" => Discover(),
+            "init" => Init(options),
+            "prepare-uefn-bridge" => RetiredUefnBridgeCommand("prepare-uefn-bridge", options),
+            "uefn-bridge-command" => RetiredUefnBridgeCommand("uefn-bridge-command", options),
+            "uefn-readiness" => RetiredUefnBridgeCommand("uefn-readiness", options),
+            "uefn-python-mode" => RetiredUefnBridgeCommand("uefn-python-mode", options),
+            "crash-status" => CrashStatus(options),
+            "builddoc-audit" => BuildDocAudit(options),
+            "ue5-production-audit" => Ue5ProductionAudit(options),
+            "uefn-export-audit" => UefnExportAudit(options),
+            "ue5-set-project" => Ue5SetProject(options),
+            "ue5-command-bridge" => Ue5CommandBridge(options),
+            "ue5-editor-inspect" => Ue5EditorInspect(options),
+            "archive-crashes" => ArchiveCrashes(options),
+            "restore-crashes" => RestoreArchivedCrashes(options),
+            "install-plugin" => InstallPlugin(options),
+            "build-plugin" => BuildPlugin(options),
+            "capability" => RunCommandletMode("Capability", options),
+            "validate" => RunAssetMode("Validate", options),
+            "observe" => RunAssetMode("Observe", options),
+            "import" => ImportAssetFiles(options),
+            "author-static-mesh" => AuthorStaticMesh(options),
+            "author-vehicle-skeletal-mesh" => AuthorVehicleSkeletalMesh(options),
+            "author-vehicle-showcase-blueprint" => AuthorVehicleShowcaseBlueprint(options),
+            "author-production-material" => AuthorProductionMaterial(options),
+            "author-skeleton-edit" or "author-bone-edit" => AuthorSkeletonEdit(options),
+            "author-material" => AuthorMaterial(options),
+            "author-material-function" => AuthorMaterialFunction(options),
+            "author-material-instance" => AuthorMaterialInstance(options),
+            "author-widget" => AuthorWidget(options),
+            "author-niagara" or "author-niagara-system" => AuthorNiagaraSystem(options),
+            "author-control-rig" => AuthorControlRig(options),
+            "repair-static-mesh" => RepairStaticMesh(options),
+            "repair-texture" => RepairTexture(options),
+            "repair-audio" => RepairAudio(options),
+            "plan" => PlanExport(options),
+            "approve" => ApprovePacket(options),
+            "export" => ExecuteApprovedExport(options),
+            "verify-uefn" => VerifyUefn(options),
+            "rollback" => Rollback(options),
+            "quarantine" => Quarantine(options),
+            _ => Fail($"Unknown command '{command}'. Run 'codex-uefn help'.")
+        };
+    }
+
     private static void PrintHelp()
     {
         Console.WriteLine("""
-Codex UEFN Tools
+Unreal Tools
 
 Commands:
+  UE5-backed model-facing commands automatically run through the UE5 session bridge front door first. The bridge proves the configured real project is loaded and bridge-ready from inside Unreal before backend dispatch.
   discover
   init --sandbox <project.uproject> --uefn <project.uefnproject>
   crash-status
@@ -210,6 +227,10 @@ Commands:
       UE5-only production readiness gate for import, edit/repair, material, Control Rig, Niagara, observation, validation, and crash evidence. UEFN ingestion, bridge, and publishing limits are excluded.
   uefn-export-audit [--packet <packet-id-or-path|latest|all-exported-current-hash-backed>] [--json] [--allow-skipped-conflicts] [--report-path <path>]
       Tier 1 UEFN staging-integrity gate. Verifies approved UE5-created packages were exported into the configured UEFN Content directory with current host file, SHA-256/size, rollback, and conflict evidence. It does not prove UEFN ingestion, package load, publishing, memory calculation, or moderation.
+  ue5-set-project --project <existing project directory|project.uproject> [--json]
+      Sets the UE5 session bridge project. The bridge requires an existing project and never creates one.
+  ue5-command-bridge --command <command> [--arg <arg>]... [--project <existing project directory|project.uproject>] [--no-launch] [--timeout-seconds n] [--json]
+      Internal/manual bridge front door. Normal UE5-backed model-facing commands enter this guard automatically before the existing backend command path runs.
   ue5-editor-inspect --asset /Game/Path/Asset [--asset /Game/Other/Asset] [--restart-editor] [--timeout-seconds n] [--json]
       Opens the real UE5 project visibly, syncs the Content Browser to the requested assets, opens their editors, arranges preview actors in the current level where possible, enables future Python remote execution, and writes screenshots/evidence for Codex review.
   archive-crashes [--dry-run] [--include-diagnostics] [--json]

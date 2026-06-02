@@ -7,6 +7,7 @@ import unreal
 
 BRIDGE_DIR = os.path.join(unreal.Paths.project_saved_dir(), "CodexUe5EditorBridge")
 PENDING_REQUEST_PATH = os.path.join(BRIDGE_DIR, "pending_request.txt")
+STATUS_PATH = os.path.join(BRIDGE_DIR, "status.json")
 
 def _is_commandlet_process():
     if os.environ.get("CODEX_UE5_COMMANDLET") == "1":
@@ -24,6 +25,111 @@ def _write_json(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(data, handle, indent=2)
+
+def _normalize_path(path):
+    return os.path.abspath(str(path or "")).replace("\\", "/").rstrip("/").lower()
+
+def _project_file_path():
+    for name in ("get_project_file_path", "project_file_path"):
+        getter = getattr(unreal.Paths, name, None)
+        if getter is None:
+            continue
+        try:
+            value = getter() if callable(getter) else getter
+            if value:
+                return str(value)
+        except Exception:
+            pass
+    return ""
+
+def _current_project_identity():
+    project_dir = str(unreal.Paths.project_dir())
+    project_file = _project_file_path()
+    return {
+        "projectDir": project_dir,
+        "projectFile": project_file,
+        "projectName": os.path.splitext(os.path.basename(project_file))[0] if project_file else os.path.basename(project_dir.rstrip("/\\")),
+    }
+
+def _write_bridge_status(status, extra=None):
+    identity = _current_project_identity()
+    payload = {
+        "schemaVersion": "1.0.0",
+        "mode": "ue5_editor_bridge_status",
+        "status": status,
+        "bridgeReady": status == "ready",
+        "createdUtc": _utc_now(),
+        "projectDir": identity["projectDir"],
+        "projectFile": identity["projectFile"],
+        "projectName": identity["projectName"],
+        "source": "inside_unreal_editor",
+    }
+    if extra:
+        payload.update(extra)
+    _write_json(STATUS_PATH, payload)
+    return payload
+
+def _expected_project_dir(request):
+    expected = str(request.get("project") or request.get("projectFile") or "")
+    if not expected:
+        return ""
+    if expected.lower().endswith(".uproject"):
+        return os.path.dirname(expected)
+    return expected
+
+def _request_project_matches_loaded_project(request):
+    expected_dir = _expected_project_dir(request)
+    if not expected_dir:
+        return True
+    current = _current_project_identity()
+    if _normalize_path(current.get("projectDir")) == _normalize_path(expected_dir):
+        return True
+    expected_project = str(request.get("project") or request.get("projectFile") or "")
+    current_project = current.get("projectFile") or ""
+    return bool(expected_project and current_project and _normalize_path(current_project) == _normalize_path(expected_project))
+
+def _fail_wrong_project(request_path, request):
+    report_path = request.get("reportPath") or request.get("report_path")
+    identity = _current_project_identity()
+    report = {
+        "schemaVersion": "1.0.0",
+        "mode": request.get("mode") or "ue5_editor_bridge_request",
+        "status": "failed",
+        "createdUtc": _utc_now(),
+        "requestPath": request_path,
+        "project": request.get("project"),
+        "projectDir": identity["projectDir"],
+        "projectFile": identity["projectFile"],
+        "issues": [{
+            "severity": "error",
+            "code": "ue5.bridge.wrong_project",
+            "message": "Unreal is loaded on a different project; command was not executed.",
+        }],
+    }
+    if report_path:
+        _write_json(report_path, report)
+    _write_bridge_status("wrong_project", {"lastRejectedRequestPath": request_path})
+    return report
+
+def _run_ready_probe(request_path, request):
+    if not _request_project_matches_loaded_project(request):
+        return _fail_wrong_project(request_path, request)
+    report_path = request["reportPath"]
+    status = _write_bridge_status("ready", {"lastReadyProbeRequestPath": request_path})
+    report = {
+        "schemaVersion": "1.0.0",
+        "mode": "ue5_bridge_ready_probe",
+        "status": "passed",
+        "createdUtc": _utc_now(),
+        "requestPath": request_path,
+        "reportPath": report_path,
+        "project": request.get("project"),
+        "projectDir": status["projectDir"],
+        "projectFile": status["projectFile"],
+        "bridgeReadyEvent": status,
+    }
+    _write_json(report_path, report)
+    return report
 
 def _load_asset(asset_path):
     try:
@@ -1838,6 +1944,10 @@ def _prepare_asset_editor_shutdown(assets, report):
 def run_request(request_path):
     with open(request_path, "r", encoding="utf-8") as handle:
         request = json.load(handle)
+    if request.get("mode") == "ue5_bridge_ready_probe":
+        return _run_ready_probe(request_path, request)
+    if not _request_project_matches_loaded_project(request):
+        return _fail_wrong_project(request_path, request)
     if request.get("mode") == "ue5_author_production_material":
         return _run_author_production_material(request_path, request)
     if request.get("mode") == "ue5_author_skeleton_edit":
@@ -1914,6 +2024,7 @@ def run_request(request_path):
 def _main():
     if _is_commandlet_process():
         return
+    _write_bridge_status("ready")
     request_path = None
     if os.path.exists(PENDING_REQUEST_PATH):
         with open(PENDING_REQUEST_PATH, "r", encoding="utf-8-sig") as handle:

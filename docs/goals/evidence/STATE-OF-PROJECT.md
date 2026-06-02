@@ -85,9 +85,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-real-smoke.ps1
 dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- author-static-mesh --path /Game/CodexAutomationAuthoring/FinishLine_20260529224737/SM_FinishLine_20260529224737 --sides 12 --radius 80 --height 120 --replace-existing
 dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- observe --asset /Game/CodexAutomationAuthoring/FinishLine_20260529224737/SM_FinishLine_20260529224737 --timeout-seconds 900
 dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- observe --asset /Game/CodexAutomationAuthoring/FinishLine_20260529224737/MI_FinishLine_20260529224737 --runtime editor --timeout-seconds 420
-dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- verify-uefn --packet C:\Users\user\Desktop\UnrealTools\.codexuefn\packets\20260530030125-e50f8e148.json --runtime staging-integrity --timeout-seconds 60
-dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- uefn-export-audit --packet C:\Users\user\Desktop\UnrealTools\.codexuefn\packets\20260530030125-e50f8e148.json --json
-dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- rollback --manifest C:\Users\user\Desktop\UnrealTools\.codexuefn\rollback\20260530030125-e50f8e148\rollback.json
+dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- verify-uefn --packet <REPO_ROOT>\.codexuefn\packets\20260530030125-e50f8e148.json --runtime staging-integrity --timeout-seconds 60
+dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- uefn-export-audit --packet <REPO_ROOT>\.codexuefn\packets\20260530030125-e50f8e148.json --json
+dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- rollback --manifest <REPO_ROOT>\.codexuefn\rollback\20260530030125-e50f8e148\rollback.json
 dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- crash-status
 ```
 
@@ -106,7 +106,7 @@ Final Release build:
 ```text
   Determining projects to restore...
   All projects are up-to-date for restore.
-  CodexUefnTools.Cli -> C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\bin\Release\net9.0\CodexUefnTools.Cli.dll
+  CodexUefnTools.Cli -> <REPO_ROOT>\src\CodexUefnTools.Cli\bin\Release\net9.0\CodexUefnTools.Cli.dll
 
 Build succeeded.
     0 Warning(s)
@@ -144,13 +144,13 @@ Final audit refresh:
 ```text
 BuildDoc audit: passed
 Requirements: 19; completion-blocking: 0; non-passed: 4; missing-evidence rows: 0
-Report: C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\BuildDocAudit-20260530032214-235095b42.json
+Report: <REPO_ROOT>\.codexuefn\reports\BuildDocAudit-20260530032214-235095b42.json
 ```
 
 ```text
 UE5 production audit: passed
 Requirements: 9; completion-blocking: 0; missing-evidence rows: 0; json-status-failure rows: 0
-Report: C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5ProductionAudit-20260530032218-9d833f03e.json
+Report: <REPO_ROOT>\.codexuefn\reports\Ue5ProductionAudit-20260530032218-9d833f03e.json
 ```
 
 Current default UEFN export audit after the static-only rollback:
@@ -161,7 +161,7 @@ Packets: 1; files: 0/1; issues: 3; warnings: 0; skipped conflicts: 0
 - uefn_export.destination_file_missing: Destination package is missing for /Game/CodexAutomationAuthoring/FinishLine_20260529224737/SM_FinishLine_20260529224737.
 - uefn_export.destination_hash_mismatch: Current destination SHA-256 does not match recorded post-export evidence for /Game/CodexAutomationAuthoring/FinishLine_20260529224737/SM_FinishLine_20260529224737.
 - uefn_export.destination_size_mismatch: Current destination size does not match recorded post-export evidence for /Game/CodexAutomationAuthoring/FinishLine_20260529224737/SM_FinishLine_20260529224737.
-Report: C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\UefnExportAudit-20260530032222-b12428699.json
+Report: <REPO_ROOT>\.codexuefn\reports\UefnExportAudit-20260530032222-b12428699.json
 ```
 
 That `attention` result is expected after the latest packet's rollback removed the staged file. The passing Tier 1 static-only audit before rollback is preserved in `docs/goals/evidence/real-engine-e2e.md` and report `.codexuefn/reports/UefnExportAudit-20260530030239-f02097879.json`; the current default audit honestly reports that the rolled-back file is no longer staged.

@@ -621,6 +621,406 @@ UMaterialFunction* CodexAuthorMaterialFunctionAsset(const TSharedPtr<FJsonObject
     return Function;
 }
 
+FString CodexNormalizeMaterialGraphToken(FString Value)
+{
+    Value = Value.TrimStartAndEnd().ToLower();
+    FString Result;
+    for (const TCHAR Character : Value)
+    {
+        if (FChar::IsAlnum(Character))
+        {
+            Result.AppendChar(Character);
+        }
+    }
+    return Result;
+}
+
+bool CodexIsMaterialAttributeLayersNodeType(const FString& Type)
+{
+    const FString Normalized = CodexNormalizeMaterialGraphToken(Type);
+    return Normalized == TEXT("materialattributelayers")
+        || Normalized == TEXT("materialexpressionmaterialattributelayers")
+        || Normalized == TEXT("layerstack")
+        || Normalized == TEXT("materiallayerstack");
+}
+
+bool CodexTryReadGraphStringArray(
+    const TSharedPtr<FJsonObject>& Node,
+    const TSharedPtr<FJsonObject>* Properties,
+    const TArray<FString>& FieldNames,
+    TArray<FString>& OutValues,
+    FString& OutFailureReason)
+{
+    const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
+    FString MatchedField;
+    auto TryReadFromSource = [&](const TSharedPtr<FJsonObject>& Source) -> bool
+    {
+        if (!Source.IsValid())
+        {
+            return false;
+        }
+        for (const FString& FieldName : FieldNames)
+        {
+            if (Source->TryGetArrayField(FieldName, Values) && Values != nullptr)
+            {
+                MatchedField = FieldName;
+                return true;
+            }
+        }
+        return false;
+    };
+    if (Properties != nullptr && Properties->IsValid())
+    {
+        TryReadFromSource(*Properties);
+    }
+    if (Values == nullptr)
+    {
+        TryReadFromSource(Node);
+    }
+    if (Values == nullptr)
+    {
+        OutFailureReason = FString::Printf(TEXT("Material graph layer-stack node is missing array field %s"), *FString::Join(FieldNames, TEXT("/")));
+        return false;
+    }
+
+    OutValues.Reset();
+    for (int32 Index = 0; Index < Values->Num(); ++Index)
+    {
+        const TSharedPtr<FJsonValue>& Value = (*Values)[Index];
+        if (!Value.IsValid() || Value->Type != EJson::String)
+        {
+            OutFailureReason = FString::Printf(TEXT("Material graph layer-stack field %s[%d] must be a string asset path"), *MatchedField, Index);
+            return false;
+        }
+        OutValues.Add(Value->AsString());
+    }
+    return true;
+}
+
+UMaterialFunctionInterface* CodexLoadMaterialGraphFunction(
+    const FString& FunctionPath,
+    const EMaterialFunctionUsage ExpectedUsage,
+    const FString& Label,
+    FString& OutFailureReason)
+{
+    if (!FPackageName::IsValidLongPackageName(CodexNormalizePackageName(FunctionPath)))
+    {
+        OutFailureReason = FString::Printf(TEXT("%s must be a valid /Game/... material function path: %s"), *Label, *FunctionPath);
+        return nullptr;
+    }
+
+    const FString ObjectPath = FunctionPath.Contains(TEXT("."))
+        ? FunctionPath
+        : CodexPackageNameToObjectPath(CodexNormalizePackageName(FunctionPath));
+    UMaterialFunctionInterface* Function = LoadObject<UMaterialFunctionInterface>(nullptr, *ObjectPath, nullptr, LOAD_EditorOnly);
+    if (!IsValid(Function))
+    {
+        OutFailureReason = FString::Printf(TEXT("%s could not be loaded: %s"), *Label, *FunctionPath);
+        return nullptr;
+    }
+    if (Function->GetMaterialFunctionUsage() != ExpectedUsage)
+    {
+        OutFailureReason = FString::Printf(
+            TEXT("%s has invalid usage %s: %s"),
+            *Label,
+            *EnumToString(Function->GetMaterialFunctionUsage()),
+            *FunctionPath);
+        return nullptr;
+    }
+    return Function;
+}
+
+bool CodexTryReadMaterialLayerStackGraph(
+    const TSharedPtr<FJsonObject>& Graph,
+    FString& OutNodeId,
+    TArray<FString>& OutLayerPaths,
+    TArray<FString>& OutBlendPaths,
+    FString& OutFailureReason)
+{
+    if (!Graph.IsValid())
+    {
+        OutFailureReason = TEXT("Material graph payload is missing.");
+        return false;
+    }
+
+    const TArray<TSharedPtr<FJsonValue>>* Nodes = nullptr;
+    if (!Graph->TryGetArrayField(TEXT("nodes"), Nodes) || Nodes == nullptr)
+    {
+        OutFailureReason = TEXT("Material graph requires nodes for layer-stack authoring.");
+        return false;
+    }
+
+    TSharedPtr<FJsonObject> StackNode;
+    for (const TSharedPtr<FJsonValue>& NodeValue : *Nodes)
+    {
+        if (!NodeValue.IsValid() || NodeValue->Type != EJson::Object)
+        {
+            continue;
+        }
+        TSharedPtr<FJsonObject> Node = NodeValue->AsObject();
+        FString Type;
+        Node->TryGetStringField(TEXT("type"), Type);
+        if (!CodexIsMaterialAttributeLayersNodeType(Type))
+        {
+            continue;
+        }
+        if (StackNode.IsValid())
+        {
+            OutFailureReason = TEXT("Material graph layer-stack authoring supports one MaterialAttributeLayers node per material.");
+            return false;
+        }
+        StackNode = Node;
+    }
+
+    if (!StackNode.IsValid())
+    {
+        OutFailureReason = TEXT("Material graph does not contain a MaterialAttributeLayers layer-stack node.");
+        return false;
+    }
+
+    if (!StackNode->TryGetStringField(TEXT("id"), OutNodeId) || OutNodeId.TrimStartAndEnd().IsEmpty())
+    {
+        OutFailureReason = TEXT("Material graph layer-stack node requires an id.");
+        return false;
+    }
+
+    const TSharedPtr<FJsonObject>* Properties = nullptr;
+    StackNode->TryGetObjectField(TEXT("properties"), Properties);
+    if (!CodexTryReadGraphStringArray(StackNode, Properties, {TEXT("layers"), TEXT("layer_functions")}, OutLayerPaths, OutFailureReason))
+    {
+        return false;
+    }
+    if (!CodexTryReadGraphStringArray(StackNode, Properties, {TEXT("blends"), TEXT("blend_functions")}, OutBlendPaths, OutFailureReason))
+    {
+        return false;
+    }
+    if (OutLayerPaths.Num() < 2)
+    {
+        OutFailureReason = TEXT("Material graph layer-stack node requires at least two layer functions.");
+        return false;
+    }
+    if (OutBlendPaths.Num() != OutLayerPaths.Num() - 1)
+    {
+        OutFailureReason = FString::Printf(
+            TEXT("Material graph layer-stack requires exactly layers - 1 blend functions; layers=%d blends=%d"),
+            OutLayerPaths.Num(),
+            OutBlendPaths.Num());
+        return false;
+    }
+
+    const TArray<TSharedPtr<FJsonValue>>* Connections = nullptr;
+    if ((!Graph->TryGetArrayField(TEXT("connections"), Connections) || Connections == nullptr)
+        && (!Graph->TryGetArrayField(TEXT("edges"), Connections) || Connections == nullptr))
+    {
+        OutFailureReason = TEXT("Material graph layer-stack node must connect to root MaterialAttributes.");
+        return false;
+    }
+
+    bool bRootMaterialAttributesConnected = false;
+    for (const TSharedPtr<FJsonValue>& EdgeValue : *Connections)
+    {
+        if (!EdgeValue.IsValid() || EdgeValue->Type != EJson::Object)
+        {
+            continue;
+        }
+        const TSharedPtr<FJsonObject> Edge = EdgeValue->AsObject();
+        FString From;
+        FString To;
+        FString Input;
+        Edge->TryGetStringField(TEXT("from"), From);
+        Edge->TryGetStringField(TEXT("to"), To);
+        Edge->TryGetStringField(TEXT("input"), Input);
+        if (From.Equals(OutNodeId, ESearchCase::IgnoreCase)
+            && To.Equals(TEXT("root"), ESearchCase::IgnoreCase)
+            && CodexNormalizeMaterialGraphToken(Input) == TEXT("materialattributes"))
+        {
+            bRootMaterialAttributesConnected = true;
+            break;
+        }
+    }
+    if (!bRootMaterialAttributesConnected)
+    {
+        OutFailureReason = FString::Printf(TEXT("Material graph layer-stack node '%s' must connect to root MaterialAttributes."), *OutNodeId);
+        return false;
+    }
+
+    return true;
+}
+
+UMaterial* CodexAuthorMaterialLayerStackGraphAsset(const TSharedPtr<FJsonObject>& Operation, FString& OutFailureReason)
+{
+    FString AssetPathText;
+    Operation->TryGetStringField(TEXT("asset_path"), AssetPathText);
+
+    bool bReplaceExisting = false;
+    Operation->TryGetBoolField(TEXT("replace_existing"), bReplaceExisting);
+
+    const TSharedPtr<FJsonObject>* Graph = nullptr;
+    if (!Operation->TryGetObjectField(TEXT("graph"), Graph) || Graph == nullptr || !Graph->IsValid())
+    {
+        OutFailureReason = TEXT("create_material graph must be an object.");
+        return nullptr;
+    }
+
+    FString StackNodeId;
+    TArray<FString> LayerPaths;
+    TArray<FString> BlendPaths;
+    if (!CodexTryReadMaterialLayerStackGraph(*Graph, StackNodeId, LayerPaths, BlendPaths, OutFailureReason))
+    {
+        return nullptr;
+    }
+
+    TArray<UMaterialFunctionInterface*> LayerFunctions;
+    for (const FString& LayerPath : LayerPaths)
+    {
+        UMaterialFunctionInterface* Function = CodexLoadMaterialGraphFunction(
+            LayerPath,
+            EMaterialFunctionUsage::MaterialLayer,
+            TEXT("layer function"),
+            OutFailureReason);
+        if (!Function)
+        {
+            return nullptr;
+        }
+        LayerFunctions.Add(Function);
+    }
+
+    TArray<UMaterialFunctionInterface*> BlendFunctions;
+    for (const FString& BlendPath : BlendPaths)
+    {
+        UMaterialFunctionInterface* Function = CodexLoadMaterialGraphFunction(
+            BlendPath,
+            EMaterialFunctionUsage::MaterialLayerBlend,
+            TEXT("blend function"),
+            OutFailureReason);
+        if (!Function)
+        {
+            return nullptr;
+        }
+        BlendFunctions.Add(Function);
+    }
+
+    UPackage* Package = nullptr;
+    UObject* ExistingObject = nullptr;
+    FString PackageName;
+    FString AssetName;
+    if (!CodexPrepareAuthorPackage(AssetPathText, bReplaceExisting, UMaterial::StaticClass(), Package, ExistingObject, PackageName, AssetName, OutFailureReason))
+    {
+        return nullptr;
+    }
+
+    if (ExistingObject && bReplaceExisting)
+    {
+        if (!CodexMoveExistingObjectAsideForReplacement(ExistingObject, AssetName, OutFailureReason))
+        {
+            return nullptr;
+        }
+        ExistingObject = nullptr;
+    }
+
+    UMaterial* Material = Cast<UMaterial>(ExistingObject);
+    const bool bCreated = Material == nullptr;
+    if (Material == nullptr)
+    {
+        UMaterialFactoryNew* MaterialFactory = NewObject<UMaterialFactoryNew>();
+        FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools"));
+        UObject* CreatedAsset = AssetToolsModule.Get().CreateAsset(
+            AssetName,
+            FPackageName::GetLongPackagePath(PackageName),
+            UMaterial::StaticClass(),
+            MaterialFactory);
+        Material = Cast<UMaterial>(CreatedAsset);
+        if (!Material)
+        {
+            Material = Cast<UMaterial>(MaterialFactory->FactoryCreateNew(
+                UMaterial::StaticClass(),
+                Package,
+                FName(*AssetName),
+                RF_Public | RF_Standalone | RF_Transactional,
+                nullptr,
+                GWarn));
+        }
+    }
+    if (!IsValid(Material))
+    {
+        OutFailureReason = FString::Printf(TEXT("Failed to create material: %s"), *AssetPathText);
+        return nullptr;
+    }
+
+    Material->Modify();
+    Material->PreEditChange(nullptr);
+    Material->MaterialDomain = MD_Surface;
+    Material->BlendMode = BLEND_Opaque;
+    Material->SetShadingModel(MSM_DefaultLit);
+    Material->bUseMaterialAttributes = true;
+    CodexResetAuthoredMaterialGraph(Material);
+
+    UMaterialExpressionMaterialAttributeLayers* LayersExpression = Cast<UMaterialExpressionMaterialAttributeLayers>(
+        UMaterialEditingLibrary::CreateMaterialExpression(Material, UMaterialExpressionMaterialAttributeLayers::StaticClass(), -240, 0));
+    if (!LayersExpression)
+    {
+        OutFailureReason = TEXT("Failed to create MaterialExpressionMaterialAttributeLayers.");
+        return nullptr;
+    }
+
+    LayersExpression->DefaultLayers.Empty();
+    LayersExpression->DefaultLayers.AddDefaultBackgroundLayer();
+    LayersExpression->DefaultLayers.Layers[0] = LayerFunctions[0];
+    LayersExpression->DefaultLayers.EditorOnly.LayerNames[0] = FText::FromString(FPaths::GetBaseFilename(LayerPaths[0]));
+    for (int32 LayerIndex = 1; LayerIndex < LayerFunctions.Num(); ++LayerIndex)
+    {
+        const int32 AddedIndex = LayersExpression->DefaultLayers.AppendBlendedLayer();
+        if (AddedIndex != LayerIndex)
+        {
+            OutFailureReason = FString::Printf(TEXT("Material layer stack helper returned unexpected layer index %d for requested index %d."), AddedIndex, LayerIndex);
+            return nullptr;
+        }
+        LayersExpression->DefaultLayers.Layers[LayerIndex] = LayerFunctions[LayerIndex];
+        LayersExpression->DefaultLayers.Blends[LayerIndex - 1] = BlendFunctions[LayerIndex - 1];
+        LayersExpression->DefaultLayers.EditorOnly.LayerNames[LayerIndex] = FText::FromString(FPaths::GetBaseFilename(LayerPaths[LayerIndex]));
+    }
+
+    const FMaterialLayersFunctions& Stack = LayersExpression->DefaultLayers;
+    if (Stack.Layers.Num() < 2
+        || Stack.Blends.Num() != Stack.Layers.Num() - 1
+        || Stack.EditorOnly.LayerStates.Num() != Stack.Layers.Num()
+        || Stack.EditorOnly.LayerNames.Num() != Stack.Layers.Num()
+        || Stack.EditorOnly.LayerGuids.Num() != Stack.Layers.Num()
+        || Stack.EditorOnly.LayerLinkStates.Num() != Stack.Layers.Num())
+    {
+        OutFailureReason = FString::Printf(
+            TEXT("Material layer stack invariant mismatch before save: layers=%d blends=%d states=%d names=%d guids=%d links=%d"),
+            Stack.Layers.Num(),
+            Stack.Blends.Num(),
+            Stack.EditorOnly.LayerStates.Num(),
+            Stack.EditorOnly.LayerNames.Num(),
+            Stack.EditorOnly.LayerGuids.Num(),
+            Stack.EditorOnly.LayerLinkStates.Num());
+        return nullptr;
+    }
+
+    if (!LayersExpression->ValidateLayerConfiguration(nullptr, true))
+    {
+        OutFailureReason = TEXT("Material layer stack failed engine ValidateLayerConfiguration before save.");
+        return nullptr;
+    }
+    LayersExpression->RebuildLayerGraph(true);
+    if (!LayersExpression->bIsLayerGraphBuilt)
+    {
+        OutFailureReason = TEXT("Material layer stack failed to rebuild engine layer graph before save.");
+        return nullptr;
+    }
+
+    CodexConnectMaterialProperty(Material, MP_MaterialAttributes, LayersExpression);
+    CodexFinalizeMaterialEdit(Material);
+    Package->SetDirtyFlag(true);
+    if (bCreated)
+    {
+        FAssetRegistryModule::AssetCreated(Material);
+    }
+    return Material;
+}
+
 UMaterial* CodexAuthorMaterialAsset(const TSharedPtr<FJsonObject>& Operation, FString& OutFailureReason)
 {
     FString AssetPathText;
@@ -628,6 +1028,11 @@ UMaterial* CodexAuthorMaterialAsset(const TSharedPtr<FJsonObject>& Operation, FS
 
     bool bReplaceExisting = false;
     Operation->TryGetBoolField(TEXT("replace_existing"), bReplaceExisting);
+
+    if (Operation->HasField(TEXT("graph")))
+    {
+        return CodexAuthorMaterialLayerStackGraphAsset(Operation, OutFailureReason);
+    }
 
     FLinearColor BaseColor = FLinearColor(0.8f, 0.8f, 0.8f, 1.0f);
     if (Operation->HasField(TEXT("base_color")) && !CodexTryReadLinearColorField(Operation, TEXT("base_color"), BaseColor, OutFailureReason))

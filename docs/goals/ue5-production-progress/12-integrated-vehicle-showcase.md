@@ -24,13 +24,13 @@
 - Modified `unreal/CodexAssetAutomation/Source/CodexAssetAutomation/Private/CodexAssetAutomationCommandlet.cpp` to add more authored car mesh detail, darker paint vertex colors, improved Blueprint composition, and a smaller better-positioned tailpipe Niagara component.
 - Modified `unreal/CodexAssetAutomation/Source/CodexAssetAutomation/Private/CodexAssetAutomationBPLibrary.cpp` so live Actor Blueprint observation uses a neutral floor/backdrop, better camera and lighting, material/shader precompile barriers, captured primitive evidence, and a fail-closed magenta overdominance gate.
 - Previously added native vehicle Control Rig support files remain part of this workflow: `unreal/CodexAssetAutomation/Source/CodexAssetAutomation/Public/CodexVehicleControlRigUnits.h`, `unreal/CodexAssetAutomation/Source/CodexAssetAutomation/Private/CodexVehicleControlRigUnits.cpp`, `unreal/CodexAssetAutomation/Source/CodexAssetAutomation/Public/CodexVehicleShowcaseDriveComponent.h`, and `unreal/CodexAssetAutomation/Source/CodexAssetAutomation/Private/CodexVehicleShowcaseDriveComponent.cpp`.
-- Generated offline audio source files under `C:\Users\user\Desktop\UnrealTools\generated\vehicle_showcase_audio`.
+- Generated offline audio source files were local build outputs under `generated/vehicle_showcase_audio`; they are intentionally not tracked for public release.
 - UE5 showcase assets authored under `/Game/CodexVehicleShowcase`: the integrated Blueprint, skeletal car, Control Rig, Niagara system, two VFX shard meshes, five materials, and four SoundWave assets.
-- Latest UEFN export writes the current showcase package set under `C:\Users\user\Documents\Fortnite Projects\UEFN_Test_Here\Content\CodexVehicleShowcase`.
+- Latest UEFN export writes the current showcase package set under `<UEFN_PROJECT_ROOT>\Content\CodexVehicleShowcase`.
 
 ## Tests Or Commands Run
-- Re-read the authoritative spec: `C:\Users\user\Desktop\UnrealTools\docs\goals\ue5-production-grade-full-spec.md`.
-- Inspected the rejected screenshot and the current Unreal log at `C:\Users\user\AppData\Local\UnrealEngine\5.7\Saved\Logs\Unreal_5_Test_Here.log`.
+- Re-read the authoritative spec: `<REPO_ROOT>\docs\goals\ue5-production-grade-full-spec.md`.
+- Inspected the rejected screenshot and the current Unreal log at `<UE_LOCAL_APPDATA>\5.7\Saved\Logs\Unreal_5_Test_Here.log`.
 - `dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj`
 - `dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release`
 - `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- install-plugin --json`
@@ -54,23 +54,23 @@
 - `git diff --check` passed with only LF-to-CRLF warnings.
 
 ## Screenshots/Reports/Evidence Paths
-- Rejected old screenshot: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\20260528063401-7eb031565\_Game_CodexVehicleShowcase_Blueprints_BP_CodexMagentaTrailCar_Showcase_actor_blueprint_lit_preview_scene.png`.
-- Fixed material authoring report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5ProductionMaterial-20260528134544-f68581157.json`.
-- Fixed skeletal vehicle validation report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Validate-20260528134355-45a68fea2.json`.
-- Integrated Blueprint author report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\AuthorAssets-20260528134629-47337d762.json`.
-- Integrated Blueprint validation report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Validate-20260528134638-1e63c1902.json`.
-- Final repaired live Blueprint observation report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorObserve-20260528134827-fa41f3e3a.json`.
-- Final repaired live Blueprint preview: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\20260528134827-c1053c2aa\_Game_CodexVehicleShowcase_Blueprints_BP_CodexMagentaTrailCar_Showcase_actor_blueprint_lit_preview_scene.png`.
-- Editor inspect report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260528135633-02edea6ba.json`.
-- Latest plugin build log: `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\Build-20260528134754-4ece5d043c20458a8e3b0781e8e4dce8.log`.
-- Latest export packet: `C:\Users\user\Desktop\UnrealTools\.codexuefn\packets\20260528135807-a8163d03e.json`.
-- Latest export report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\ExecuteExport-20260528135807-a8163d03e.json`.
-- Latest rollback manifest: `C:\Users\user\Desktop\UnrealTools\.codexuefn\rollback\20260528135807-a8163d03e\rollback.json`.
-- Latest explicit showcase export audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\UefnExportAudit-20260528135906-ce7bc91b7.json`.
-- Latest broad current hash-backed export audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\UefnExportAudit-20260528140109-ea85bc60f.json`.
-- Latest crash-status report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260528135949-835b79b98.json`.
-- Latest UE5 production audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5ProductionAudit-20260528135949-66a06db1b.json`.
-- Latest BuildDoc audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\BuildDocAudit-20260528135949-2c199a8e7.json`.
+- Rejected old screenshot: `<REPO_ROOT>\.codexuefn\observations\20260528063401-7eb031565\_Game_CodexVehicleShowcase_Blueprints_BP_CodexMagentaTrailCar_Showcase_actor_blueprint_lit_preview_scene.png`.
+- Fixed material authoring report: `<REPO_ROOT>\.codexuefn\reports\Ue5ProductionMaterial-20260528134544-f68581157.json`.
+- Fixed skeletal vehicle validation report: `<REPO_ROOT>\.codexuefn\reports\Validate-20260528134355-45a68fea2.json`.
+- Integrated Blueprint author report: `<REPO_ROOT>\.codexuefn\reports\AuthorAssets-20260528134629-47337d762.json`.
+- Integrated Blueprint validation report: `<REPO_ROOT>\.codexuefn\reports\Validate-20260528134638-1e63c1902.json`.
+- Final repaired live Blueprint observation report: `<REPO_ROOT>\.codexuefn\reports\LiveEditorObserve-20260528134827-fa41f3e3a.json`.
+- Final repaired live Blueprint preview: `<REPO_ROOT>\.codexuefn\observations\20260528134827-c1053c2aa\_Game_CodexVehicleShowcase_Blueprints_BP_CodexMagentaTrailCar_Showcase_actor_blueprint_lit_preview_scene.png`.
+- Editor inspect report: `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260528135633-02edea6ba.json`.
+- Latest plugin build log: `<REPO_ROOT>\.codexuefn\logs\Build-20260528134754-4ece5d043c20458a8e3b0781e8e4dce8.log`.
+- Latest export packet: `<REPO_ROOT>\.codexuefn\packets\20260528135807-a8163d03e.json`.
+- Latest export report: `<REPO_ROOT>\.codexuefn\reports\ExecuteExport-20260528135807-a8163d03e.json`.
+- Latest rollback manifest: `<REPO_ROOT>\.codexuefn\rollback\20260528135807-a8163d03e\rollback.json`.
+- Latest explicit showcase export audit: `<REPO_ROOT>\.codexuefn\reports\UefnExportAudit-20260528135906-ce7bc91b7.json`.
+- Latest broad current hash-backed export audit: `<REPO_ROOT>\.codexuefn\reports\UefnExportAudit-20260528140109-ea85bc60f.json`.
+- Latest crash-status report: `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260528135949-835b79b98.json`.
+- Latest UE5 production audit: `<REPO_ROOT>\.codexuefn\reports\Ue5ProductionAudit-20260528135949-66a06db1b.json`.
+- Latest BuildDoc audit: `<REPO_ROOT>\.codexuefn\reports\BuildDocAudit-20260528135949-2c199a8e7.json`.
 
 ## Failures/Blockers
 - Resolved: previous preview evidence was visually unacceptable and is invalidated.

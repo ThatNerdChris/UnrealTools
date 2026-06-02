@@ -14,12 +14,12 @@
 - Broad current hash-backed `uefn-export-audit` passed with 17 selected current packets, 48/48 files passed, 0 issues, and only historical approval-expiry warnings on older packets. Those warnings do not invalidate already-recorded export evidence.
 
 ## Files/Assets Changed
-- Source changed: `C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\Program.cs`.
-- Source changed: `C:\Users\user\Desktop\UnrealTools\unreal\CodexAssetAutomation\Source\CodexAssetAutomation\Private\CodexAssetAutomationCommandlet.cpp`.
-- Source changed: `C:\Users\user\Desktop\UnrealTools\unreal\CodexAssetAutomation\Source\CodexAssetAutomation\Private\CodexAssetAutomationBPLibrary.cpp`.
-- Helper changed: `C:\Users\user\Desktop\UnrealTools\.codexuefn\scripts\OpenVehicleShowcaseForUser.py`.
+- Source changed: `<REPO_ROOT>\src\CodexUefnTools.Cli\Program.cs`.
+- Source changed: `<REPO_ROOT>\unreal\CodexAssetAutomation\Source\CodexAssetAutomation\Private\CodexAssetAutomationCommandlet.cpp`.
+- Source changed: `<REPO_ROOT>\unreal\CodexAssetAutomation\Source\CodexAssetAutomation\Private\CodexAssetAutomationBPLibrary.cpp`.
+- Helper changed: `<REPO_ROOT>\.codexuefn\scripts\OpenVehicleShowcaseForUser.py`.
 - Current UE5 asset root exported: `/Game/CodexVehicleShowcase/Blueprints/BP_CodexMagentaTrailCar_Showcase`.
-- Current UEFN destination root: `C:\Users\user\Documents\Fortnite Projects\UEFN_Test_Here\Content\CodexVehicleShowcase`.
+- Current UEFN destination root: `<UEFN_PROJECT_ROOT>\Content\CodexVehicleShowcase`.
 - Current exported showcase package set: Blueprint, skeletal vehicle mesh, Control Rig, Niagara system, two VFX shard static meshes, five materials, and four SoundWave packages under `/Game/CodexVehicleShowcase`.
 
 ## Tests Or Commands Run
@@ -36,16 +36,16 @@
 - `git diff --check`
 
 ## Screenshots/Reports/Evidence Paths
-- Current showcase export packet: `C:\Users\user\Desktop\UnrealTools\.codexuefn\packets\20260528135807-a8163d03e.json`.
-- Current showcase execute export report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\ExecuteExport-20260528135807-a8163d03e.json`.
-- Current showcase rollback manifest: `C:\Users\user\Desktop\UnrealTools\.codexuefn\rollback\20260528135807-a8163d03e\rollback.json`.
-- Current showcase explicit export audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\UefnExportAudit-20260528135906-ce7bc91b7.json`.
-- Current broad current hash-backed export audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\UefnExportAudit-20260528140109-ea85bc60f.json`.
-- Current final crash-status: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260528135949-835b79b98.json`.
-- Current final UE5 production audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5ProductionAudit-20260528135949-66a06db1b.json`.
-- Current final BuildDoc audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\BuildDocAudit-20260528135949-2c199a8e7.json`.
-- Current repaired Blueprint observation report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorObserve-20260528134827-fa41f3e3a.json`.
-- Current repaired Blueprint preview: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\20260528134827-c1053c2aa\_Game_CodexVehicleShowcase_Blueprints_BP_CodexMagentaTrailCar_Showcase_actor_blueprint_lit_preview_scene.png`.
+- Current showcase export packet: `<REPO_ROOT>\.codexuefn\packets\20260528135807-a8163d03e.json`.
+- Current showcase execute export report: `<REPO_ROOT>\.codexuefn\reports\ExecuteExport-20260528135807-a8163d03e.json`.
+- Current showcase rollback manifest: `<REPO_ROOT>\.codexuefn\rollback\20260528135807-a8163d03e\rollback.json`.
+- Current showcase explicit export audit: `<REPO_ROOT>\.codexuefn\reports\UefnExportAudit-20260528135906-ce7bc91b7.json`.
+- Current broad current hash-backed export audit: `<REPO_ROOT>\.codexuefn\reports\UefnExportAudit-20260528140109-ea85bc60f.json`.
+- Current final crash-status: `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260528135949-835b79b98.json`.
+- Current final UE5 production audit: `<REPO_ROOT>\.codexuefn\reports\Ue5ProductionAudit-20260528135949-66a06db1b.json`.
+- Current final BuildDoc audit: `<REPO_ROOT>\.codexuefn\reports\BuildDocAudit-20260528135949-2c199a8e7.json`.
+- Current repaired Blueprint observation report: `<REPO_ROOT>\.codexuefn\reports\LiveEditorObserve-20260528134827-fa41f3e3a.json`.
+- Current repaired Blueprint preview: `<REPO_ROOT>\.codexuefn\observations\20260528134827-c1053c2aa\_Game_CodexVehicleShowcase_Blueprints_BP_CodexMagentaTrailCar_Showcase_actor_blueprint_lit_preview_scene.png`.
 
 ## Failures/Blockers
 - No current blocker remains for export-only UEFN delivery.

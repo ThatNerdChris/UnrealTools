@@ -5,4 +5,3 @@ class FCodexAssetAutomationModule final : public IModuleInterface
 };
 
 IMPLEMENT_MODULE(FCodexAssetAutomationModule, CodexAssetAutomation)
-

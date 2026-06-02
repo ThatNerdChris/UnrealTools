@@ -15,7 +15,7 @@ Recorded output:
 ```text
 BuildDoc audit: passed
 Requirements: 19; completion-blocking: 0; non-passed: 4; missing-evidence rows: 0
-Report: C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\BuildDocAudit-20260530020426-f16426b87.json
+Report: <REPO_ROOT>\.codexuefn\reports\BuildDocAudit-20260530020426-f16426b87.json
 ```
 
 Command:
@@ -29,7 +29,7 @@ Recorded output:
 ```text
 UE5 production audit: passed
 Requirements: 9; completion-blocking: 0; missing-evidence rows: 0; json-status-failure rows: 0
-Report: C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5ProductionAudit-20260530020438-542793d65.json
+Report: <REPO_ROOT>\.codexuefn\reports\Ue5ProductionAudit-20260530020438-542793d65.json
 ```
 
 Command:
@@ -43,7 +43,7 @@ Recorded output:
 ```text
 UEFN export audit: passed
 Packets: 1; files: 15/15; issues: 0; warnings: 1; skipped conflicts: 0
-Report: C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\UefnExportAudit-20260530020444-881e7058e.json
+Report: <REPO_ROOT>\.codexuefn\reports\UefnExportAudit-20260530020444-881e7058e.json
 ```
 
 ## Method
@@ -52,7 +52,7 @@ I inspected each report's requirement rows and summary fields. For `builddoc-aud
 
 ## BuildDoc Audit Mapping
 
-Report inspected: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\BuildDocAudit-20260530020426-f16426b87.json`.
+Report inspected: `<REPO_ROOT>\.codexuefn\reports\BuildDocAudit-20260530020426-f16426b87.json`.
 
 | Audit claim | Emitted status | Evidence backing | Verdict |
 | --- | --- | --- | --- |
@@ -78,7 +78,7 @@ Report inspected: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\BuildDoc
 
 ## UE5 Production Audit Mapping
 
-Report inspected: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5ProductionAudit-20260530020438-542793d65.json`.
+Report inspected: `<REPO_ROOT>\.codexuefn\reports\Ue5ProductionAudit-20260530020438-542793d65.json`.
 
 | Audit claim | Emitted status | Evidence backing | Verdict |
 | --- | --- | --- | --- |
@@ -94,7 +94,7 @@ Report inspected: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5Produ
 
 ## UEFN Export Audit Mapping
 
-Report inspected: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\UefnExportAudit-20260530020444-881e7058e.json`.
+Report inspected: `<REPO_ROOT>\.codexuefn\reports\UefnExportAudit-20260530020444-881e7058e.json`.
 
 Summary evidence: `packet_count=1`, `expected_file_count=15`, `passed_file_count=15`, `skipped_conflict_count=0`, `issue_count=0`, `warning_count=1`, `requirement_count=6`, status counts `{ passed=6 }`.
 
@@ -126,7 +126,7 @@ Recorded output:
 ```text
 Determining projects to restore...
   All projects are up-to-date for restore.
-  CodexUefnTools.Cli -> C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\bin\Release\net9.0\CodexUefnTools.Cli.dll
+  CodexUefnTools.Cli -> <REPO_ROOT>\src\CodexUefnTools.Cli\bin\Release\net9.0\CodexUefnTools.Cli.dll
 
 Build succeeded.
     0 Warning(s)

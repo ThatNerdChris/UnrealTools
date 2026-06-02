@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace CodexUefnTools.Tests;
 
@@ -33,7 +34,174 @@ internal static class FakeExternalTool
             return true;
         }
 
+        if (LooksLikeFakeVisibleUnrealEditor(args))
+        {
+            exitCode = RunFakeVisibleUnrealEditor(args);
+            return true;
+        }
+
         return false;
+    }
+
+    private static bool LooksLikeFakeVisibleUnrealEditor(string[] args)
+        => args.Any(arg => arg.EndsWith(".uproject", StringComparison.OrdinalIgnoreCase))
+           || args.Any(arg => string.Equals(arg, "-messaging", StringComparison.OrdinalIgnoreCase));
+
+    private static int RunFakeVisibleUnrealEditor(string[] args)
+    {
+        var project = args.FirstOrDefault(arg => arg.EndsWith(".uproject", StringComparison.OrdinalIgnoreCase)) ?? "";
+        if (!string.IsNullOrWhiteSpace(project))
+        {
+            WriteFakeUe5BridgeStatus(project);
+        }
+
+        var executeScript = args
+            .Select(arg => arg.StartsWith("-ExecutePythonScript=", StringComparison.OrdinalIgnoreCase)
+                ? arg["-ExecutePythonScript=".Length..]
+                : null)
+            .FirstOrDefault(path => !string.IsNullOrWhiteSpace(path));
+        if (!string.IsNullOrWhiteSpace(executeScript) && File.Exists(executeScript))
+        {
+            RunFakeVisibleEditorBootstrap(project, executeScript);
+        }
+
+        Console.WriteLine("fake-visible-unreal-editor");
+        return 0;
+    }
+
+    private static void WriteFakeUe5BridgeStatus(string project)
+    {
+        var projectRoot = Path.GetDirectoryName(Path.GetFullPath(project))!;
+        var statusPath = Path.Combine(projectRoot, "Saved", "CodexUe5EditorBridge", "status.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(statusPath)!);
+        File.WriteAllText(statusPath, new JsonObject
+        {
+            ["schemaVersion"] = "1.0.0",
+            ["mode"] = "ue5_editor_bridge_status",
+            ["status"] = "ready",
+            ["bridgeReady"] = true,
+            ["createdUtc"] = "2026-01-01T00:00:00Z",
+            ["projectDir"] = projectRoot,
+            ["projectFile"] = Path.GetFullPath(project),
+            ["projectName"] = Path.GetFileNameWithoutExtension(project),
+            ["source"] = "inside_unreal_editor_fixture"
+        }.ToJsonString(JsonOptions));
+    }
+
+    private static void RunFakeVisibleEditorBootstrap(string project, string scriptPath)
+    {
+        var script = File.ReadAllText(scriptPath);
+        var requestPath = ReadPythonAssignedJsonString(script, "REQUEST_PATH");
+        var reportPath = ReadPythonAssignedJsonString(script, "REPORT_PATH");
+        if (string.IsNullOrWhiteSpace(requestPath) || string.IsNullOrWhiteSpace(reportPath) || !File.Exists(requestPath))
+        {
+            return;
+        }
+
+        var request = JsonNode.Parse(File.ReadAllText(requestPath))?.AsObject();
+        if (request is null)
+        {
+            return;
+        }
+
+        var mode = (string?)request["mode"] ?? "";
+        var report = mode switch
+        {
+            "ue5_bridge_ready_probe" => BuildFakeReadyProbeReport(project, requestPath, reportPath, request),
+            "ue5_editor_inspect" => BuildFakeUe5EditorInspectReport(project, requestPath, reportPath, request),
+            "ue5_author_production_material" => BuildFakeVisibleEditorCompletedReport(project, requestPath, reportPath, request, "ue5_author_production_material"),
+            "ue5_author_skeleton_edit" => BuildFakeVisibleEditorCompletedReport(project, requestPath, reportPath, request, "ue5_author_skeleton_edit"),
+            _ => BuildFakeVisibleEditorCompletedReport(project, requestPath, reportPath, request, mode)
+        };
+        Directory.CreateDirectory(Path.GetDirectoryName(reportPath)!);
+        File.WriteAllText(reportPath, report.ToJsonString(JsonOptions));
+    }
+
+    private static string? ReadPythonAssignedJsonString(string script, string name)
+    {
+        var match = Regex.Match(script, $"^{Regex.Escape(name)}\\s*=\\s*(?<json>.+)$", RegexOptions.Multiline);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<string>(match.Groups["json"].Value.Trim());
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static JsonObject BuildFakeReadyProbeReport(string project, string requestPath, string reportPath, JsonObject request)
+    {
+        var projectRoot = string.IsNullOrWhiteSpace(project) ? "" : Path.GetDirectoryName(Path.GetFullPath(project))!;
+        return new JsonObject
+        {
+            ["schemaVersion"] = "1.0.0",
+            ["mode"] = "ue5_bridge_ready_probe",
+            ["status"] = "passed",
+            ["createdUtc"] = "2026-01-01T00:00:00Z",
+            ["requestPath"] = requestPath,
+            ["reportPath"] = reportPath,
+            ["project"] = (string?)request["project"],
+            ["projectDir"] = projectRoot,
+            ["projectFile"] = string.IsNullOrWhiteSpace(project) ? "" : Path.GetFullPath(project),
+            ["bridgeReadyEvent"] = new JsonObject
+            {
+                ["status"] = "ready",
+                ["projectDir"] = projectRoot,
+                ["projectFile"] = string.IsNullOrWhiteSpace(project) ? "" : Path.GetFullPath(project),
+                ["source"] = "inside_unreal_editor_fixture"
+            }
+        };
+    }
+
+    private static JsonObject BuildFakeUe5EditorInspectReport(string project, string requestPath, string reportPath, JsonObject request)
+    {
+        var assets = request["assets"] as JsonArray ?? new JsonArray();
+        return new JsonObject
+        {
+            ["schemaVersion"] = "1.0.0",
+            ["mode"] = "ue5_editor_inspect",
+            ["status"] = "passed",
+            ["createdUtc"] = "2026-01-01T00:00:00Z",
+            ["requestPath"] = requestPath,
+            ["reportPath"] = reportPath,
+            ["projectDir"] = string.IsNullOrWhiteSpace(project) ? "" : Path.GetDirectoryName(Path.GetFullPath(project)),
+            ["loadedAssetCount"] = assets.Count,
+            ["requestedAssetCount"] = assets.Count,
+            ["loadedAssets"] = new JsonArray(assets.Select(asset => new JsonObject
+            {
+                ["assetPath"] = (string?)asset,
+                ["objectPath"] = $"{(string?)asset}.{Path.GetFileName((string?)asset ?? "Asset")}",
+                ["className"] = "StaticMesh"
+            }).ToArray()),
+            ["issues"] = new JsonArray()
+        };
+    }
+
+    private static JsonObject BuildFakeVisibleEditorCompletedReport(
+        string project,
+        string requestPath,
+        string reportPath,
+        JsonObject request,
+        string mode)
+    {
+        return new JsonObject
+        {
+            ["schemaVersion"] = "1.0.0",
+            ["mode"] = mode,
+            ["status"] = "passed",
+            ["createdUtc"] = "2026-01-01T00:00:00Z",
+            ["requestPath"] = requestPath,
+            ["reportPath"] = reportPath,
+            ["project"] = (string?)request["project"],
+            ["projectDir"] = string.IsNullOrWhiteSpace(project) ? "" : Path.GetDirectoryName(Path.GetFullPath(project)),
+            ["issues"] = new JsonArray()
+        };
     }
 
     private static int RunFakeUnrealCommandlet(string[] args)

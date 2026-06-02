@@ -469,6 +469,12 @@ internal static partial class Program
         return Path.Combine(projectRoot, "Saved", "CodexUe5EditorBridge", "pending_request.txt");
     }
 
+    private static string GetUe5EditorInspectionBridgeStatusPath(string project)
+    {
+        var projectRoot = Path.GetDirectoryName(Path.GetFullPath(project)) ?? throw new InvalidOperationException("UE5 project path has no directory.");
+        return Path.Combine(projectRoot, "Saved", "CodexUe5EditorBridge", "status.json");
+    }
+
     private static bool TryClearUe5EditorInspectionPendingRequest(string project, out string? error)
     {
         error = null;
@@ -756,17 +762,40 @@ internal static partial class Program
 
     private static JsonObject? WaitForJsonReport(string reportPath, int timeoutSeconds)
     {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(timeoutSeconds);
-        while (DateTimeOffset.UtcNow < deadline)
+        var report = TryLoadJsonObject(reportPath);
+        if (report is not null)
         {
-            var report = TryLoadJsonObject(reportPath);
+            return report;
+        }
+
+        var directory = Path.GetDirectoryName(Path.GetFullPath(reportPath)) ?? WorkspaceRoot();
+        Directory.CreateDirectory(directory);
+        using var watcher = new FileSystemWatcher(directory, Path.GetFileName(reportPath))
+        {
+            NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size
+        };
+        watcher.EnableRaisingEvents = true;
+
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(timeoutSeconds);
+        while (true)
+        {
+            report = TryLoadJsonObject(reportPath);
             if (report is not null)
             {
                 return report;
             }
-            Thread.Sleep(TimeSpan.FromSeconds(2));
+
+            var remaining = deadline - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                return null;
+            }
+
+            var waitMilliseconds = (int)Math.Min(remaining.TotalMilliseconds, int.MaxValue);
+            watcher.WaitForChanged(
+                WatcherChangeTypes.Created | WatcherChangeTypes.Changed | WatcherChangeTypes.Renamed,
+                Math.Max(waitMilliseconds, 1));
         }
-        return null;
     }
 
     private static JsonArray BuildUe5EditorProcessReport(IReadOnlyList<Ue5EditorProcessProbe> processes)

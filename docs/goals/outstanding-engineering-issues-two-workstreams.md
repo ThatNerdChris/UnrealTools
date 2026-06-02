@@ -1,6 +1,6 @@
 # Outstanding Engineering Issues: Two Workstreams
 
-Resolve the outstanding engineering issues in C:\Users\user\Desktop\UnrealTools across TWO workstreams with DIFFERENT change policies. Workstream A is behavior-neutral. Workstream B is an intentional, evidence-gated change to the UEFN verification design that may only ever make the tool's claims MORE honest, never less. Do NOT start editing until you have investigated and reported findings for the workstream you are starting. The two workstreams are independent; do Workstream A first (it is contained and behavior-neutral), then Workstream B.
+Resolve the outstanding engineering issues in <REPO_ROOT> across TWO workstreams with DIFFERENT change policies. Workstream A is behavior-neutral. Workstream B is an intentional, evidence-gated change to the UEFN verification design that may only ever make the tool's claims MORE honest, never less. Do NOT start editing until you have investigated and reported findings for the workstream you are starting. The two workstreams are independent; do Workstream A first (it is contained and behavior-neutral), then Workstream B.
 
 === SHARED RAILS (apply to both workstreams) ===
 - The .NET CLI must stay green throughout: `dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release` at 0 warnings/0 errors, and the test suite (`dotnet run --project .\tests\CodexUefnTools.Tests\CodexUefnTools.Tests.csproj -c Release`) passing.

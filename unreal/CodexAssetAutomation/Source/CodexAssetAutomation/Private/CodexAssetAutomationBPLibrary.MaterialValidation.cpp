@@ -182,6 +182,8 @@ TSharedRef<FJsonObject> BuildMaterialGraphObject(const UMaterial* Material)
     const TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions = Material->GetExpressions();
     Nodes.Reserve(FMath::Min(Expressions.Num(), 500));
     int32 EdgeCount = 0;
+    int32 MaterialAttributeLayerStackCount = 0;
+    int32 ValidMaterialAttributeLayerStackCount = 0;
     int32 Index = 0;
     for (const TObjectPtr<UMaterialExpression>& ExpressionPtr : Expressions)
     {
@@ -207,6 +209,66 @@ TSharedRef<FJsonObject> BuildMaterialGraphObject(const UMaterial* Material)
         TArray<FString> Captions;
         Expression->GetCaption(Captions);
         Node->SetArrayField(TEXT("captions"), StringArray(Captions));
+
+        if (const UMaterialExpressionMaterialAttributeLayers* LayerExpression = Cast<UMaterialExpressionMaterialAttributeLayers>(Expression))
+        {
+            ++MaterialAttributeLayerStackCount;
+            const FMaterialLayersFunctions& Layers = LayerExpression->DefaultLayers;
+            const bool bCountValid = Layers.Layers.Num() >= 2 && Layers.Blends.Num() == Layers.Layers.Num() - 1;
+            const bool bEditorOnlyCountsValid = Layers.EditorOnly.LayerStates.Num() == Layers.Layers.Num()
+                && Layers.EditorOnly.LayerNames.Num() == Layers.Layers.Num()
+                && Layers.EditorOnly.LayerGuids.Num() == Layers.Layers.Num()
+                && Layers.EditorOnly.LayerLinkStates.Num() == Layers.Layers.Num();
+            if (bCountValid && bEditorOnlyCountsValid)
+            {
+                ++ValidMaterialAttributeLayerStackCount;
+            }
+
+            TArray<TSharedPtr<FJsonValue>> LayerObjects;
+            for (int32 LayerIndex = 0; LayerIndex < Layers.Layers.Num(); ++LayerIndex)
+            {
+                UMaterialFunctionInterface* LayerFunction = Layers.Layers[LayerIndex];
+                TSharedRef<FJsonObject> LayerObject = MakeShared<FJsonObject>();
+                LayerObject->SetNumberField(TEXT("index"), LayerIndex);
+                LayerObject->SetStringField(TEXT("asset_path"), AssetPath(LayerFunction));
+                LayerObject->SetStringField(TEXT("usage"), IsValid(LayerFunction) ? EnumToString(LayerFunction->GetMaterialFunctionUsage()) : FString());
+                LayerObject->SetStringField(TEXT("class"), IsValid(LayerFunction) && LayerFunction->GetClass() ? LayerFunction->GetClass()->GetName() : FString());
+                if (Layers.EditorOnly.LayerNames.IsValidIndex(LayerIndex))
+                {
+                    LayerObject->SetStringField(TEXT("name"), Layers.EditorOnly.LayerNames[LayerIndex].ToString());
+                }
+                if (Layers.EditorOnly.LayerStates.IsValidIndex(LayerIndex))
+                {
+                    LayerObject->SetBoolField(TEXT("enabled"), Layers.EditorOnly.LayerStates[LayerIndex]);
+                }
+                LayerObjects.Add(ObjectValue(LayerObject));
+            }
+
+            TArray<TSharedPtr<FJsonValue>> BlendObjects;
+            for (int32 BlendIndex = 0; BlendIndex < Layers.Blends.Num(); ++BlendIndex)
+            {
+                UMaterialFunctionInterface* BlendFunction = Layers.Blends[BlendIndex];
+                TSharedRef<FJsonObject> BlendObject = MakeShared<FJsonObject>();
+                BlendObject->SetNumberField(TEXT("index"), BlendIndex);
+                BlendObject->SetStringField(TEXT("asset_path"), AssetPath(BlendFunction));
+                BlendObject->SetStringField(TEXT("usage"), IsValid(BlendFunction) ? EnumToString(BlendFunction->GetMaterialFunctionUsage()) : FString());
+                BlendObject->SetStringField(TEXT("class"), IsValid(BlendFunction) && BlendFunction->GetClass() ? BlendFunction->GetClass()->GetName() : FString());
+                BlendObjects.Add(ObjectValue(BlendObject));
+            }
+
+            TSharedRef<FJsonObject> LayerStack = MakeShared<FJsonObject>();
+            LayerStack->SetStringField(TEXT("status"), bCountValid && bEditorOnlyCountsValid ? TEXT("checked") : TEXT("failed"));
+            LayerStack->SetNumberField(TEXT("layer_count"), Layers.Layers.Num());
+            LayerStack->SetNumberField(TEXT("blend_count"), Layers.Blends.Num());
+            LayerStack->SetBoolField(TEXT("count_valid"), bCountValid);
+            LayerStack->SetBoolField(TEXT("editor_only_counts_valid"), bEditorOnlyCountsValid);
+            LayerStack->SetBoolField(TEXT("layer_graph_built"), LayerExpression->bIsLayerGraphBuilt);
+            LayerStack->SetNumberField(TEXT("active_layer_caller_count"), LayerExpression->NumActiveLayerCallers);
+            LayerStack->SetNumberField(TEXT("active_blend_caller_count"), LayerExpression->NumActiveBlendCallers);
+            LayerStack->SetArrayField(TEXT("layers"), LayerObjects);
+            LayerStack->SetArrayField(TEXT("blends"), BlendObjects);
+            Node->SetObjectField(TEXT("material_layer_stack"), LayerStack);
+        }
 
         TArray<TSharedPtr<FJsonValue>> Outputs;
         for (int32 OutputIndex = 0; OutputIndex < Expression->Outputs.Num(); ++OutputIndex)
@@ -250,6 +312,8 @@ TSharedRef<FJsonObject> BuildMaterialGraphObject(const UMaterial* Material)
     Graph->SetStringField(TEXT("status"), TEXT("extracted"));
     Graph->SetNumberField(TEXT("node_count"), Expressions.Num());
     Graph->SetNumberField(TEXT("edge_count"), EdgeCount);
+    Graph->SetNumberField(TEXT("material_attribute_layer_stack_count"), MaterialAttributeLayerStackCount);
+    Graph->SetNumberField(TEXT("valid_material_attribute_layer_stack_count"), ValidMaterialAttributeLayerStackCount);
     Graph->SetNumberField(TEXT("inner_expression_count"), InnerExpressionCount);
     Graph->SetNumberField(TEXT("editor_only_inner_expression_count"), EditorOnlyInnerExpressionCount);
     Graph->SetNumberField(TEXT("deprecated_expression_count"), DeprecatedExpressionCount);

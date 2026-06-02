@@ -17,10 +17,10 @@
 
 ## Files/assets changed
 - Created this progress file.
-- Source changed: `C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\Program.cs`.
-- Source changed: `C:\Users\user\Desktop\UnrealTools\scripts\run-real-smoke.ps1`.
-- Source changed: `C:\Users\user\Desktop\UnrealTools\unreal\CodexAssetAutomation\Source\CodexAssetAutomation\CodexAssetAutomation.Build.cs`.
-- Source changed: `C:\Users\user\Desktop\UnrealTools\unreal\CodexAssetAutomation\Source\CodexAssetAutomation\Private\CodexAssetAutomationBPLibrary.cpp`.
+- Source changed: `<REPO_ROOT>\src\CodexUefnTools.Cli\Program.cs`.
+- Source changed: `<REPO_ROOT>\scripts\run-real-smoke.ps1`.
+- Source changed: `<REPO_ROOT>\unreal\CodexAssetAutomation\Source\CodexAssetAutomation\CodexAssetAutomation.Build.cs`.
+- Source changed: `<REPO_ROOT>\unreal\CodexAssetAutomation\Source\CodexAssetAutomation\Private\CodexAssetAutomationBPLibrary.cpp`.
 - Authored Niagara system: `/Game/CodexAutomationAuthoring/NiagaraLiveStateless_20260527125941/NS_LiveStateless_20260527125941`.
 - Latest broad Niagara system: `/Game/CodexAutomationAuthoring/NS_CodexSmoke`.
 - Current strict actual-visual Niagara system: `/Game/CodexAutomationAuthoring/NiagaraActualVisual_20260527200359/NS_ActualVisual_20260527200359`.
@@ -28,7 +28,7 @@
 
 ## Tests or commands run
 - `rg --files`
-- `rg -n "author-niagara|Niagara|emitter|renderer|bounds|scalability|LiveEditorValidate|LiveEditorObserve" C:\Users\user\Desktop\UnrealTools\src C:\Users\user\Desktop\UnrealTools\docs C:\Users\user\Desktop\UnrealTools\scripts`
+- `rg -n "author-niagara|Niagara|emitter|renderer|bounds|scalability|LiveEditorValidate|LiveEditorObserve" <REPO_ROOT>\src <REPO_ROOT>\docs <REPO_ROOT>\scripts`
 - `rg -n "register_slate_post_tick_callback|main editor thread|work queue|Startup|Remote Execution|background CPU" .codexuefn\research\open-source-uefn-bridges-20260526\uefn-python-bridge .codexuefn\research\open-source-bridges\unreal-remote-execution .codexuefn\research\open-source-uefn-bridges-20260526\unreal-mcp`
 - `rg -n "NiagaraEditorLibrary|FNiagaraEditorUtilities|AddEmitterToSystem|close asset editor|Niagara systems|renderers|compile" .codexuefn\research\open-source-bridges .codexuefn\research\open-source-uefn-bridges-20260526`
 - `rg -n "FNiagaraEditorUtilities|AddEmitterToSystem|NiagaraEditorLibrary|MaterialEditingLibrary|register_slate_post_tick_callback|Remote Execution|execute_python|Niagara authoring|material" .codexuefn\research -g "*.md" -g "*.py" -g "*.cpp" -g "*.h"`
@@ -39,51 +39,51 @@
 - `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-editor-inspect --asset /Game/CodexAutomationAuthoring/NS_CodexSmoke --restart-editor --timeout-seconds 900 --json`
 - `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-editor-inspect --asset /Game/CodexAutomationAuthoring/NiagaraLiveStateless_20260527125941/NS_LiveStateless_20260527125941 --restart-editor --timeout-seconds 900 --json`
 - `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -OnlyNiagaraLiveStateless`
-- `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -IncludeLiveMaterialAuthoring -IncludeMaterialFunctionGate` supervised by `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\AaaBroadSmokeSupervisedRetry-20260527152424.out.log`
+- `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -IncludeLiveMaterialAuthoring -IncludeMaterialFunctionGate` supervised by `<REPO_ROOT>\.codexuefn\logs\AaaBroadSmokeSupervisedRetry-20260527152424.out.log`
 - `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-editor-inspect --asset ... --timeout-seconds 900 --json`
 - `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- crash-status --json`
 - `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-production-audit --json`
-- `dotnet build C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj`
-- `dotnet run --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- install-plugin`
-- `dotnet run --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- build-plugin`
-- `dotnet run --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- observe --asset /Game/CodexAutomationAuthoring/NiagaraActualVisual_20260527200359/NS_ActualVisual_20260527200359 --runtime editor --timeout-seconds 900 --json`
-- `dotnet run --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- author-niagara-system --path /Game/CodexAutomationAuthoring/NiagaraBrightParticle_20260528015130/NS_BrightParticle_20260528015130 --emitter-mode stateless-sprite --emitter-name CodexBrightSprite --renderer-material /Engine/EngineMaterials/DefaultParticle.DefaultParticle --replace-existing --runtime editor --json`
-- `dotnet run --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- ue5-editor-inspect --asset /Game/CodexAutomationAuthoring/NiagaraBrightParticle_20260528015130/NS_BrightParticle_20260528015130 --restart-editor --timeout-seconds 900 --json`
+- `dotnet build <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj`
+- `dotnet run --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- install-plugin`
+- `dotnet run --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- build-plugin`
+- `dotnet run --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- observe --asset /Game/CodexAutomationAuthoring/NiagaraActualVisual_20260527200359/NS_ActualVisual_20260527200359 --runtime editor --timeout-seconds 900 --json`
+- `dotnet run --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- author-niagara-system --path /Game/CodexAutomationAuthoring/NiagaraBrightParticle_20260528015130/NS_BrightParticle_20260528015130 --emitter-mode stateless-sprite --emitter-name CodexBrightSprite --renderer-material /Engine/EngineMaterials/DefaultParticle.DefaultParticle --replace-existing --runtime editor --json`
+- `dotnet run --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- ue5-editor-inspect --asset /Game/CodexAutomationAuthoring/NiagaraBrightParticle_20260528015130/NS_BrightParticle_20260528015130 --restart-editor --timeout-seconds 900 --json`
 - Repeated `ue5-editor-inspect` for the same bright Niagara asset three times; all three reports passed.
-- `dotnet run --no-build --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-editor-inspect --asset ... --restart-editor --timeout-seconds 900 --json`
-- `dotnet run --no-build --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- crash-status --json`
-- `dotnet run --no-build --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-production-audit --json`
+- `dotnet run --no-build --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-editor-inspect --asset ... --restart-editor --timeout-seconds 900 --json`
+- `dotnet run --no-build --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- crash-status --json`
+- `dotnet run --no-build --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-production-audit --json`
 
 ## Screenshots/reports/evidence paths
-- Live author report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorAuthor-20260527165941-04f768642.json` (`status: completed`).
-- Live validation report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorValidate-20260527165953-efe16f152.json` (`status: passed`, `ready: true`).
-- Commandlet validation boundary report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Validate-20260527170007-8abc8c13d.json` (`status: failed`, expected fail-closed commandlet boundary for this live-authored path).
-- Live observation report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorObserve-20260527170017-a043d4464.json` (`status: observation_bundle_ready`, `visual_status: rendered`, `visual_rendered_count: 1`).
-- Visual evidence directory: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\20260527170017-5badaad8f`.
-- Plan packet/report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\packets\20260527170029-7a189dd76.json`.
-- Clean crash audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527125934.json` (`status: passed`).
-- Latest broad Niagara author report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\AuthorAssets-20260527194050-42b9c8e07.json` (`status: completed`).
-- Latest broad Niagara validation report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Validate-20260527194058-68665caa5.json` (`status: passed`, `ready: true`).
-- Latest broad Niagara observation report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Observe-20260527194125-5ce105b51.json` (`status: observation_bundle_ready`, `visual_rendered_count: 1`).
-- Latest supervised broad suite crash audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527152424.json` (`status: passed`, baseline/current crash dump count `0`).
-- Negative empty visible-inspection report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260527212449-d15423b39.json` (`status: failed`, issue `ue5.inspect.niagara_native_visual_evidence_empty`, emitter/renderer/material/spawn counts all `0`, no crash).
-- Positive non-empty visible-inspection report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260527212525-b7d6d31c5.json` (`status: passed`, native evidence rendered with emitter `1`, renderer `1`, material `1`, spawn parameter `1`, aggregate spawn rate `60`, valid fixed bounds, no mismatch).
-- Positive visible native Niagara evidence image: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\Ue5EditorInspect-20260527212525-b7d6d31c5\_Game_CodexAutomationAuthoring_NiagaraLiveStateless_20260527125941_NS_LiveStateless_20260527125941_niagara_system_summary.png`.
-- Final production audit report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5ProductionAudit-20260527212602-72563b098.json` (`status: passed`, `ue5_niagara_vfx` and `ue5_visual_observation` both require `niagara_non_empty_visual` evidence).
-- Final crash-status report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260527212602-05e290037.json` (`status: passed`).
-- Superseding strict actual-visual observation report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorObserve-20260528004320-9da0f7b75.json` (`status: failed`, issue `niagara.actual_visual_failed`).
-- Superseding strict actual-visual observation directory: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\20260528004320-77ea3a9a8`.
-- Non-gating static-mesh scene-capture diagnostic: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\20260528004320-77ea3a9a8\_Game_CodexAutomationAuthoring_NiagaraActualVisual_20260527200359_NS_ActualVisual_20260527200359_niagara_scene_capture_static_mesh_control.png` (`bright_pixel_count: 14749`, `max_luma: 174`, `visible: true`).
-- Failing Niagara actual-visual frames: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\20260528004320-77ea3a9a8\_Game_CodexAutomationAuthoring_NiagaraActualVisual_20260527200359_NS_ActualVisual_20260527200359_niagara_lit_preview_scene_frame_00.png`, `_01.png`, `_02.png` (`total_particle_count: 15/15/19`, `bright_pixel_count: 0`, `max_luma: 12`, `motion_pair_count: 2`, `useful_frame: false`).
-- Bright Niagara author report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorAuthor-20260528015137-49f9b343e.json` (`status: completed`).
-- Bright Niagara live validation report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorValidate-20260528015149-37a0bdc30.json` (`status: passed`, domain `niagara_vfx`).
-- Repeated actual-visual inspection reports: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260528015207-8574dfc52.json`, `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260528015259-f8282bb43.json`, and `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260528015330-47297f60a.json` (`status: passed`, `actual_visual.status: checked`, 3 useful frames, 2 motion pairs).
-- Live observe report with actual visual frames: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorObserve-20260528015412-758bc0718.json` (`status: observation_bundle_ready`).
-- Final visible inspection report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260528020114-b0db75778.json` (`status: passed`, 9/9 assets loaded, native Niagara actual visual rendered).
-- Final visible viewport screenshot: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\Ue5EditorInspect-20260528020114-b0db75778\ue5-editor-viewport.png`.
-- Final Niagara frame viewed in Codex: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\Ue5EditorInspect-20260528020114-b0db75778\_Game_CodexAutomationAuthoring_NiagaraBrightParticle_20260528015130_NS_BrightParticle_20260528015130_niagara_lit_preview_scene_frame_01.png` (`bright_pixel_count: 653`, `max_luma: 251`, `motion_from_previous_passed: true`).
-- Final release production audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5ProductionAudit-20260528020833-b77e32f4c.json` (`status: passed`, `production_ready: true`, material selectors tightened to domain filters, latest Niagara visual evidence resolved to `Ue5EditorInspect-20260528020114-b0db75778.json`).
-- Final crash-status report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260528020841-9d3a7cdd4.json` (`status: passed`).
+- Live author report: `<REPO_ROOT>\.codexuefn\reports\LiveEditorAuthor-20260527165941-04f768642.json` (`status: completed`).
+- Live validation report: `<REPO_ROOT>\.codexuefn\reports\LiveEditorValidate-20260527165953-efe16f152.json` (`status: passed`, `ready: true`).
+- Commandlet validation boundary report: `<REPO_ROOT>\.codexuefn\reports\Validate-20260527170007-8abc8c13d.json` (`status: failed`, expected fail-closed commandlet boundary for this live-authored path).
+- Live observation report: `<REPO_ROOT>\.codexuefn\reports\LiveEditorObserve-20260527170017-a043d4464.json` (`status: observation_bundle_ready`, `visual_status: rendered`, `visual_rendered_count: 1`).
+- Visual evidence directory: `<REPO_ROOT>\.codexuefn\observations\20260527170017-5badaad8f`.
+- Plan packet/report: `<REPO_ROOT>\.codexuefn\packets\20260527170029-7a189dd76.json`.
+- Clean crash audit: `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527125934.json` (`status: passed`).
+- Latest broad Niagara author report: `<REPO_ROOT>\.codexuefn\reports\AuthorAssets-20260527194050-42b9c8e07.json` (`status: completed`).
+- Latest broad Niagara validation report: `<REPO_ROOT>\.codexuefn\reports\Validate-20260527194058-68665caa5.json` (`status: passed`, `ready: true`).
+- Latest broad Niagara observation report: `<REPO_ROOT>\.codexuefn\reports\Observe-20260527194125-5ce105b51.json` (`status: observation_bundle_ready`, `visual_rendered_count: 1`).
+- Latest supervised broad suite crash audit: `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527152424.json` (`status: passed`, baseline/current crash dump count `0`).
+- Negative empty visible-inspection report: `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260527212449-d15423b39.json` (`status: failed`, issue `ue5.inspect.niagara_native_visual_evidence_empty`, emitter/renderer/material/spawn counts all `0`, no crash).
+- Positive non-empty visible-inspection report: `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260527212525-b7d6d31c5.json` (`status: passed`, native evidence rendered with emitter `1`, renderer `1`, material `1`, spawn parameter `1`, aggregate spawn rate `60`, valid fixed bounds, no mismatch).
+- Positive visible native Niagara evidence image: `<REPO_ROOT>\.codexuefn\observations\Ue5EditorInspect-20260527212525-b7d6d31c5\_Game_CodexAutomationAuthoring_NiagaraLiveStateless_20260527125941_NS_LiveStateless_20260527125941_niagara_system_summary.png`.
+- Final production audit report: `<REPO_ROOT>\.codexuefn\reports\Ue5ProductionAudit-20260527212602-72563b098.json` (`status: passed`, `ue5_niagara_vfx` and `ue5_visual_observation` both require `niagara_non_empty_visual` evidence).
+- Final crash-status report: `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260527212602-05e290037.json` (`status: passed`).
+- Superseding strict actual-visual observation report: `<REPO_ROOT>\.codexuefn\reports\LiveEditorObserve-20260528004320-9da0f7b75.json` (`status: failed`, issue `niagara.actual_visual_failed`).
+- Superseding strict actual-visual observation directory: `<REPO_ROOT>\.codexuefn\observations\20260528004320-77ea3a9a8`.
+- Non-gating static-mesh scene-capture diagnostic: `<REPO_ROOT>\.codexuefn\observations\20260528004320-77ea3a9a8\_Game_CodexAutomationAuthoring_NiagaraActualVisual_20260527200359_NS_ActualVisual_20260527200359_niagara_scene_capture_static_mesh_control.png` (`bright_pixel_count: 14749`, `max_luma: 174`, `visible: true`).
+- Failing Niagara actual-visual frames: `<REPO_ROOT>\.codexuefn\observations\20260528004320-77ea3a9a8\_Game_CodexAutomationAuthoring_NiagaraActualVisual_20260527200359_NS_ActualVisual_20260527200359_niagara_lit_preview_scene_frame_00.png`, `_01.png`, `_02.png` (`total_particle_count: 15/15/19`, `bright_pixel_count: 0`, `max_luma: 12`, `motion_pair_count: 2`, `useful_frame: false`).
+- Bright Niagara author report: `<REPO_ROOT>\.codexuefn\reports\LiveEditorAuthor-20260528015137-49f9b343e.json` (`status: completed`).
+- Bright Niagara live validation report: `<REPO_ROOT>\.codexuefn\reports\LiveEditorValidate-20260528015149-37a0bdc30.json` (`status: passed`, domain `niagara_vfx`).
+- Repeated actual-visual inspection reports: `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260528015207-8574dfc52.json`, `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260528015259-f8282bb43.json`, and `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260528015330-47297f60a.json` (`status: passed`, `actual_visual.status: checked`, 3 useful frames, 2 motion pairs).
+- Live observe report with actual visual frames: `<REPO_ROOT>\.codexuefn\reports\LiveEditorObserve-20260528015412-758bc0718.json` (`status: observation_bundle_ready`).
+- Final visible inspection report: `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260528020114-b0db75778.json` (`status: passed`, 9/9 assets loaded, native Niagara actual visual rendered).
+- Final visible viewport screenshot: `<REPO_ROOT>\.codexuefn\observations\Ue5EditorInspect-20260528020114-b0db75778\ue5-editor-viewport.png`.
+- Final Niagara frame viewed in Codex: `<REPO_ROOT>\.codexuefn\observations\Ue5EditorInspect-20260528020114-b0db75778\_Game_CodexAutomationAuthoring_NiagaraBrightParticle_20260528015130_NS_BrightParticle_20260528015130_niagara_lit_preview_scene_frame_01.png` (`bright_pixel_count: 653`, `max_luma: 251`, `motion_from_previous_passed: true`).
+- Final release production audit: `<REPO_ROOT>\.codexuefn\reports\Ue5ProductionAudit-20260528020833-b77e32f4c.json` (`status: passed`, `production_ready: true`, material selectors tightened to domain filters, latest Niagara visual evidence resolved to `Ue5EditorInspect-20260528020114-b0db75778.json`).
+- Final crash-status report: `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260528020841-9d3a7cdd4.json` (`status: passed`).
 
 ## Failures/blockers
 - No current Niagara blocker for the UE5-only production goal.

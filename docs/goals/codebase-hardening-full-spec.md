@@ -1,4 +1,4 @@
-Bring the engineering quality of the CodexUefnTools codebase at C:\Users\user\Desktop\UnrealTools up to a maintainable, well-tested, modular standard, covering the .NET CLI (`src/CodexUefnTools.Cli`) and the Unreal C++ plugin (`unreal/CodexAssetAutomation`). This is a code-quality and architecture task only. Do NOT change any externally observable behavior, command contract, report schema, or safety invariant. The product must do exactly what it does today; it must simply be structured, typed, and tested so it can be changed safely in the future.
+Bring the engineering quality of the CodexUefnTools codebase at <REPO_ROOT> up to a maintainable, well-tested, modular standard, covering the .NET CLI (`src/CodexUefnTools.Cli`) and the Unreal C++ plugin (`unreal/CodexAssetAutomation`). This is a code-quality and architecture task only. Do NOT change any externally observable behavior, command contract, report schema, or safety invariant. The product must do exactly what it does today; it must simply be structured, typed, and tested so it can be changed safely in the future.
 
 This goal has no token or time limit. Do not stop because the work is long. Treat each workstream below as a high-level task that must be designed, implemented, verified against the regression net, and committed before moving to the next. The single hardest constraint is zero behavioral regression: every CLI command, flag, default, exit code, JSON field, and safety rule must behave identically before and after. Build the safety net first; refactor second.
 
@@ -9,14 +9,14 @@ This goal has no token or time limit. Do not stop because the work is long. Trea
 - The ~1,100 lines of Python currently embedded inside C# string literals (the `Build*Python(...)` methods in `Program.cs`, e.g. `BuildUefnVerificationPython`, `BuildUefnHttpBridgePython`) live as real `.py` files that are loaded at runtime and templated only for per-run paths. The emitted bridge/verification/audit behavior is unchanged.
 - `src/CodexUefnTools.Cli/Program.cs` (currently ~28,000 lines / ~510 static methods / one file) is decomposed into cohesive per-area files (e.g. bridge, readiness, audits, crash, authoring, import/repair, plan/approve/export/verify, rollback, quarantine) behind the existing 37-command dispatch. No single source file is materially larger than ~1,500 lines.
 - A CI workflow under `.github/workflows/` runs build, tests, and `git diff --check` on push and PR, and is green.
-- (Gated workstream — only if the UE plugin build environment is present.) The C++ `CodexAssetAutomationBPLibrary.cpp` (~14,900 lines) and `CodexAssetAutomationCommandlet.cpp` (~11,300 lines) are split into cohesive translation units, the plugin still builds, and command outputs are unchanged.
+- (Gated workstream â€” only if the UE plugin build environment is present.) The C++ `CodexAssetAutomationBPLibrary.cpp` (~14,900 lines) and `CodexAssetAutomationCommandlet.cpp` (~11,300 lines) are split into cohesive translation units, the plugin still builds, and command outputs are unchanged.
 
-## Verification surface (the evidence that proves "done" — audit against these, do not assume)
+## Verification surface (the evidence that proves "done" â€” audit against these, do not assume)
 
 Run from the workspace root (Codex must `cd` into the repo; `WorkspaceRoot()` keys off `BuildDoc.md`):
 
-- `dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release` — clean, with no new warnings.
-- `git diff --check` — clean.
+- `dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release` â€” clean, with no new warnings.
+- `git diff --check` â€” clean.
 - A real test runner is green (`dotnet test`, or the existing `dotnet run --project .\tests\CodexUefnTools.Tests\CodexUefnTools.Tests.csproj -c Release` if you keep the lightweight harness). If you migrate to a framework, update README "Regression Gates" and `AGENTS.md` so the documented gate command still matches reality.
 - **Golden / characterization tests are the primary regression proof.** Before refactoring, capture a baseline of every command's emitted JSON on fixed fixtures; after each change, assert the output is semantically identical, **normalizing volatile fields** (timestamps, GUIDs, absolute machine paths, run-specific hashes). A diff in any normalized field is a regression and blocks progress.
 - `scripts/check-skill-contract.ps1` passes (run `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-skill-contract.ps1`) if `AGENTS.md`, `skills/README.md`, or any `skills/*/SKILL.md` changed.
@@ -27,7 +27,7 @@ Run from the workspace root (Codex must `cd` into the repo; `WorkspaceRoot()` ke
 
 - Every CLI command name, alias, flag, default value, exit code, and JSON output field/casing is preserved exactly. Prove this with the golden tests, not by inspection.
 - All safety invariants are preserved verbatim: UEFN content writes only through approved packets; approval is stale if source or target hashes change or the packet expires; `plan` defaults to `--conflict ask` and `approve` refuses conflicted targets until `--overwrite YES|NO`; rollback snapshots and quarantine provenance behave identically; UEFN publishing, memory calculation, Creator Portal readiness, and moderation remain out of scope.
-- The UEFN bridge, readiness, audit, and crash-detection heuristics are **structurally extracted only — no behavior change**. The version-pinned detection logic and its exact emitted state strings (e.g. `not_proven_python_interpreter_not_initialized`, `activation_required_current_session`, `documented_unavailable`) must be preserved character-for-character. Do not "improve," simplify the meaning of, or re-tune what the bridge detects; this code is deliberately calibrated against a specific UEFN build.
+- The UEFN bridge, readiness, audit, and crash-detection heuristics are **structurally extracted only â€” no behavior change**. The version-pinned detection logic and its exact emitted state strings (e.g. `not_proven_python_interpreter_not_initialized`, `activation_required_current_session`, `documented_unavailable`) must be preserved character-for-character. Do not "improve," simplify the meaning of, or re-tune what the bridge detects; this code is deliberately calibrated against a specific UEFN build.
 - On-disk runtime state formats (`.codexuefn/config.json`, packets, reports, rollback manifests, quarantine records) stay backward-compatible. Existing `.codexuefn/` data must still load and validate after the change; if a model needs a new field, default it so old files keep working.
 - Preserve any uncommitted worktree changes. Do not reset, delete, or overwrite unrelated files.
 

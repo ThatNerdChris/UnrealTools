@@ -209,6 +209,10 @@ def add_policy_findings(domain_report, issues):
                 has_connected_input = any(bool(item.get("connected")) for item in inputs if isinstance(item, dict))
                 if graph.get("status") == "extracted" and node_count <= 0 and not has_connected_input:
                     add_issue(issues, "error", "material.graph_empty", "Material graph has no nodes and no connected root inputs")
+                layer_stack_count = float(graph.get("material_attribute_layer_stack_count", 0) or 0)
+                valid_layer_stack_count = float(graph.get("valid_material_attribute_layer_stack_count", 0) or 0)
+                if layer_stack_count > 0 and valid_layer_stack_count != layer_stack_count:
+                    add_issue(issues, "error", "material.layer_stack_invalid", "Material layer-stack graph failed persisted count/invariant validation")
 
     elif domain == "material_functions":
         validation_status = domain_report.get("validation_status")

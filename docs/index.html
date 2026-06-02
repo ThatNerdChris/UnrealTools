@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Unreal Tools - LLM-facing Unreal asset automation</title>
+    <meta
+      name="description"
+      content="Unreal Tools gives AI agents measurable commands for creating, validating, observing, exporting, and testing Unreal Engine and UEFN assets."
+    >
+    <meta property="og:title" content="Unreal Tools">
+    <meta
+      property="og:description"
+      content="An LLM-facing Unreal Engine and UEFN asset toolkit for measurable asset automation, validation, observation, export evidence, and rollback."
+    >
+    <meta property="og:image" content="./assets/unreal-tools-agent-pipeline.png">
+    <meta name="theme-color" content="#f7f4ee">
+    <link rel="stylesheet" href="./assets/site.css">
+  </head>
+  <body>
+    <header class="site-header" aria-label="Primary">
+      <a class="brand" href="https://github.com/ThatNerdChris/UnrealTools" aria-label="Unreal Tools on GitHub">
+        <span class="brand-mark" aria-hidden="true">UT</span>
+        <span>Unreal Tools</span>
+      </a>
+      <nav class="nav-links" aria-label="Repository links">
+        <a href="https://github.com/ThatNerdChris/UnrealTools#readme">Readme</a>
+        <a href="https://github.com/ThatNerdChris/UnrealTools/blob/main/BuildDoc.md">Build Doc</a>
+        <a href="https://github.com/ThatNerdChris/UnrealTools/blob/main/docs/oss-readiness.md">OSS Notes</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-image" role="img" aria-label="AI agent asset pipeline workstation with Unreal-style validation panels"></div>
+        <div class="hero-shade" aria-hidden="true"></div>
+        <div class="hero-copy">
+          <p class="eyebrow">LLM-facing Unreal Engine and UEFN asset automation</p>
+          <h1 id="hero-title">Give AI agents Unreal asset work they can actually prove.</h1>
+          <p class="hero-lede">
+            Unreal Tools turns broad creative intent into narrow commands, structured reports, validation gates,
+            observations, export evidence, and rollback paths. It is built so an agent can create, download, edit,
+            and test assets with fewer guesses and fewer manual editor steps.
+          </p>
+          <div class="hero-actions" aria-label="Primary actions">
+            <a class="button primary" href="https://github.com/ThatNerdChris/UnrealTools">View on GitHub</a>
+            <a class="button secondary" href="#workflow">See the workflow</a>
+          </div>
+          <dl class="hero-proof" aria-label="Project proof points">
+            <div>
+              <dt>Evidence first</dt>
+              <dd>JSON reports, logs, hashes, observations</dd>
+            </div>
+            <div>
+              <dt>Agent ready</dt>
+              <dd>Small commands with measurable outcomes</dd>
+            </div>
+            <div>
+              <dt>UE/UEFN aware</dt>
+              <dd>Engine paths, staging proof, rollback</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <section class="section intro" aria-labelledby="why-title">
+        <div class="section-heading">
+          <p class="kicker">Why this should exist</p>
+          <h2 id="why-title">Modern agents can reason. They still need tools that measure.</h2>
+        </div>
+        <div class="two-column">
+          <p>
+            Unreal development is full of exact paths, binary assets, editor-only validation, import settings,
+            package state, and platform boundaries. A language model can plan the work, but it needs deterministic
+            helpers to touch the engine safely and report what really happened.
+          </p>
+          <p>
+            This project is that layer: an open-source toolkit that complements LLM training instead of fighting it.
+            The agent asks for the asset workflow, the CLI and plugin do the precise engine work, and the output is
+            evidence the agent can inspect before taking the next step.
+          </p>
+        </div>
+      </section>
+
+      <section class="band" aria-labelledby="capabilities-title">
+        <div class="section-heading">
+          <p class="kicker">What it does</p>
+          <h2 id="capabilities-title">A practical automation surface for Unreal asset quality.</h2>
+        </div>
+        <div class="capability-grid">
+          <article>
+            <h3>Create and edit assets</h3>
+            <p>Author and adjust asset work through narrow CLI flows and UE-side automation instead of manual editor guessing.</p>
+          </article>
+          <article>
+            <h3>Download with quarantine</h3>
+            <p>Track external files with provenance, safety checks, and explicit promotion before they enter real project paths.</p>
+          </article>
+          <article>
+            <h3>Validate with the engine</h3>
+            <p>Use commandlets and live-editor paths where Unreal itself is the meaningful source of truth.</p>
+          </article>
+          <article>
+            <h3>Observe and compare</h3>
+            <p>Capture reports, logs, rendered observations, and domain-specific evidence that an agent can read.</p>
+          </article>
+          <article>
+            <h3>Export with hashes</h3>
+            <p>Move approved package sets with size and SHA-256 evidence, rollback manifests, and staged-file checks.</p>
+          </article>
+          <article>
+            <h3>Test the loop</h3>
+            <p>Run deterministic gates in CI and local maintenance so behavior can improve without unverifiable claims.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="section workflow-section" id="workflow" aria-labelledby="workflow-title">
+        <div class="section-heading">
+          <p class="kicker">How agents use it</p>
+          <h2 id="workflow-title">One loop, with proof at every handoff.</h2>
+        </div>
+        <div class="workflow">
+          <article class="step">
+            <span class="step-number">01</span>
+            <h3>Intent</h3>
+            <p>The agent decides what asset work is needed and chooses the narrow command for that domain.</p>
+          </article>
+          <article class="step">
+            <span class="step-number">02</span>
+            <h3>Engine work</h3>
+            <p>The CLI and Unreal Editor plugin perform the path-sensitive import, authoring, validation, or export action.</p>
+          </article>
+          <article class="step">
+            <span class="step-number">03</span>
+            <h3>Evidence</h3>
+            <p>The tool writes structured reports, observations, hashes, rollback manifests, and logs to local runtime state.</p>
+          </article>
+          <article class="step">
+            <span class="step-number">04</span>
+            <h3>Next action</h3>
+            <p>The agent reads the result, fixes only what the evidence supports, and stops short of claims it did not prove.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="band command-band" aria-labelledby="commands-title">
+        <div class="command-copy">
+          <p class="kicker">Built for maintainers and agents</p>
+          <h2 id="commands-title">Simple commands. Explicit boundaries.</h2>
+          <p>
+            The public project keeps the real tooling in the repo and keeps private runtime state, local evidence packets,
+            and development orchestration out of commits. That separation matters for open-source users and for agent safety.
+          </p>
+        </div>
+        <div class="terminal" aria-label="Example project commands">
+          <pre><code>dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release
+dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- capability --json
+dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- builddoc-audit --json</code></pre>
+        </div>
+      </section>
+
+      <section class="section evidence-section" aria-labelledby="evidence-title">
+        <div class="section-heading">
+          <p class="kicker">Honest by design</p>
+          <h2 id="evidence-title">A staged file is not the same thing as a published UEFN experience.</h2>
+        </div>
+        <div class="evidence-grid">
+          <article>
+            <h3>What reports can prove</h3>
+            <ul>
+              <li>Configured engine or commandlet validation ran.</li>
+              <li>Generated files match recorded size and SHA-256 evidence.</li>
+              <li>Approval packets and rollback manifests exist for target writes.</li>
+              <li>CI and local gates passed for the scoped change.</li>
+            </ul>
+          </article>
+          <article>
+            <h3>What remains separate</h3>
+            <ul>
+              <li>UEFN ingestion, publishing, memory calculation, moderation, and platform review.</li>
+              <li>Human creative approval of whether an asset is good enough for a specific game.</li>
+              <li>Any claim that does not have a current report behind it.</li>
+            </ul>
+          </article>
+        </div>
+      </section>
+
+      <section class="band support-section" aria-labelledby="support-title">
+        <div>
+          <p class="kicker">Why support has leverage</p>
+          <h2 id="support-title">This project dogfoods the exact future it is trying to make practical.</h2>
+        </div>
+        <p>
+          GPT Pro with Codex, and possibly API credits, directly strengthen the core maintenance loop: agents using
+          Unreal Tools to harden Unreal Tools. Better models and more test budget mean more realistic asset workflows,
+          stronger validation surfaces, clearer docs, and faster progress on the hard parts of UE and UEFN automation.
+        </p>
+      </section>
+
+      <section class="section final-cta" aria-labelledby="start-title">
+        <p class="kicker">Open source, scoped, and practical</p>
+        <h2 id="start-title">Start with the README, then run the evidence gates.</h2>
+        <p>
+          Unreal Tools is MIT-licensed and designed for maintainers who want agents to do real asset work carefully,
+          repeatably, and with proof.
+        </p>
+        <a class="button primary" href="https://github.com/ThatNerdChris/UnrealTools#readme">Read the project README</a>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <p>Unreal Tools is not an Epic Games, Unreal Engine, GitHub, or OpenAI product.</p>
+      <p>
+        <a href="https://github.com/ThatNerdChris/UnrealTools">Repository</a>
+        <span aria-hidden="true">/</span>
+        <a href="https://github.com/ThatNerdChris/UnrealTools/blob/main/LICENSE">MIT License</a>
+      </p>
+    </footer>
+  </body>
+</html>

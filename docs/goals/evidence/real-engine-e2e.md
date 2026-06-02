@@ -4,9 +4,9 @@ Workstream C ran the real CLI against the configured real UE5 sandbox and real U
 
 Configured projects under test:
 
-- UE sandbox: `C:\Users\user\Documents\Unreal Projects\Unreal_5_Test_Here\Unreal_5_Test_Here.uproject`
-- UEFN target: `C:\Users\user\Documents\Fortnite Projects\UEFN_Test_Here\UEFN_Test_Here.uefnproject`
-- Evidence state: `C:\Users\user\Desktop\UnrealTools\.codexuefn`
+- UE sandbox: `<UE_PROJECT_PATH>`
+- UEFN target: `<UEFN_PROJECT_PATH>`
+- Evidence state: `<REPO_ROOT>\.codexuefn`
 
 Pre-write snapshots:
 
@@ -17,7 +17,7 @@ Pre-write snapshots:
 
 | Workflow | Command run / reproduce command | Report, render, or packet path | Exit code | Verdict |
 | --- | --- | --- | ---: | --- |
-| C++ plugin package compile | `BuildPlugin -Plugin=C:\Users\user\Desktop\UnrealTools\unreal\CodexAssetAutomation\CodexAssetAutomation.uplugin -Package=C:\Users\user\Desktop\UnrealTools\.codexuefn\p\b20260529221810 -Rocket` | `.codexuefn/plugin-builds/finish-line-20260529221810/RunUAT-BuildPlugin-shortpath.log`; package `.codexuefn/p/b20260529221810` | 0 | PASS with warning |
+| C++ plugin package compile | `BuildPlugin -Plugin=<REPO_ROOT>\unreal\CodexAssetAutomation\CodexAssetAutomation.uplugin -Package=<REPO_ROOT>\.codexuefn\p\b20260529221810 -Rocket` | `.codexuefn/plugin-builds/finish-line-20260529221810/RunUAT-BuildPlugin-shortpath.log`; package `.codexuefn/p/b20260529221810` | 0 | PASS with warning |
 | Broad real smoke, plugin build path | `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-real-smoke.ps1 -IncludeLiveMaterialAuthoring -IncludeMaterialFunctionGate -IncludeUefnExportRollback` | `.codexuefn/logs/FinishLine-RealSmoke-20260529221614.log`; crash audit `.codexuefn/reports/RealSmokeCrashAudit-20260529221614.json` | 1 | FAIL: `build-plugin` command exited 6 |
 | Broad real smoke, skip plugin build | `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -IncludeLiveMaterialAuthoring -IncludeMaterialFunctionGate -IncludeUefnExportRollback` | `.codexuefn/logs/FinishLine-RealSmokeSkipPlugin-20260529222124.log`; crash audit `.codexuefn/reports/RealSmokeCrashAudit-20260529222125.json` | 1 | FAIL at Niagara live observation |
 | OBJ static import, repair, validate, observe, plan | Same broad smoke command as above | Import `.codexuefn/reports/ImportAssets-20260530022410-37e627715.json`; repair `.codexuefn/reports/RepairAssets-20260530022416-f5ef1f1fd.json`; validate `.codexuefn/reports/Validate-20260530022425-8c851210a.json`; observe `.codexuefn/reports/Observe-20260530022434-95a420bd0.json`; packet `.codexuefn/packets/20260530022532-b36ec06c4.json` | 0 before later smoke failure | PASS |
@@ -43,7 +43,7 @@ Pre-write snapshots:
 | Skeleton edit probe and observation | Commands in `.codexuefn/logs/FinishLine-SkeletonEditProbe-20260529225144.log` and `.codexuefn/logs/FinishLine-SkeletonEditObserve-20260529225144.log` | Edit `.codexuefn/reports/Ue5SkeletonEdit-20260530025145-df10e0744.json`; observe `.codexuefn/reports/Observe-20260530025154-5392f6dca.json`; output dir `.codexuefn/observations/20260530025154-ccbdaff49` | 0 | PASS |
 | UEFN static plus material-instance dependency packet | Commands in `.codexuefn/logs/FinishLine-UefnExportRollback-NativeMaterial-20260529225412.log` | Packet `.codexuefn/packets/20260530025413-d11202575.json`; export `.codexuefn/reports/ExecuteExport-20260530025413-d11202575.json`; staging verify `.codexuefn/reports/VerifyUefn-20260530025445-c0c62b0d6.json`; rollback `.codexuefn/rollback/20260530025413-d11202575/rollback.json` | Export 0, verify 1 | FAIL: export report had zero files staged and host staging verification failed |
 | UEFN static-only plan, approve, export, staging verify, audit, rollback | Commands in `.codexuefn/logs/FinishLine-UefnExportRollback-StaticOnly-20260529230124.log` and `.codexuefn/logs/FinishLine-UefnVerifyTiers-StaticOnly-20260529230217.log` | Packet `.codexuefn/packets/20260530030125-e50f8e148.json`; export `.codexuefn/reports/ExecuteExport-20260530030125-e50f8e148.json`; staging verify `.codexuefn/reports/VerifyUefn-20260530030225-2a37a15bc.json`; audit `.codexuefn/reports/UefnExportAudit-20260530030239-f02097879.json`; rollback `.codexuefn/rollback/20260530030125-e50f8e148/rollback.json` | 0 through staging/audit/rollback | PASS for Tier 1 host staging integrity only; post-rollback target file currently absent |
-| UEFN static-only reflection tier | `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- verify-uefn --packet C:\Users\user\Desktop\UnrealTools\.codexuefn\packets\20260530030125-e50f8e148.json --runtime reflection --timeout-seconds 60` | `.codexuefn/reports/VerifyUefn-20260530030226-37826190f.json` | 1 | NOT-PROVEN: no running UEFN editor/session-tied reflection output |
+| UEFN static-only reflection tier | `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- verify-uefn --packet <REPO_ROOT>\.codexuefn\packets\20260530030125-e50f8e148.json --runtime reflection --timeout-seconds 60` | `.codexuefn/reports/VerifyUefn-20260530030226-37826190f.json` | 1 | NOT-PROVEN: no running UEFN editor/session-tied reflection output |
 | UEFN static-only asset-registry cache tier | Same packet with `--runtime asset-registry` | `.codexuefn/reports/VerifyUefn-20260530030227-32fb74bef.json` | 1 | NOT-PROVEN: no running UEFN editor/session-tied cache output |
 | UEFN static-only cmdlink asset-registry tier | Same packet with `--runtime cmdlink-asset-registry` | `.codexuefn/reports/VerifyUefn-20260530030228-643b52f91.json` | 1 | NOT-PROVEN: configured UEFN project was not open in a live editor |
 | UEFN static-only remote tier | Same packet with `--runtime remote` | `.codexuefn/reports/VerifyUefn-20260530030236-9857d929d.json`; remote log `.codexuefn/logs/VerifyUefnRemoteExisting-20260530030236-9857d929d.json` | 1 | NOT-PROVEN: project identity unverified |
@@ -54,19 +54,19 @@ Pre-write snapshots:
 Plugin package compile output:
 
 ```text
-FINISH_LINE_PLUGIN_BUILD_LOG=C:\Users\user\Desktop\UnrealTools\.codexuefn\plugin-builds\finish-line-20260529221810\RunUAT-BuildPlugin-shortpath.log
-FINISH_LINE_PLUGIN_BUILD_PACKAGE=C:\Users\user\Desktop\UnrealTools\.codexuefn\p\b20260529221810
-Parsing command line: BuildPlugin -Plugin=C:\Users\user\Desktop\UnrealTools\unreal\CodexAssetAutomation\CodexAssetAutomation.uplugin -Package=C:\Users\user\Desktop\UnrealTools\.codexuefn\p\b20260529221810 -Rocket
-C:\Users\user\Desktop\UnrealTools\.codexuefn\p\b20260529221810\HostProject\Plugins\CodexAssetAutomation\Source\CodexAssetAutomation\Private\CodexAssetAutomationBPLibrary.WidgetValidation.cpp(187,69): warning C4996: 'FMovieSceneBinding::GetName': GetName is deprecated. Use GetName on FMovieScenePossessable or FMovieSceneSpawnable - Please update your code to the new API before upgrading to the next release, otherwise your project will no longer compile.
+FINISH_LINE_PLUGIN_BUILD_LOG=<REPO_ROOT>\.codexuefn\plugin-builds\finish-line-20260529221810\RunUAT-BuildPlugin-shortpath.log
+FINISH_LINE_PLUGIN_BUILD_PACKAGE=<REPO_ROOT>\.codexuefn\p\b20260529221810
+Parsing command line: BuildPlugin -Plugin=<REPO_ROOT>\unreal\CodexAssetAutomation\CodexAssetAutomation.uplugin -Package=<REPO_ROOT>\.codexuefn\p\b20260529221810 -Rocket
+<REPO_ROOT>\.codexuefn\p\b20260529221810\HostProject\Plugins\CodexAssetAutomation\Source\CodexAssetAutomation\Private\CodexAssetAutomationBPLibrary.WidgetValidation.cpp(187,69): warning C4996: 'FMovieSceneBinding::GetName': GetName is deprecated. Use GetName on FMovieScenePossessable or FMovieSceneSpawnable - Please update your code to the new API before upgrading to the next release, otherwise your project will no longer compile.
 BUILD SUCCESSFUL
 ```
 
 Initial broad smoke failed in the plugin build command; the temp-copy BuildPlugin proof above is the compiling-plugin evidence for this workstream:
 
 ```text
->> dotnet run --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- build-plugin
-Log: C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\Build-20260530021619-e277c2fc0ef94ead878056c75849b84f.log
-Crash audit report: C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260529221614.json
+>> dotnet run --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- build-plugin
+Log: <REPO_ROOT>\.codexuefn\logs\Build-20260530021619-e277c2fc0ef94ead878056c75849b84f.log
+Crash audit report: <REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260529221614.json
 powershell.exe : Command failed with exit code 6: dotnet run --project
 FINISH_LINE_REAL_SMOKE_EXIT_CODE=1
 ```
@@ -74,10 +74,10 @@ FINISH_LINE_REAL_SMOKE_EXIT_CODE=1
 Broad real smoke with plugin build skipped progressed through imports, observations, widget, animation, control rig, and Niagara authoring, then stopped at the Niagara live observation:
 
 ```text
->> dotnet run --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- observe --asset /Game/CodexAutomationAuthoring/Smoke_20260529222144/NS_CodexSmoke_20260529222144 --runtime editor --timeout-seconds 900
-Log: C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\UnrealEditor-20260530023913-27540cec2842450389152280bacfb46e.log
-C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorObserve-20260530023913-b4a516852.json
-Crash audit report: C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260529222125.json
+>> dotnet run --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- observe --asset /Game/CodexAutomationAuthoring/Smoke_20260529222144/NS_CodexSmoke_20260529222144 --runtime editor --timeout-seconds 900
+Log: <REPO_ROOT>\.codexuefn\logs\UnrealEditor-20260530023913-27540cec2842450389152280bacfb46e.log
+<REPO_ROOT>\.codexuefn\reports\LiveEditorObserve-20260530023913-b4a516852.json
+Crash audit report: <REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260529222125.json
 powershell.exe : Command failed with exit code 1: dotnet run --project
 FINISH_LINE_REAL_SMOKE_EXIT_CODE=1
 ```
@@ -85,10 +85,10 @@ FINISH_LINE_REAL_SMOKE_EXIT_CODE=1
 Focused Niagara rerun confirmed the same failure class without a real crash dump:
 
 ```text
->> dotnet run --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- observe --asset /Game/CodexAutomationAuthoring/NiagaraLiveStateless_20260529224421/NS_LiveStateless_20260529224421 --runtime editor --timeout-seconds 900
-Log: C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\UnrealEditor-20260530024459-006b74a37b2447139361fabba97f70eb.log
-C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorObserve-20260530024459-da1b4ddcb.json
-Crash audit report: C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260529224415.json
+>> dotnet run --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- observe --asset /Game/CodexAutomationAuthoring/NiagaraLiveStateless_20260529224421/NS_LiveStateless_20260529224421 --runtime editor --timeout-seconds 900
+Log: <REPO_ROOT>\.codexuefn\logs\UnrealEditor-20260530024459-006b74a37b2447139361fabba97f70eb.log
+<REPO_ROOT>\.codexuefn\reports\LiveEditorObserve-20260530024459-da1b4ddcb.json
+Crash audit report: <REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260529224415.json
 powershell.exe : Command failed with exit code 1: dotnet run --project
 ```
 
@@ -102,13 +102,13 @@ Manual finish-line static/material/material-instance proof output:
 
 ```text
 >> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- author-static-mesh --path /Game/CodexAutomationAuthoring/FinishLine_20260529224737/SM_FinishLine_20260529224737 --sides 12 --radius 80 --height 120 --replace-existing
-C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\AuthorAssets-20260530024740-aa92c95cf.json
+<REPO_ROOT>\.codexuefn\reports\AuthorAssets-20260530024740-aa92c95cf.json
 EXIT_CODE=0
 >> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- observe --asset /Game/CodexAutomationAuthoring/FinishLine_20260529224737/SM_FinishLine_20260529224737 --timeout-seconds 900
-C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Observe-20260530024808-255769f3b.json
+<REPO_ROOT>\.codexuefn\reports\Observe-20260530024808-255769f3b.json
 EXIT_CODE=0
 >> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- observe --asset /Game/CodexAutomationAuthoring/FinishLine_20260529224737/MI_FinishLine_20260529224737 --runtime editor --timeout-seconds 420
-C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorObserve-20260530025053-5cecb8fab.json
+<REPO_ROOT>\.codexuefn\reports\LiveEditorObserve-20260530025053-5cecb8fab.json
 EXIT_CODE=0
 FINISH_LINE_STATIC_ASSET=/Game/CodexAutomationAuthoring/FinishLine_20260529224737/SM_FinishLine_20260529224737
 FINISH_LINE_MATERIAL_INSTANCE=/Game/CodexAutomationAuthoring/FinishLine_20260529224737/MI_FinishLine_20260529224737
@@ -117,12 +117,12 @@ FINISH_LINE_MATERIAL_INSTANCE=/Game/CodexAutomationAuthoring/FinishLine_20260529
 Static plus material-instance UEFN export did not stage files, despite the CLI export process returning 0:
 
 ```text
->> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- export --packet C:\Users\user\Desktop\UnrealTools\.codexuefn\packets\20260530025413-d11202575.json
-C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\ExecuteExport-20260530025413-d11202575.json
-Rollback manifest: C:\Users\user\Desktop\UnrealTools\.codexuefn\rollback\20260530025413-d11202575\rollback.json
+>> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- export --packet <REPO_ROOT>\.codexuefn\packets\20260530025413-d11202575.json
+<REPO_ROOT>\.codexuefn\reports\ExecuteExport-20260530025413-d11202575.json
+Rollback manifest: <REPO_ROOT>\.codexuefn\rollback\20260530025413-d11202575\rollback.json
 EXIT_CODE=0
->> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- verify-uefn --packet C:\Users\user\Desktop\UnrealTools\.codexuefn\packets\20260530025413-d11202575.json --runtime staging-integrity --timeout-seconds 60
-C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\VerifyUefn-20260530025445-c0c62b0d6.json
+>> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- verify-uefn --packet <REPO_ROOT>\.codexuefn\packets\20260530025413-d11202575.json --runtime staging-integrity --timeout-seconds 60
+<REPO_ROOT>\.codexuefn\reports\VerifyUefn-20260530025445-c0c62b0d6.json
 EXIT_CODE=1
 ```
 
@@ -141,20 +141,20 @@ Static-only UEFN export, staging verification, audit, and rollback output:
 
 ```text
 >> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- plan --asset /Game/CodexAutomationAuthoring/FinishLine_20260529224737/SM_FinishLine_20260529224737 --conflict skip --timeout-seconds 900
-C:\Users\user\Desktop\UnrealTools\.codexuefn\packets\20260530030125-e50f8e148.json
+<REPO_ROOT>\.codexuefn\packets\20260530030125-e50f8e148.json
 EXIT_CODE=0
->> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- approve --packet C:\Users\user\Desktop\UnrealTools\.codexuefn\packets\20260530030125-e50f8e148.json
-Approved C:\Users\user\Desktop\UnrealTools\.codexuefn\packets\20260530030125-e50f8e148.json
+>> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- approve --packet <REPO_ROOT>\.codexuefn\packets\20260530030125-e50f8e148.json
+Approved <REPO_ROOT>\.codexuefn\packets\20260530030125-e50f8e148.json
 EXIT_CODE=0
->> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- export --packet C:\Users\user\Desktop\UnrealTools\.codexuefn\packets\20260530030125-e50f8e148.json
-C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\ExecuteExport-20260530030125-e50f8e148.json
-Rollback manifest: C:\Users\user\Desktop\UnrealTools\.codexuefn\rollback\20260530030125-e50f8e148\rollback.json
+>> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- export --packet <REPO_ROOT>\.codexuefn\packets\20260530030125-e50f8e148.json
+<REPO_ROOT>\.codexuefn\reports\ExecuteExport-20260530030125-e50f8e148.json
+Rollback manifest: <REPO_ROOT>\.codexuefn\rollback\20260530030125-e50f8e148\rollback.json
 EXIT_CODE=0
->> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- verify-uefn --packet C:\Users\user\Desktop\UnrealTools\.codexuefn\packets\20260530030125-e50f8e148.json --runtime staging-integrity --timeout-seconds 60
-C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\VerifyUefn-20260530030225-2a37a15bc.json
+>> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- verify-uefn --packet <REPO_ROOT>\.codexuefn\packets\20260530030125-e50f8e148.json --runtime staging-integrity --timeout-seconds 60
+<REPO_ROOT>\.codexuefn\reports\VerifyUefn-20260530030225-2a37a15bc.json
 EXIT_CODE=0
->> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- rollback --manifest C:\Users\user\Desktop\UnrealTools\.codexuefn\rollback\20260530030125-e50f8e148\rollback.json
-Rolled back C:\Users\user\Desktop\UnrealTools\.codexuefn\rollback\20260530030125-e50f8e148\rollback.json
+>> dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- rollback --manifest <REPO_ROOT>\.codexuefn\rollback\20260530030125-e50f8e148\rollback.json
+Rolled back <REPO_ROOT>\.codexuefn\rollback\20260530030125-e50f8e148\rollback.json
 EXIT_CODE=0
 ```
 
@@ -191,7 +191,7 @@ Crash status after the Workstream C attempts:
 
 ```text
 Crash status: passed
-Report: C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260530030258-7d239ba26.json
+Report: <REPO_ROOT>\.codexuefn\reports\CrashStatus-20260530030258-7d239ba26.json
 ```
 
 Crash-status report fields:

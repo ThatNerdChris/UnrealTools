@@ -755,7 +755,7 @@ TSharedRef<FJsonObject> CodexBuildWidgetPIEViewportInputQuarantineReport(UObject
         TEXT("Default observation still runs FWidgetRenderer preview renders, live SVirtualWindow controller navigation, raw gamepad D-pad FKeyEvent routing through FSlateApplication, and widget animation-state renders without starting PIE."));
 
     TSharedRef<FJsonObject> CrashEvidence = MakeShared<FJsonObject>();
-    CrashEvidence->SetStringField(TEXT("crash_root"), TEXT("C:/Users/user/Documents/Unreal Projects/Unreal_5_Test_Here/Saved/Crashes/UECC-Windows-5C75298F4415E036B4D316A8F03188A9_0000"));
+    CrashEvidence->SetStringField(TEXT("crash_root"), TEXT("<UE_PROJECT_ROOT>/Saved/Crashes/UECC-Windows-5C75298F4415E036B4D316A8F03188A9_0000"));
     CrashEvidence->SetStringField(TEXT("crash_utc"), TEXT("2026-05-25T00:39:34.2187095Z"));
     CrashEvidence->SetStringField(TEXT("error"), TEXT("Assertion failed: IsSet() [File:D:/build/++UE5/Sync/Engine/Source/Runtime/Core/Public/Misc/Optional.h] [Line: 445] It is an error to call GetValue() on an unset TOptional."));
     CrashEvidence->SetStringField(TEXT("script_stack"), TEXT("/Script/CodexAssetAutomation.CodexAssetAutomationBPLibrary.RenderWidgetPreviewImagesJson"));

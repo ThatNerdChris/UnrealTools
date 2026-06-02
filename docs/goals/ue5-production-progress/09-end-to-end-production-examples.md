@@ -18,7 +18,7 @@
 
 ## Files/assets changed
 - Created this progress file.
-- Source changed: `C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\Program.cs`.
+- Source changed: `<REPO_ROOT>\src\CodexUefnTools.Cli\Program.cs`.
 - Real-project examples generated or refreshed under `/Game/CodexAutomationImportRegression`, `/Game/CodexAutomationAuthoring`, and `/Game/CodexProductionExamples`.
 - Previous visible inspection opened:
 - `/Game/CodexAutomationImportRegression/FbxImportSettings_20260527130910/Static/BlenderCube`
@@ -32,11 +32,11 @@
 - Final Niagara actual-visual example: `/Game/CodexAutomationAuthoring/NiagaraBrightParticle_20260528015130/NS_BrightParticle_20260528015130`.
 - Final visible-inspection material examples: `/Game/CodexAutomationAuthoring/LiveMaterialSmoke_20260527152431/M_CodexOrmWpo_20260527152431`, `/Game/CodexAutomationAuthoring/LiveMaterialSmoke_20260527152431/MI_CodexOrmWpo_20260527152431`, and `/Game/CodexAutomationAuthoring/MaterialFunctionReloadGate_20260527152431/MF_CodexTint_20260527152431`.
 - Final export-only example: `/Game/CodexAutomationAuthoring/UefnExportFinal_20260527224821/SM_UefnExportFinal_20260527224821`.
-- Final export-only UEFN destination: `C:\Users\user\Documents\Fortnite Projects\UEFN_Test_Here\Content\CodexAutomationAuthoring\UefnExportFinal_20260527224821\SM_UefnExportFinal_20260527224821.uasset`.
+- Final export-only UEFN destination: `<UEFN_PROJECT_ROOT>\Content\CodexAutomationAuthoring\UefnExportFinal_20260527224821\SM_UefnExportFinal_20260527224821.uasset`.
 
 ## Tests or commands run
 - `rg --files`
-- `rg -n "Codex|Production|Example|ue5-production-audit|LiveEditorAuthor|AuthorAssets|Validate|Observe" C:\Users\user\Desktop\UnrealTools\src C:\Users\user\Desktop\UnrealTools\docs C:\Users\user\Desktop\UnrealTools\scripts`
+- `rg -n "Codex|Production|Example|ue5-production-audit|LiveEditorAuthor|AuthorAssets|Validate|Observe" <REPO_ROOT>\src <REPO_ROOT>\docs <REPO_ROOT>\scripts`
 - `dotnet run --no-build --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-production-audit --json`
 - `rg -n "Ue5ProductionAudit|2026052619|RealSmokeCrashAudit|CrashStatus|Evidence|Requirement|selector" .\src\CodexUefnTools.Cli\Program.cs`
 - `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -IncludeLiveMaterialAuthoring -IncludeMaterialFunctionGate`
@@ -50,23 +50,23 @@
 - `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -OnlySkeletalWeightPaint`
 - `dotnet run --no-build --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-production-audit --json`
 - `dotnet run --no-build --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-editor-inspect --asset ... --timeout-seconds 900 --json`
-- `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -IncludeLiveMaterialAuthoring -IncludeMaterialFunctionGate` logged to `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\AaaBroadSmokePostFix-20260527143932.log`; run reached widget authoring and failed closed on a no-report fresh-validation launch.
-- `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -OnlyWidgetAnimatedState` logged to `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\WidgetAnimatedFreshValidationRetry-20260527145843.log`; wrapper exit file was `0`.
-- `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -IncludeLiveMaterialAuthoring -IncludeMaterialFunctionGate` logged to `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\AaaBroadSmokePostRetry-20260527150253.log`; runner stopped after USDZ observe without wrapper exit/crash-audit output.
+- `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -IncludeLiveMaterialAuthoring -IncludeMaterialFunctionGate` logged to `<REPO_ROOT>\.codexuefn\logs\AaaBroadSmokePostFix-20260527143932.log`; run reached widget authoring and failed closed on a no-report fresh-validation launch.
+- `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -OnlyWidgetAnimatedState` logged to `<REPO_ROOT>\.codexuefn\logs\WidgetAnimatedFreshValidationRetry-20260527145843.log`; wrapper exit file was `0`.
+- `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -IncludeLiveMaterialAuthoring -IncludeMaterialFunctionGate` logged to `<REPO_ROOT>\.codexuefn\logs\AaaBroadSmokePostRetry-20260527150253.log`; runner stopped after USDZ observe without wrapper exit/crash-audit output.
 - `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- observe --asset /Game/CodexAutomationImportRegression/UsdSmoke_20260527150301/Zip/CodexTriangle/StaticMeshes/CodexTriangle --timeout-seconds 900`
-- `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -IncludeLiveMaterialAuthoring -IncludeMaterialFunctionGate` supervised log `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\AaaBroadSmokeSupervised-20260527151757.out.log`, stderr `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\AaaBroadSmokeSupervised-20260527151757.err.log`, exit file `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\AaaBroadSmokeSupervised-20260527151757.exit` (`1` from transient process init failure).
-- `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -OnlyWidgetAnimatedState` logged to `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\WidgetTransientRetryHelperValidation-20260527152241.log`; wrapper exit file was `0`.
-- `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -IncludeLiveMaterialAuthoring -IncludeMaterialFunctionGate` supervised log `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\AaaBroadSmokeSupervisedRetry-20260527152424.out.log`, stderr `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\AaaBroadSmokeSupervisedRetry-20260527152424.err.log`, exit file `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\AaaBroadSmokeSupervisedRetry-20260527152424.exit` (`0`).
+- `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -IncludeLiveMaterialAuthoring -IncludeMaterialFunctionGate` supervised log `<REPO_ROOT>\.codexuefn\logs\AaaBroadSmokeSupervised-20260527151757.out.log`, stderr `<REPO_ROOT>\.codexuefn\logs\AaaBroadSmokeSupervised-20260527151757.err.log`, exit file `<REPO_ROOT>\.codexuefn\logs\AaaBroadSmokeSupervised-20260527151757.exit` (`1` from transient process init failure).
+- `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -OnlyWidgetAnimatedState` logged to `<REPO_ROOT>\.codexuefn\logs\WidgetTransientRetryHelperValidation-20260527152241.log`; wrapper exit file was `0`.
+- `.\scripts\run-real-smoke.ps1 -SkipPluginInstallBuild -IncludeLiveMaterialAuthoring -IncludeMaterialFunctionGate` supervised log `<REPO_ROOT>\.codexuefn\logs\AaaBroadSmokeSupervisedRetry-20260527152424.out.log`, stderr `<REPO_ROOT>\.codexuefn\logs\AaaBroadSmokeSupervisedRetry-20260527152424.err.log`, exit file `<REPO_ROOT>\.codexuefn\logs\AaaBroadSmokeSupervisedRetry-20260527152424.exit` (`0`).
 - `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-editor-inspect --asset ... --timeout-seconds 900 --json`
 - `dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release`
 - `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-editor-inspect --asset /Game/CodexAutomationAuthoring/NS_CodexSmoke --restart-editor --timeout-seconds 900 --json`
 - `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-editor-inspect --asset /Game/CodexAutomationAuthoring/NiagaraLiveStateless_20260527125941/NS_LiveStateless_20260527125941 --restart-editor --timeout-seconds 900 --json`
 - `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- crash-status --json`
 - `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-production-audit --json`
-- `dotnet build C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release`
-- `dotnet run --no-build --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-production-audit --json`
-- `dotnet run --no-build --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-editor-inspect --asset ... --restart-editor --timeout-seconds 900 --json`
-- `dotnet run --no-build --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- crash-status --json`
+- `dotnet build <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release`
+- `dotnet run --no-build --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-production-audit --json`
+- `dotnet run --no-build --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-editor-inspect --asset ... --restart-editor --timeout-seconds 900 --json`
+- `dotnet run --no-build --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- crash-status --json`
 - `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- author-static-mesh --path /Game/CodexAutomationAuthoring/UefnExportFinal_20260527224821/SM_UefnExportFinal_20260527224821 --sides 8 --radius 80 --height 120 --replace-existing`
 - `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- validate --asset /Game/CodexAutomationAuthoring/UefnExportFinal_20260527224821/SM_UefnExportFinal_20260527224821 --json`
 - `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- observe --asset /Game/CodexAutomationAuthoring/UefnExportFinal_20260527224821/SM_UefnExportFinal_20260527224821 --json`
@@ -77,43 +77,43 @@
 - `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- builddoc-audit --json`
 
 ## Screenshots/reports/evidence paths
-- Final production audit report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5ProductionAudit-20260527171347-d01559a16.json` (`status: passed`, `completion_ready: true`, `production_ready: true`, 9/9 requirements passed).
-- Final visible UE5 inspection report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260527171356-ab2da1c3e.json` (`status: passed`, 7/7 loaded, 7 opened asset editors).
-- Final visible UE5 screenshot: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\Ue5EditorInspect-20260527171356-ab2da1c3e\ue5-editor-viewport.png`.
-- Broad smoke crash audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527123412.json` (`status: passed`).
-- Current focused crash audits: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527125934.json`, `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527130113.json`, `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527130308.json`, `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527130437.json`, `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527130639.json`, `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527130817.json`, `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527130903.json`, `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527131051.json` (`status: passed`).
+- Final production audit report: `<REPO_ROOT>\.codexuefn\reports\Ue5ProductionAudit-20260527171347-d01559a16.json` (`status: passed`, `completion_ready: true`, `production_ready: true`, 9/9 requirements passed).
+- Final visible UE5 inspection report: `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260527171356-ab2da1c3e.json` (`status: passed`, 7/7 loaded, 7 opened asset editors).
+- Final visible UE5 screenshot: `<REPO_ROOT>\.codexuefn\observations\Ue5EditorInspect-20260527171356-ab2da1c3e\ue5-editor-viewport.png`.
+- Broad smoke crash audit: `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527123412.json` (`status: passed`).
+- Current focused crash audits: `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527125934.json`, `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527130113.json`, `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527130308.json`, `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527130437.json`, `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527130639.json`, `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527130817.json`, `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527130903.json`, `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527131051.json` (`status: passed`).
 - Workflow-specific report paths are tracked in `01` through `08` in this directory.
-- Post-exit-fix broad rerun crash audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527143932.json` (`status: failed`, context `Fresh validation failed for authored asset: /Game/CodexAutomationAuthoring/WBP_CodexSmoke`, baseline/current crash dump count `0`).
-- Widget manual validation after the failed broad run: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Validate-20260527185750-5043b8347.json` (`status: passed`, `ready: true`).
-- Focused widget retry validation report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Validate-20260527185903-210e506d5.json` (`status: passed`, `ready: true`).
-- Focused widget retry visual report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorObserve-20260527185913-9e24dd39f.json` (`status: observation_bundle_ready`, 5 rendered images, runtime navigation checked).
-- Focused widget retry crash audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527145843.json` (`status: passed`, baseline/current crash dump count `0`).
-- Abnormal broad post-retry runner log: `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\AaaBroadSmokePostRetry-20260527150253.log`; no matching exit file or smoke crash audit was written.
-- Last report before abnormal runner stop: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Observe-20260527191303-b5440591c.json` (`status: observation_bundle_ready`, 13 rendered images).
-- Direct USDZ observe retry report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Observe-20260527191553-466bb4a0d.json` (`exit 0`).
-- Crash-status after abnormal runner stop: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260527191441-2ff30a750.json` (`status: passed`).
-- Supervised broad transient-failure crash audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527151758.json` (`status: failed`, context `exit code -1073741502`, baseline/current crash dump count `0`).
-- Focused retry-helper validation reports: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Validate-20260527192256-f9c5b6a06.json`, `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorObserve-20260527192305-2e41b182d.json`, `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527152241.json` (`status: passed`, wrapper exit `0`).
-- Latest supervised broad retry crash audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\RealSmokeCrashAudit-20260527152424.json` (`status: passed`, context `completed`, baseline/current crash dump count `0`).
-- Latest supervised broad retry logs: `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\AaaBroadSmokeSupervisedRetry-20260527152424.out.log`, `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\AaaBroadSmokeSupervisedRetry-20260527152424.err.log`, `C:\Users\user\Desktop\UnrealTools\.codexuefn\logs\AaaBroadSmokeSupervisedRetry-20260527152424.exit` (`0`; stderr empty).
-- Latest representative end-to-end reports: widget `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorObserve-20260527194037-9600831f0.json`, Control Rig `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Observe-20260527194219-16040917d.json`, Niagara `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Observe-20260527194125-5ce105b51.json`, ORM/WPO material `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorObserve-20260527194810-705e5c293.json`, skeletal animation `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\LiveEditorObserve-20260527194006-8647248fe.json`.
-- Negative empty Niagara visible-inspection report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260527212449-d15423b39.json` (`status: failed`, issue `ue5.inspect.niagara_native_visual_evidence_empty`).
-- Positive non-empty Niagara visible-inspection report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260527212525-b7d6d31c5.json` (`status: passed`, native evidence rendered with emitter `1`, renderer `1`, material `1`, spawn rate `60`, valid fixed bounds).
-- Positive native Niagara evidence image: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\Ue5EditorInspect-20260527212525-b7d6d31c5\_Game_CodexAutomationAuthoring_NiagaraLiveStateless_20260527125941_NS_LiveStateless_20260527125941_niagara_system_summary.png`.
-- Final crash-status report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260527212602-05e290037.json` (`status: passed`).
-- Final production audit report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5ProductionAudit-20260527212602-72563b098.json` (`status: passed`, `completion_ready: true`, `production_ready: true`, 9/9 requirements passed).
-- Bright Niagara actual-visual reports: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260528015207-8574dfc52.json`, `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260528015259-f8282bb43.json`, and `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260528015330-47297f60a.json` (`status: passed`, 3 useful frames, 2 motion pairs).
-- Final release production audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5ProductionAudit-20260528020833-b77e32f4c.json` (`status: passed`, `completion_ready: true`, `production_ready: true`, 9/9 requirements passed).
-- Final visible UE5 inspection report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260528020114-b0db75778.json` (`status: passed`, 9/9 representative assets loaded).
-- Final visible UE5 screenshot: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\Ue5EditorInspect-20260528020114-b0db75778\ue5-editor-viewport.png`.
-- Final clean crash-status: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260528020841-9d3a7cdd4.json` (`status: passed`).
-- Final export-only packet: `C:\Users\user\Desktop\UnrealTools\.codexuefn\packets\20260528024950-e2a92cf61.json`.
-- Final export-only execution report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\ExecuteExport-20260528024950-e2a92cf61.json` (`status: completed`).
-- Final export-only audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\UefnExportAudit-20260528030108-647cf1608.json` (`status: passed`, `completion_ready: true`, `production_ready: true`, `issue_count: 0`, `warning_count: 0`).
-- Final broad current hash-backed UEFN export audit: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\UefnExportAudit-20260528030103-ba7ae3a7d.json` (`status: passed`, selected 16/44 current packets, 33/33 files passed, 0 issues, 15 non-blocking historical approval-expiry warnings).
-- Final export-only visual report: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Observe-20260528024848-8fd6cef97.json` (`status: observation_bundle_ready`, 14 rendered visual images).
-- Final export-only representative visual viewed in Codex: `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\20260528024848-cee00c485\_Game_CodexAutomationAuthoring_UefnExportFinal_20260527224821_SM_UefnExportFinal_20260527224821_three_quarter.png`.
-- Final BuildDoc audit after export-only scope correction: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\BuildDocAudit-20260528030116-3651fa97b.json` (`status: passed`, `completion_ready: true`).
+- Post-exit-fix broad rerun crash audit: `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527143932.json` (`status: failed`, context `Fresh validation failed for authored asset: /Game/CodexAutomationAuthoring/WBP_CodexSmoke`, baseline/current crash dump count `0`).
+- Widget manual validation after the failed broad run: `<REPO_ROOT>\.codexuefn\reports\Validate-20260527185750-5043b8347.json` (`status: passed`, `ready: true`).
+- Focused widget retry validation report: `<REPO_ROOT>\.codexuefn\reports\Validate-20260527185903-210e506d5.json` (`status: passed`, `ready: true`).
+- Focused widget retry visual report: `<REPO_ROOT>\.codexuefn\reports\LiveEditorObserve-20260527185913-9e24dd39f.json` (`status: observation_bundle_ready`, 5 rendered images, runtime navigation checked).
+- Focused widget retry crash audit: `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527145843.json` (`status: passed`, baseline/current crash dump count `0`).
+- Abnormal broad post-retry runner log: `<REPO_ROOT>\.codexuefn\logs\AaaBroadSmokePostRetry-20260527150253.log`; no matching exit file or smoke crash audit was written.
+- Last report before abnormal runner stop: `<REPO_ROOT>\.codexuefn\reports\Observe-20260527191303-b5440591c.json` (`status: observation_bundle_ready`, 13 rendered images).
+- Direct USDZ observe retry report: `<REPO_ROOT>\.codexuefn\reports\Observe-20260527191553-466bb4a0d.json` (`exit 0`).
+- Crash-status after abnormal runner stop: `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260527191441-2ff30a750.json` (`status: passed`).
+- Supervised broad transient-failure crash audit: `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527151758.json` (`status: failed`, context `exit code -1073741502`, baseline/current crash dump count `0`).
+- Focused retry-helper validation reports: `<REPO_ROOT>\.codexuefn\reports\Validate-20260527192256-f9c5b6a06.json`, `<REPO_ROOT>\.codexuefn\reports\LiveEditorObserve-20260527192305-2e41b182d.json`, `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527152241.json` (`status: passed`, wrapper exit `0`).
+- Latest supervised broad retry crash audit: `<REPO_ROOT>\.codexuefn\reports\RealSmokeCrashAudit-20260527152424.json` (`status: passed`, context `completed`, baseline/current crash dump count `0`).
+- Latest supervised broad retry logs: `<REPO_ROOT>\.codexuefn\logs\AaaBroadSmokeSupervisedRetry-20260527152424.out.log`, `<REPO_ROOT>\.codexuefn\logs\AaaBroadSmokeSupervisedRetry-20260527152424.err.log`, `<REPO_ROOT>\.codexuefn\logs\AaaBroadSmokeSupervisedRetry-20260527152424.exit` (`0`; stderr empty).
+- Latest representative end-to-end reports: widget `<REPO_ROOT>\.codexuefn\reports\LiveEditorObserve-20260527194037-9600831f0.json`, Control Rig `<REPO_ROOT>\.codexuefn\reports\Observe-20260527194219-16040917d.json`, Niagara `<REPO_ROOT>\.codexuefn\reports\Observe-20260527194125-5ce105b51.json`, ORM/WPO material `<REPO_ROOT>\.codexuefn\reports\LiveEditorObserve-20260527194810-705e5c293.json`, skeletal animation `<REPO_ROOT>\.codexuefn\reports\LiveEditorObserve-20260527194006-8647248fe.json`.
+- Negative empty Niagara visible-inspection report: `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260527212449-d15423b39.json` (`status: failed`, issue `ue5.inspect.niagara_native_visual_evidence_empty`).
+- Positive non-empty Niagara visible-inspection report: `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260527212525-b7d6d31c5.json` (`status: passed`, native evidence rendered with emitter `1`, renderer `1`, material `1`, spawn rate `60`, valid fixed bounds).
+- Positive native Niagara evidence image: `<REPO_ROOT>\.codexuefn\observations\Ue5EditorInspect-20260527212525-b7d6d31c5\_Game_CodexAutomationAuthoring_NiagaraLiveStateless_20260527125941_NS_LiveStateless_20260527125941_niagara_system_summary.png`.
+- Final crash-status report: `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260527212602-05e290037.json` (`status: passed`).
+- Final production audit report: `<REPO_ROOT>\.codexuefn\reports\Ue5ProductionAudit-20260527212602-72563b098.json` (`status: passed`, `completion_ready: true`, `production_ready: true`, 9/9 requirements passed).
+- Bright Niagara actual-visual reports: `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260528015207-8574dfc52.json`, `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260528015259-f8282bb43.json`, and `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260528015330-47297f60a.json` (`status: passed`, 3 useful frames, 2 motion pairs).
+- Final release production audit: `<REPO_ROOT>\.codexuefn\reports\Ue5ProductionAudit-20260528020833-b77e32f4c.json` (`status: passed`, `completion_ready: true`, `production_ready: true`, 9/9 requirements passed).
+- Final visible UE5 inspection report: `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260528020114-b0db75778.json` (`status: passed`, 9/9 representative assets loaded).
+- Final visible UE5 screenshot: `<REPO_ROOT>\.codexuefn\observations\Ue5EditorInspect-20260528020114-b0db75778\ue5-editor-viewport.png`.
+- Final clean crash-status: `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260528020841-9d3a7cdd4.json` (`status: passed`).
+- Final export-only packet: `<REPO_ROOT>\.codexuefn\packets\20260528024950-e2a92cf61.json`.
+- Final export-only execution report: `<REPO_ROOT>\.codexuefn\reports\ExecuteExport-20260528024950-e2a92cf61.json` (`status: completed`).
+- Final export-only audit: `<REPO_ROOT>\.codexuefn\reports\UefnExportAudit-20260528030108-647cf1608.json` (`status: passed`, `completion_ready: true`, `production_ready: true`, `issue_count: 0`, `warning_count: 0`).
+- Final broad current hash-backed UEFN export audit: `<REPO_ROOT>\.codexuefn\reports\UefnExportAudit-20260528030103-ba7ae3a7d.json` (`status: passed`, selected 16/44 current packets, 33/33 files passed, 0 issues, 15 non-blocking historical approval-expiry warnings).
+- Final export-only visual report: `<REPO_ROOT>\.codexuefn\reports\Observe-20260528024848-8fd6cef97.json` (`status: observation_bundle_ready`, 14 rendered visual images).
+- Final export-only representative visual viewed in Codex: `<REPO_ROOT>\.codexuefn\observations\20260528024848-cee00c485\_Game_CodexAutomationAuthoring_UefnExportFinal_20260527224821_SM_UefnExportFinal_20260527224821_three_quarter.png`.
+- Final BuildDoc audit after export-only scope correction: `<REPO_ROOT>\.codexuefn\reports\BuildDocAudit-20260528030116-3651fa97b.json` (`status: passed`, `completion_ready: true`).
 
 ## Failures/blockers
 - No current end-to-end blocker after the focused widget retry gate passed.

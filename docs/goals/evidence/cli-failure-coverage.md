@@ -103,7 +103,7 @@ Recorded output:
 ```text
 Determining projects to restore...
   All projects are up-to-date for restore.
-  CodexUefnTools.Cli -> C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\bin\Release\net9.0\CodexUefnTools.Cli.dll
+  CodexUefnTools.Cli -> <REPO_ROOT>\src\CodexUefnTools.Cli\bin\Release\net9.0\CodexUefnTools.Cli.dll
 
 Build succeeded.
     0 Warning(s)
@@ -127,7 +127,7 @@ Recorded output:
 ```text
 Determining projects to restore...
   All projects are up-to-date for restore.
-  CodexUefnTools.Cli -> C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\bin\Release\net9.0\CodexUefnTools.Cli.dll
+  CodexUefnTools.Cli -> <REPO_ROOT>\src\CodexUefnTools.Cli\bin\Release\net9.0\CodexUefnTools.Cli.dll
 
 Build succeeded.
     0 Warning(s)

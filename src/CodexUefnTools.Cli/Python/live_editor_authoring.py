@@ -48,13 +48,359 @@ def set_editor_property_any(obj, names, value):
 
 
 def material_property(enum_name):
+    aliases = {
+        "basecolor": "MP_BASE_COLOR",
+        "base_color": "MP_BASE_COLOR",
+        "base color": "MP_BASE_COLOR",
+        "roughness": "MP_ROUGHNESS",
+        "metallic": "MP_METALLIC",
+        "normal": "MP_NORMAL",
+        "emissivecolor": "MP_EMISSIVE_COLOR",
+        "emissive_color": "MP_EMISSIVE_COLOR",
+        "emissive color": "MP_EMISSIVE_COLOR",
+        "opacity": "MP_OPACITY",
+        "opacitymask": "MP_OPACITY_MASK",
+        "opacity_mask": "MP_OPACITY_MASK",
+        "opacity mask": "MP_OPACITY_MASK",
+        "worldpositionoffset": "MP_WORLD_POSITION_OFFSET",
+        "world_position_offset": "MP_WORLD_POSITION_OFFSET",
+        "world position offset": "MP_WORLD_POSITION_OFFSET",
+        "ambientocclusion": "MP_AMBIENT_OCCLUSION",
+        "ambient_occlusion": "MP_AMBIENT_OCCLUSION",
+        "ambient occlusion": "MP_AMBIENT_OCCLUSION",
+        "materialattributes": "MP_MATERIAL_ATTRIBUTES",
+        "material_attributes": "MP_MATERIAL_ATTRIBUTES",
+        "material attributes": "MP_MATERIAL_ATTRIBUTES",
+    }
+    normalized = str(enum_name).strip()
+    alias = aliases.get(normalized.replace(" ", "").replace("-", "_").lower()) or aliases.get(normalized.lower())
+    if alias:
+        enum_name = alias
     candidates = [enum_name]
     if not enum_name.startswith("MP_"):
         candidates.append("MP_" + enum_name)
+        candidates.append("MP_" + enum_name.upper())
     for candidate in candidates:
         if hasattr(unreal.MaterialProperty, candidate):
             return getattr(unreal.MaterialProperty, candidate)
     raise RuntimeError(f"MaterialProperty enum not found: {enum_name}")
+
+
+def enum_value(enum_class, value):
+    if not isinstance(value, str):
+        return value
+    candidates = [
+        value,
+        value.upper(),
+        value.replace("-", "_"),
+        value.replace("-", "_").upper(),
+    ]
+    for candidate in candidates:
+        if hasattr(enum_class, candidate):
+            return getattr(enum_class, candidate)
+    raise RuntimeError(f"{enum_class.__name__} enum not found: {value}")
+
+
+def expression_class(type_name):
+    if not isinstance(type_name, str) or not type_name.strip():
+        raise RuntimeError("material graph node type must be a non-empty string")
+    aliases = {
+        "abs": "MaterialExpressionAbs",
+        "add": "MaterialExpressionAdd",
+        "append": "MaterialExpressionAppendVector",
+        "appendvector": "MaterialExpressionAppendVector",
+        "clamp": "MaterialExpressionClamp",
+        "componentmask": "MaterialExpressionComponentMask",
+        "constant": "MaterialExpressionConstant",
+        "constant2": "MaterialExpressionConstant2Vector",
+        "constant2vector": "MaterialExpressionConstant2Vector",
+        "constant3": "MaterialExpressionConstant3Vector",
+        "constant3vector": "MaterialExpressionConstant3Vector",
+        "constant4": "MaterialExpressionConstant4Vector",
+        "constant4vector": "MaterialExpressionConstant4Vector",
+        "cosine": "MaterialExpressionCosine",
+        "custom": "MaterialExpressionCustom",
+        "divide": "MaterialExpressionDivide",
+        "dot": "MaterialExpressionDotProduct",
+        "dotproduct": "MaterialExpressionDotProduct",
+        "floor": "MaterialExpressionFloor",
+        "frac": "MaterialExpressionFrac",
+        "functioncall": "MaterialExpressionMaterialFunctionCall",
+        "if": "MaterialExpressionIf",
+        "lerp": "MaterialExpressionLinearInterpolate",
+        "linearinterpolate": "MaterialExpressionLinearInterpolate",
+        "materialfunctioncall": "MaterialExpressionMaterialFunctionCall",
+        "multiply": "MaterialExpressionMultiply",
+        "noise": "MaterialExpressionNoise",
+        "oneminus": "MaterialExpressionOneMinus",
+        "panner": "MaterialExpressionPanner",
+        "power": "MaterialExpressionPower",
+        "scalarparameter": "MaterialExpressionScalarParameter",
+        "sine": "MaterialExpressionSine",
+        "smoothstep": "MaterialExpressionSmoothStep",
+        "step": "MaterialExpressionStep",
+        "subtract": "MaterialExpressionSubtract",
+        "texcoord": "MaterialExpressionTextureCoordinate",
+        "texturecoordinate": "MaterialExpressionTextureCoordinate",
+        "texturesample": "MaterialExpressionTextureSample",
+        "texturesampleparameter2d": "MaterialExpressionTextureSampleParameter2D",
+        "time": "MaterialExpressionTime",
+        "transformposition": "MaterialExpressionTransformPosition",
+        "vertexnormalws": "MaterialExpressionVertexNormalWS",
+        "vectorparameter": "MaterialExpressionVectorParameter",
+        "worldposition": "MaterialExpressionWorldPosition",
+    }
+    normalized = type_name.strip()
+    class_name = normalized if normalized.startswith("MaterialExpression") else aliases.get(
+        normalized.replace("_", "").replace("-", "").replace(" ", "").lower(),
+        "MaterialExpression" + normalized)
+    cls = getattr(unreal, class_name, None)
+    if cls is None:
+        raise RuntimeError(f"unknown material expression node type: {type_name}")
+    return cls, class_name
+
+
+def normalize_graph_token(value):
+    return "".join(ch for ch in str(value or "").strip().lower() if ch.isalnum())
+
+
+def is_material_attribute_layers_type(type_name):
+    return normalize_graph_token(type_name) in (
+        "materialattributelayers",
+        "materialexpressionmaterialattributelayers",
+        "layerstack",
+        "materiallayerstack",
+    )
+
+
+def graph_requires_cpp_bridge(graph):
+    if not isinstance(graph, dict):
+        return False
+    for node in graph.get("nodes") or []:
+        if isinstance(node, dict) and is_material_attribute_layers_type(node.get("type")):
+            return True
+    return False
+
+
+def linear_color(value):
+    if not isinstance(value, list):
+        raise RuntimeError("expected color array")
+    values = list(value)
+    while len(values) < 4:
+        values.append(1.0)
+    return unreal.LinearColor(float(values[0]), float(values[1]), float(values[2]), float(values[3]))
+
+
+def vector4(value):
+    values = list(value)
+    while len(values) < 4:
+        values.append(0.0)
+    return unreal.Vector4(float(values[0]), float(values[1]), float(values[2]), float(values[3]))
+
+
+def apply_material_settings(material, op, graph):
+    blend_mode = op.get("blend_mode") or (graph.get("material") or {}).get("blend_mode")
+    if blend_mode:
+        set_editor_property_any(material, ["blend_mode"], enum_value(unreal.BlendMode, "BLEND_" + str(blend_mode).replace("-", "_").upper()))
+    shading_model = op.get("shading_model") or (graph.get("material") or {}).get("shading_model")
+    if shading_model:
+        normalized = str(shading_model).replace("-", "_").upper()
+        if normalized in ("DEFAULT_LIT", "LIT"):
+            normalized = "MSM_DEFAULT_LIT"
+        elif normalized == "UNLIT":
+            normalized = "MSM_UNLIT"
+        set_editor_property_any(material, ["shading_model"], enum_value(unreal.MaterialShadingModel, normalized))
+    material_settings = graph.get("material") or {}
+    if material_settings.get("use_material_attributes"):
+        set_editor_property_any(material, ["use_material_attributes", "b_use_material_attributes"], True)
+
+
+def set_expression_property(expr, class_name, name, value):
+    prop = str(name)
+    normalized = prop.replace("-", "_").lower()
+    if normalized in ("parameter", "parameter_name"):
+        set_editor_property_any(expr, ["parameter_name"], str(value))
+        return "parameter_name"
+    if normalized in ("desc", "description"):
+        set_editor_property_any(expr, ["desc"], str(value))
+        return "desc"
+    if normalized in ("texture", "texture_path"):
+        texture = unreal.load_asset(str(value))
+        if texture is None:
+            raise RuntimeError(f"texture property could not be loaded: {value}")
+        set_editor_property_any(expr, ["texture"], texture)
+        return "texture"
+    if normalized in ("function", "material_function", "function_path"):
+        function = unreal.load_asset(str(value))
+        if function is None:
+            raise RuntimeError(f"material function property could not be loaded: {value}")
+        if hasattr(expr, "set_material_function"):
+            ok = expr.set_material_function(function)
+            if ok is False:
+                raise RuntimeError(f"failed to set material function: {value}")
+            return "material_function"
+        set_editor_property_any(expr, ["material_function"], function)
+        return "material_function"
+    if normalized == "output_type":
+        enum_class = getattr(unreal, "CustomMaterialOutputType", None)
+        if enum_class is None:
+            raise RuntimeError("CustomMaterialOutputType enum is not available")
+        text = str(value)
+        if not text.upper().startswith("CMOT_"):
+            text = "CMOT_" + text.upper().replace("FLOAT", "FLOAT")
+        set_editor_property_any(expr, ["output_type"], enum_value(enum_class, text))
+        return "output_type"
+    if normalized in ("default", "default_value", "value", "constant"):
+        if "ScalarParameter" in class_name:
+            set_editor_property_any(expr, ["default_value"], float(value))
+            return "default_value"
+        if "VectorParameter" in class_name:
+            set_editor_property_any(expr, ["default_value"], linear_color(value))
+            return "default_value"
+        if class_name.endswith("Constant"):
+            set_editor_property_any(expr, ["r"], float(value[0] if isinstance(value, list) else value))
+            return "r"
+        if "Constant2Vector" in class_name:
+            set_editor_property_any(expr, ["r"], float(value[0]))
+            set_editor_property_any(expr, ["g"], float(value[1]))
+            return "r,g"
+        if "Constant3Vector" in class_name or "Constant4Vector" in class_name:
+            set_editor_property_any(expr, ["constant"], linear_color(value))
+            return "constant"
+    if normalized in ("code", "input_name", "output_name"):
+        set_editor_property_any(expr, [normalized], str(value))
+        return normalized
+    if isinstance(value, bool):
+        set_editor_property_any(expr, [prop, normalized], value)
+        return prop
+    if isinstance(value, (int, float)):
+        set_editor_property_any(expr, [prop, normalized], float(value))
+        return prop
+    if isinstance(value, str):
+        set_editor_property_any(expr, [prop, normalized], value)
+        return prop
+    if isinstance(value, list) and len(value) in (3, 4):
+        set_editor_property_any(expr, [prop, normalized], linear_color(value))
+        return prop
+    raise RuntimeError(f"unsupported property value for {prop}")
+
+
+def create_material_graph(op):
+    graph = op.get("graph")
+    if not isinstance(graph, dict):
+        raise RuntimeError("create_material graph must be an object")
+    if graph_requires_cpp_bridge(graph):
+        raise RuntimeError("material layer-stack graph authoring requires the live editor C++ bridge")
+    nodes = graph.get("nodes")
+    if not isinstance(nodes, list) or not nodes:
+        raise RuntimeError("material graph requires a non-empty nodes array")
+
+    asset_path = op["asset_path"]
+    folder, name = asset_folder_and_name(asset_path)
+    replace_existing = bool(op.get("replace_existing", False))
+    if unreal.EditorAssetLibrary.does_asset_exist(asset_path):
+        if not replace_existing:
+            raise RuntimeError(f"asset already exists: {asset_path}")
+        if not unreal.EditorAssetLibrary.delete_asset(asset_path):
+            raise RuntimeError(f"failed to delete existing asset: {asset_path}")
+
+    tools = unreal.AssetToolsHelpers.get_asset_tools()
+    material = tools.create_asset(name, folder, unreal.Material, unreal.MaterialFactoryNew())
+    if material is None:
+        raise RuntimeError(f"failed to create material: {asset_path}")
+
+    apply_material_settings(material, op, graph)
+
+    node_lookup = {}
+    node_records = []
+    for index, node in enumerate(nodes):
+        if not isinstance(node, dict):
+            raise RuntimeError("material graph nodes must be objects")
+        node_id = str(node.get("id") or "").strip()
+        if not node_id:
+            raise RuntimeError("material graph node id is required")
+        if node_id in node_lookup:
+            raise RuntimeError(f"duplicate material graph node id: {node_id}")
+        cls, class_name = expression_class(node.get("type"))
+        x = int(node.get("x", -400 + (index % 4) * 260))
+        y = int(node.get("y", (index // 4) * 180))
+        expr = unreal.MaterialEditingLibrary.create_material_expression(material, cls, x, y)
+        if expr is None:
+            raise RuntimeError(f"failed to create material graph node '{node_id}' of type {node.get('type')}")
+        node_lookup[node_id] = expr
+
+        applied = []
+        properties = {}
+        if isinstance(node.get("properties"), dict):
+            properties.update(node.get("properties"))
+        for convenience in ("parameter", "parameter_name", "default", "default_value", "value", "texture", "function", "material_function", "code", "output_type", "desc"):
+            if convenience in node:
+                properties[convenience] = node[convenience]
+        for prop_name, prop_value in properties.items():
+            applied.append(set_expression_property(expr, class_name, prop_name, prop_value))
+        node_records.append({
+            "id": node_id,
+            "type": node.get("type"),
+            "class": class_name,
+            "editor_x": x,
+            "editor_y": y,
+            "properties_applied": applied,
+        })
+
+    connection_records = []
+    for edge in graph.get("connections") or graph.get("edges") or []:
+        if not isinstance(edge, dict):
+            raise RuntimeError("material graph connections must be objects")
+        from_id = str(edge.get("from") or "").strip()
+        to_id = str(edge.get("to") or "").strip()
+        input_name = str(edge.get("input") or "").strip()
+        output_name = str(edge.get("output") or "")
+        if from_id not in node_lookup:
+            raise RuntimeError(f"material graph connection references unknown from node: {from_id}")
+        if not input_name:
+            raise RuntimeError(f"material graph connection from '{from_id}' to '{to_id}' requires input")
+        from_expr = node_lookup[from_id]
+        if to_id.lower() == "root":
+            connected = unreal.MaterialEditingLibrary.connect_material_property(
+                from_expr, output_name, material_property(input_name))
+        else:
+            if to_id not in node_lookup:
+                raise RuntimeError(f"material graph connection references unknown to node: {to_id}")
+            connected = unreal.MaterialEditingLibrary.connect_material_expressions(
+                from_expr, output_name, node_lookup[to_id], input_name)
+        if connected is False:
+            raise RuntimeError(f"failed to connect material graph edge {from_id}.{output_name} -> {to_id}.{input_name}")
+        connection_records.append({
+            "from": from_id,
+            "output": output_name,
+            "to": to_id,
+            "input": input_name,
+        })
+
+    try:
+        unreal.MaterialEditingLibrary.layout_material_expressions(material)
+    except Exception:
+        pass
+    try:
+        unreal.MaterialEditingLibrary.recompile_material(material)
+    except Exception:
+        pass
+    try:
+        material.post_edit_change()
+    except Exception:
+        pass
+    save_asset(asset_path, material)
+    return {
+        "operation": "create_material",
+        "mode": "material_graph",
+        "asset_path": asset_path,
+        "class": material.get_class().get_name(),
+        "node_count": len(node_records),
+        "connection_count": len(connection_records),
+        "nodes": node_records,
+        "connections": connection_records,
+        "runtime": "live_unreal_editor_python_graph",
+    }
 
 
 def save_asset(asset_path, asset):
@@ -72,6 +418,8 @@ def save_asset(asset_path, asset):
 
 
 def create_material(op):
+    if op.get("graph") is not None:
+        return create_material_graph(op)
     if op.get("base_color_texture") or op.get("normal_texture") or op.get("orm_texture") or op.get("emissive_color") or op.get("opacity") is not None or op.get("opacity_mask") is not None or op.get("blend_mode") or op.get("world_position_offset"):
         raise RuntimeError("advanced material authoring requires the CodexAssetAutomation live editor C++ bridge")
     asset_path = op["asset_path"]
@@ -206,15 +554,21 @@ def create_material_instance(op):
 
 
 def main():
+    with open(REQUEST_PATH, "r", encoding="utf-8") as handle:
+        request = json.load(handle)
     bridge = getattr(unreal, "CodexAssetAutomationBPLibrary", None)
-    if bridge is not None and hasattr(bridge, "run_live_editor_authoring_request"):
+    contains_python_graph = any(
+        isinstance(op, dict)
+        and op.get("operation") == "create_material"
+        and op.get("graph") is not None
+        and not graph_requires_cpp_bridge(op.get("graph"))
+        for op in request.get("operations", []))
+    if not contains_python_graph and bridge is not None and hasattr(bridge, "run_live_editor_authoring_request"):
         ok = bool(bridge.run_live_editor_authoring_request(REQUEST_PATH, REPORT_PATH))
         if not ok:
             raise SystemExit(1)
         return
 
-    with open(REQUEST_PATH, "r", encoding="utf-8") as handle:
-        request = json.load(handle)
     report = {
         "schemaVersion": "1.0.0",
         "tool": "CodexUefnTools.Cli",

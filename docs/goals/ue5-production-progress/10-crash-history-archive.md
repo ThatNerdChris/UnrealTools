@@ -25,8 +25,8 @@
 - Final export-only UEFN closeout also has clean crash evidence: `CrashStatus-20260528030113-5fc82c745.json` passed after the selector fix, explicit export audit, and broad current hash-backed export audit.
 
 ## Files/assets changed
-- `C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\Program.cs`
-- `C:\Users\user\Desktop\UnrealTools\docs\goals\ue5-production-progress\10-crash-history-archive.md`
+- `<REPO_ROOT>\src\CodexUefnTools.Cli\Program.cs`
+- `<REPO_ROOT>\docs\goals\ue5-production-progress\10-crash-history-archive.md`
 
 ## Tests or commands run
 - `git status --short`
@@ -58,9 +58,9 @@
 - `dotnet run --project .\src\CodexUefnTools.Cli -c Release --no-build -- crash-status --json`
 - `Get-CimInstance Win32_Process -Filter "name='CrashReportClientEditor.exe'" | Select-Object ProcessId,Name,CommandLine`
 - `Stop-Process -Id 20792 -Force`
-- `dotnet run --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- archive-crashes --json`
-- `dotnet run --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- crash-status --json`
-- `dotnet run --no-build --project C:\Users\user\Desktop\UnrealTools\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- crash-status --json`
+- `dotnet run --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- archive-crashes --json`
+- `dotnet run --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -- crash-status --json`
+- `dotnet run --no-build --project <REPO_ROOT>\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- crash-status --json`
 - `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- ue5-editor-inspect --asset ... --timeout-seconds 900 --json`
 - `Start-Sleep -Seconds 20; Get-Process | Where-Object { $_.ProcessName -like '*Unreal*' -or $_.ProcessName -like '*Crash*' -or $_.ProcessName -like '*dotnet*' } | Select-Object ProcessName,Id,Path`
 - `dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- crash-status --json`
@@ -76,40 +76,40 @@
 - Post-archive crash status inspection: status `passed`, no real Unreal crash dump directories under active roots.
 
 ## Screenshots/reports/evidence paths
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260527180238-82894e222.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashArchive-20260527180650-8ce20ca2b.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashArchive-20260527180709-6adfe4a6b.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\crash-archive\20260527180709-6adfe4a6b\manifest.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260527180724-0eecb4cfb.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashArchiveRestore-20260527180733-ded8259e1.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260527195412-6b8a424b9.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260527200942-2052c66f4.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashArchive-20260527201041-1414803c8.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\crash-archive\20260527201041-1414803c8\manifest.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashArchive-20260527201331-d25022fd4.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\crash-archive\20260527201331-d25022fd4\manifest.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260527201405-cd1239f6d.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260527202928-69049ee07.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashArchive-20260527203008-125434310.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\crash-archive\20260527203008-125434310\manifest.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260527203011-b213c472f.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260527203033-576aba56f.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\Ue5EditorInspect-20260527203033-576aba56f\ue5-editor-viewport.png`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260527203106-97c93a918.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashArchive-20260527203259-94c9e2505.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\crash-archive\20260527203259-94c9e2505\manifest.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260527203303-bfa80f5e1.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5EditorInspect-20260527203326-841edfaaf.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\observations\Ue5EditorInspect-20260527203326-841edfaaf\ue5-editor-viewport.png`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260527203421-6c77f13d0.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\Ue5ProductionAudit-20260527203430-a6cd821ca.json`
-- `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260527203435-a720c7ec6.json`
-- Failed archive while crash reporter still held the minidumps: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashArchive-20260528015620-267fa5543.json`.
-- Successful D3D11 crash archive: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashArchive-20260528015739-8cd5fc35a.json`.
-- D3D11 crash archive manifest: `C:\Users\user\Desktop\UnrealTools\.codexuefn\crash-archive\20260528015739-8cd5fc35a\manifest.json`.
-- Clean post-archive crash-status: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260528015743-71da4c335.json`.
-- Final clean crash-status: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260528020841-9d3a7cdd4.json`.
-- Final export-only closeout crash-status: `C:\Users\user\Desktop\UnrealTools\.codexuefn\reports\CrashStatus-20260528030113-5fc82c745.json` (`status: passed`).
+- `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260527180238-82894e222.json`
+- `<REPO_ROOT>\.codexuefn\reports\CrashArchive-20260527180650-8ce20ca2b.json`
+- `<REPO_ROOT>\.codexuefn\reports\CrashArchive-20260527180709-6adfe4a6b.json`
+- `<REPO_ROOT>\.codexuefn\crash-archive\20260527180709-6adfe4a6b\manifest.json`
+- `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260527180724-0eecb4cfb.json`
+- `<REPO_ROOT>\.codexuefn\reports\CrashArchiveRestore-20260527180733-ded8259e1.json`
+- `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260527195412-6b8a424b9.json`
+- `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260527200942-2052c66f4.json`
+- `<REPO_ROOT>\.codexuefn\reports\CrashArchive-20260527201041-1414803c8.json`
+- `<REPO_ROOT>\.codexuefn\crash-archive\20260527201041-1414803c8\manifest.json`
+- `<REPO_ROOT>\.codexuefn\reports\CrashArchive-20260527201331-d25022fd4.json`
+- `<REPO_ROOT>\.codexuefn\crash-archive\20260527201331-d25022fd4\manifest.json`
+- `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260527201405-cd1239f6d.json`
+- `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260527202928-69049ee07.json`
+- `<REPO_ROOT>\.codexuefn\reports\CrashArchive-20260527203008-125434310.json`
+- `<REPO_ROOT>\.codexuefn\crash-archive\20260527203008-125434310\manifest.json`
+- `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260527203011-b213c472f.json`
+- `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260527203033-576aba56f.json`
+- `<REPO_ROOT>\.codexuefn\observations\Ue5EditorInspect-20260527203033-576aba56f\ue5-editor-viewport.png`
+- `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260527203106-97c93a918.json`
+- `<REPO_ROOT>\.codexuefn\reports\CrashArchive-20260527203259-94c9e2505.json`
+- `<REPO_ROOT>\.codexuefn\crash-archive\20260527203259-94c9e2505\manifest.json`
+- `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260527203303-bfa80f5e1.json`
+- `<REPO_ROOT>\.codexuefn\reports\Ue5EditorInspect-20260527203326-841edfaaf.json`
+- `<REPO_ROOT>\.codexuefn\observations\Ue5EditorInspect-20260527203326-841edfaaf\ue5-editor-viewport.png`
+- `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260527203421-6c77f13d0.json`
+- `<REPO_ROOT>\.codexuefn\reports\Ue5ProductionAudit-20260527203430-a6cd821ca.json`
+- `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260527203435-a720c7ec6.json`
+- Failed archive while crash reporter still held the minidumps: `<REPO_ROOT>\.codexuefn\reports\CrashArchive-20260528015620-267fa5543.json`.
+- Successful D3D11 crash archive: `<REPO_ROOT>\.codexuefn\reports\CrashArchive-20260528015739-8cd5fc35a.json`.
+- D3D11 crash archive manifest: `<REPO_ROOT>\.codexuefn\crash-archive\20260528015739-8cd5fc35a\manifest.json`.
+- Clean post-archive crash-status: `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260528015743-71da4c335.json`.
+- Final clean crash-status: `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260528020841-9d3a7cdd4.json`.
+- Final export-only closeout crash-status: `<REPO_ROOT>\.codexuefn\reports\CrashStatus-20260528030113-5fc82c745.json` (`status: passed`).
 
 ## Failures/blockers
 - Historical crash dump directories are now archived out of active roots, including current UE5 direct `-ExecutePythonScript` crash evidence and older UEFN access violations.

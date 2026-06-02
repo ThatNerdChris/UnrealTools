@@ -55,7 +55,7 @@ Direct UEFN host-export evidence:
 - Plan status: `ready_for_approval`
 - Live override accepted commandlet issue codes: `material_function.validation_status`, `material_function.graph_empty`, `material_function.output_missing`
 - Export report: `.codexuefn/reports/ExecuteExport-20260524194016-d47d3f49a.json`
-- UEFN destination: `C:/Users/user/Documents/Fortnite Projects/UEFN_Test_Here/Content/CodexAutomationAuthoring/MaterialFunctionExport_20260524153945/MF_CodexTint_20260524153945.uasset`
+- UEFN destination: `<UEFN_PROJECT_ROOT>/Content/CodexAutomationAuthoring/MaterialFunctionExport_20260524153945/MF_CodexTint_20260524153945.uasset`
 - Post-export host evidence: `exists=true`, `inside_uefn_content=true`, size `6242`, SHA-256 `10992d1d3b6aebbd78bce8aef32fb7fc9fcfc871809f3c5c602cc61adfd14ee7`
 - UEFN verifier report: `.codexuefn/reports/VerifyUefn-20260524194115-b677488aa.json`
 - Host preflight in verifier: size and SHA-256 matched the export report.

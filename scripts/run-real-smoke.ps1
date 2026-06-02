@@ -3,6 +3,7 @@ param(
     [switch]$IncludeLiveMaterialAuthoring,
     [switch]$IncludeMaterialFunctionGate,
     [switch]$OnlyMaterialFunctionGate,
+    [switch]$OnlyComposableMaterialGraph,
     [switch]$OnlyUefnReadiness,
     [switch]$OnlyUefnReflectionAllExported,
     [switch]$OnlyUefnReflectionCurrentContent,
@@ -2328,6 +2329,195 @@ function Assert-TexturedMaterialValidation {
     }
 }
 
+function New-MaterialGraphFile {
+    param(
+        [string]$Name,
+        [object]$Graph
+    )
+
+    $GraphDir = Join-Path $RepoRoot ".codexuefn\graphs"
+    New-Item -ItemType Directory -Force -Path $GraphDir | Out-Null
+    $GraphPath = Join-Path $GraphDir $Name
+    $Graph | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $GraphPath -Encoding UTF8
+    return $GraphPath
+}
+
+function Assert-CommandOutputContains {
+    param(
+        [string[]]$Output,
+        [string]$ExpectedText,
+        [string]$Context
+    )
+
+    $Joined = ($Output | ForEach-Object { $_.ToString() }) -join "`n"
+    if ($Joined -notmatch [regex]::Escape($ExpectedText)) {
+        throw "$Context did not include expected failure text '$ExpectedText'."
+    }
+}
+
+function Assert-ReportContainsText {
+    param(
+        [string]$ReportPath,
+        [string]$ExpectedText,
+        [string]$Context
+    )
+
+    if (-not (Test-Path -LiteralPath $ReportPath)) {
+        throw "$Context report does not exist: $ReportPath"
+    }
+    $Text = Get-Content -LiteralPath $ReportPath -Raw
+    if ($Text -notmatch [regex]::Escape($ExpectedText)) {
+        throw "$Context report did not include expected text '$ExpectedText': $ReportPath"
+    }
+}
+
+function Get-MaterialValidationAsset {
+    param(
+        [string]$ReportPath
+    )
+
+    $Report = Get-Content $ReportPath -Raw | ConvertFrom-Json
+    if ($Report.status -ne "passed" -or [bool]$Report.unknown_is_pass) {
+        throw "Composable material graph validation did not pass with unknown_is_pass=false: $ReportPath status=$($Report.status)"
+    }
+    $Asset = @($Report.assets | Where-Object { $_.domain -eq "materials" } | Select-Object -First 1)
+    if ($Asset.Count -le 0) {
+        throw "Composable material graph validation did not include a material asset: $ReportPath"
+    }
+    return $Asset[0]
+}
+
+function Assert-MaterialRootInputSource {
+    param(
+        [object]$Domain,
+        [string]$InputName,
+        [string]$ExpectedSourceClass
+    )
+
+    $Input = @($Domain.graph.material_inputs | Where-Object {
+        [string]$_.field -eq $InputName -and [bool]$_.connected
+    } | Select-Object -First 1)
+    if ($Input.Count -le 0) {
+        throw "Composable material graph root input is not connected: input=$InputName"
+    }
+    if ($ExpectedSourceClass -and [string]$Input[0].source_expression_class -ne $ExpectedSourceClass) {
+        throw "Composable material graph root input has unexpected source: input=$InputName expected=$ExpectedSourceClass actual=$($Input[0].source_expression_class)"
+    }
+}
+
+function Assert-ComposableGraphValidation {
+    param(
+        [string]$ReportPath,
+        [string]$Acceptance,
+        [string[]]$ExpectedNodeClasses,
+        [string]$RootInput,
+        [string]$RootSourceClass = ""
+    )
+
+    $Asset = Get-MaterialValidationAsset $ReportPath
+    $Domain = $Asset.domain_report
+    if (-not $Domain -or $Domain.compile_status -ne "passed") {
+        throw "Composable material graph $Acceptance did not compile: $ReportPath compile=$($Domain.compile_status)"
+    }
+    if (-not $Domain.graph -or $Domain.graph.status -ne "extracted") {
+        throw "Composable material graph $Acceptance missing extracted graph evidence: $ReportPath"
+    }
+    if ([int]$Domain.graph.node_count -lt $ExpectedNodeClasses.Count) {
+        throw "Composable material graph $Acceptance has too few nodes: $ReportPath nodes=$($Domain.graph.node_count)"
+    }
+    $Classes = @($Domain.graph.nodes | ForEach-Object { [string]$_.class })
+    foreach ($Class in $ExpectedNodeClasses) {
+        if ($Classes -notcontains $Class) {
+            throw "Composable material graph $Acceptance missing node class ${Class}: $ReportPath classes=$($Classes -join ',')"
+        }
+    }
+    Assert-MaterialRootInputSource $Domain $RootInput $RootSourceClass
+    return $Domain
+}
+
+function Assert-ComposableMaterialObservation {
+    param(
+        [string]$AssetPath
+    )
+
+    $ObservationReport = Invoke-CodexUefnReport @(
+        "observe",
+        "--asset", $AssetPath,
+        "--runtime", "editor",
+        "--timeout-seconds", "900"
+    )
+    Assert-ObservationReport $ObservationReport @("material_graph_summary", "material_preview_thumbnail", "material_preview_scene_render")
+    Assert-LiveMaterialPreviewSceneObservation $ObservationReport
+    return $ObservationReport
+}
+
+function Assert-MaterialFunctionKindValidation {
+    param(
+        [string]$ReportPath,
+        [string]$ExpectedUsage
+    )
+
+    $Report = Get-Content $ReportPath -Raw | ConvertFrom-Json
+    if ($Report.status -ne "passed" -or [bool]$Report.unknown_is_pass) {
+        throw "Material function validation did not pass with unknown_is_pass=false: $ReportPath status=$($Report.status)"
+    }
+    $Asset = @($Report.assets | Where-Object { $_.domain -eq "material_functions" } | Select-Object -First 1)
+    if ($Asset.Count -le 0) {
+        throw "Material function validation did not include a material function asset: $ReportPath"
+    }
+    if ([string]$Asset[0].domain_report.usage -ne $ExpectedUsage) {
+        throw "Material function usage mismatch: $ReportPath expected=$ExpectedUsage actual=$($Asset[0].domain_report.usage)"
+    }
+}
+
+function Assert-LayerStackGraphValidation {
+    param(
+        [string]$ReportPath,
+        [string[]]$ExpectedLayers,
+        [string[]]$ExpectedBlends
+    )
+
+    $Asset = Get-MaterialValidationAsset $ReportPath
+    $Domain = $Asset.domain_report
+    if (-not [bool]$Domain.use_material_attributes) {
+        throw "Layer-stack material did not enable material attributes: $ReportPath"
+    }
+    if ($Domain.compile_status -ne "passed") {
+        throw "Layer-stack material did not compile: $ReportPath compile=$($Domain.compile_status)"
+    }
+    if ([int]$Domain.graph.material_attribute_layer_stack_count -ne 1 -or [int]$Domain.graph.valid_material_attribute_layer_stack_count -ne 1) {
+        throw "Layer-stack validation did not prove one valid MaterialAttributeLayers node: $ReportPath count=$($Domain.graph.material_attribute_layer_stack_count) valid=$($Domain.graph.valid_material_attribute_layer_stack_count)"
+    }
+    if ([int]$Domain.graph.node_count -eq 3 -and [int]$Domain.graph.edge_count -eq 1) {
+        throw "Layer-stack validation still resembles the old collapsed graph: $ReportPath nodes=$($Domain.graph.node_count) edges=$($Domain.graph.edge_count)"
+    }
+    Assert-MaterialRootInputSource $Domain "MaterialAttributes" "MaterialExpressionMaterialAttributeLayers"
+
+    $StackNode = @($Domain.graph.nodes | Where-Object { $_.class -eq "MaterialExpressionMaterialAttributeLayers" } | Select-Object -First 1)
+    if ($StackNode.Count -le 0 -or -not $StackNode[0].material_layer_stack) {
+        throw "Layer-stack validation did not expose material_layer_stack node evidence: $ReportPath"
+    }
+    $Stack = $StackNode[0].material_layer_stack
+    if ($Stack.status -ne "checked" -or -not [bool]$Stack.count_valid -or -not [bool]$Stack.editor_only_counts_valid -or -not [bool]$Stack.layer_graph_built) {
+        throw "Layer-stack invariant evidence is not checked: $ReportPath status=$($Stack.status) count_valid=$($Stack.count_valid) editor_counts=$($Stack.editor_only_counts_valid) built=$($Stack.layer_graph_built)"
+    }
+    if ([int]$Stack.layer_count -ne $ExpectedLayers.Count -or [int]$Stack.blend_count -ne $ExpectedBlends.Count) {
+        throw "Layer-stack count mismatch: $ReportPath layers=$($Stack.layer_count) blends=$($Stack.blend_count)"
+    }
+    $LayerPaths = @($Stack.layers | ForEach-Object { [string]$_.asset_path })
+    foreach ($Layer in $ExpectedLayers) {
+        if (-not (@($LayerPaths | Where-Object { $_ -match [regex]::Escape($Layer) }).Count -gt 0)) {
+            throw "Layer-stack missing expected layer function: $ReportPath layer=$Layer"
+        }
+    }
+    $BlendPaths = @($Stack.blends | ForEach-Object { [string]$_.asset_path })
+    foreach ($Blend in $ExpectedBlends) {
+        if (-not (@($BlendPaths | Where-Object { $_ -match [regex]::Escape($Blend) }).Count -gt 0)) {
+            throw "Layer-stack missing expected blend function: $ReportPath blend=$Blend"
+        }
+    }
+}
+
 function Get-ReportPathsFromOutput {
     param(
         [string[]]$Output
@@ -3478,6 +3668,277 @@ function Invoke-MaterialFunctionReloadGate {
     Assert-MaterialFunctionCommandletGraphBlindSpot $StockFunctionCommandletReport
 }
 
+function Invoke-ComposableMaterialGraphGate {
+    param(
+        [string]$RunSuffix
+    )
+
+    $Root = "/Game/CodexAutomationAuthoring/ComposableMaterialGraph_$RunSuffix"
+
+    $CustomMaterialPath = "$Root/M_A1_Custom_$RunSuffix"
+    $CustomGraphPath = New-MaterialGraphFile "a1-custom-$RunSuffix.json" @{
+        nodes = @(
+            @{
+                id = "customColor"
+                type = "Custom"
+                x = -420
+                y = -80
+                properties = @{
+                    code = "return float3(0.0, 1.0, 0.25);"
+                    output_type = "Float3"
+                    desc = "A1 Custom HLSL BaseColor"
+                }
+            }
+        )
+        connections = @(
+            @{ from = "customColor"; output = ""; to = "root"; input = "BaseColor" }
+        )
+    }
+    $CustomReport = Invoke-CodexUefnReport @(
+        "author-material",
+        "--path", $CustomMaterialPath,
+        "--graph-file", $CustomGraphPath,
+        "--replace-existing",
+        "--runtime", "editor",
+        "--timeout-seconds", "900"
+    )
+    Assert-ComposableGraphValidation -ReportPath $CustomReport -Acceptance "A1 custom HLSL" -ExpectedNodeClasses @("MaterialExpressionCustom") -RootInput "BaseColor" -RootSourceClass "MaterialExpressionCustom" | Out-Null
+    Assert-ComposableMaterialObservation $CustomMaterialPath | Out-Null
+
+    $WorldMaterialPath = "$Root/M_A2_WorldSpace_$RunSuffix"
+    $WorldGraphPath = New-MaterialGraphFile "a2-world-space-$RunSuffix.json" @{
+        nodes = @(
+            @{ id = "world"; type = "WorldPosition"; x = -860; y = -120 },
+            @{
+                id = "scale"
+                type = "ScalarParameter"
+                x = -620
+                y = -140
+                properties = @{ parameter_name = "WorldScale"; default_value = 0.025 }
+            },
+            @{ id = "scaledWorld"; type = "Multiply"; x = -380; y = -80 }
+        )
+        connections = @(
+            @{ from = "world"; output = ""; to = "scaledWorld"; input = "A" },
+            @{ from = "scale"; output = ""; to = "scaledWorld"; input = "B" },
+            @{ from = "scaledWorld"; output = ""; to = "root"; input = "BaseColor" }
+        )
+    }
+    $WorldReport = Invoke-CodexUefnReport @(
+        "author-material",
+        "--path", $WorldMaterialPath,
+        "--graph-file", $WorldGraphPath,
+        "--replace-existing",
+        "--runtime", "editor",
+        "--timeout-seconds", "900"
+    )
+    Assert-ComposableGraphValidation -ReportPath $WorldReport -Acceptance "A2 world-space graph" -ExpectedNodeClasses @("MaterialExpressionWorldPosition", "MaterialExpressionMultiply") -RootInput "BaseColor" -RootSourceClass "MaterialExpressionMultiply" | Out-Null
+    Assert-ComposableMaterialObservation $WorldMaterialPath | Out-Null
+
+    $TileMaterialPath = "$Root/M_A4_ProceduralTiling_$RunSuffix"
+    $TileGraphPath = New-MaterialGraphFile "a4-procedural-tiling-$RunSuffix.json" @{
+        nodes = @(
+            @{ id = "uv"; type = "TextureCoordinate"; x = -860; y = -100 },
+            @{
+                id = "tiling"
+                type = "ScalarParameter"
+                x = -860
+                y = 100
+                properties = @{ parameter_name = "Tiling"; default_value = 12.0 }
+            },
+            @{ id = "scaled"; type = "Multiply"; x = -620; y = 0 },
+            @{ id = "blue"; type = "Constant"; x = -380; y = 120; properties = @{ value = 0.2 } },
+            @{ id = "color"; type = "AppendVector"; x = -120; y = 40 }
+        )
+        connections = @(
+            @{ from = "uv"; output = ""; to = "scaled"; input = "A" },
+            @{ from = "tiling"; output = ""; to = "scaled"; input = "B" },
+            @{ from = "scaled"; output = ""; to = "color"; input = "A" },
+            @{ from = "blue"; output = ""; to = "color"; input = "B" },
+            @{ from = "color"; output = ""; to = "root"; input = "BaseColor" }
+        )
+    }
+    $TileReport = Invoke-CodexUefnReport @(
+        "author-material",
+        "--path", $TileMaterialPath,
+        "--graph-file", $TileGraphPath,
+        "--replace-existing",
+        "--runtime", "editor",
+        "--timeout-seconds", "900"
+    )
+    $TileDomain = Assert-ComposableGraphValidation -ReportPath $TileReport -Acceptance "A4 procedural tiling" -ExpectedNodeClasses @("MaterialExpressionTextureCoordinate", "MaterialExpressionMultiply", "MaterialExpressionAppendVector") -RootInput "BaseColor" -RootSourceClass "MaterialExpressionAppendVector"
+    $UsedTextures = @($TileDomain.used_textures | ForEach-Object { [string]$_ })
+    if ($UsedTextures.Count -ne 0) {
+        throw "A4 procedural tiling unexpectedly used imported textures: $($UsedTextures -join ', ')"
+    }
+    Assert-ComposableMaterialObservation $TileMaterialPath | Out-Null
+
+    $BottomLayerPath = "$Root/MF_A3_BottomLayer_$RunSuffix"
+    $TopLayerPath = "$Root/MF_A3_TopLayer_$RunSuffix"
+    $BlendPath = "$Root/MF_A3_LayerBlend_$RunSuffix"
+    $BottomLayerReport = Invoke-CodexUefnReport @(
+        "author-material-function",
+        "--path", $BottomLayerPath,
+        "--kind", "material-layer",
+        "--base-color", "0.22,0.18,0.12,1",
+        "--roughness", "0.85",
+        "--metallic", "0",
+        "--replace-existing",
+        "--runtime", "editor",
+        "--timeout-seconds", "900"
+    )
+    Assert-MaterialFunctionKindValidation $BottomLayerReport "MaterialLayer"
+    $TopLayerReport = Invoke-CodexUefnReport @(
+        "author-material-function",
+        "--path", $TopLayerPath,
+        "--kind", "material-layer",
+        "--base-color", "0.05,0.42,0.9,1",
+        "--roughness", "0.35",
+        "--metallic", "0",
+        "--replace-existing",
+        "--runtime", "editor",
+        "--timeout-seconds", "900"
+    )
+    Assert-MaterialFunctionKindValidation $TopLayerReport "MaterialLayer"
+    $BlendReport = Invoke-CodexUefnReport @(
+        "author-material-function",
+        "--path", $BlendPath,
+        "--kind", "material-layer-blend",
+        "--alpha", "0.45",
+        "--replace-existing",
+        "--runtime", "editor",
+        "--timeout-seconds", "900"
+    )
+    Assert-MaterialFunctionKindValidation $BlendReport "MaterialLayerBlend"
+
+    $LayerStackMaterialPath = "$Root/M_A3_TwoLayerStack_$RunSuffix"
+    $LayerStackGraphPath = New-MaterialGraphFile "a3-layer-stack-$RunSuffix.json" @{
+        nodes = @(
+            @{
+                id = "stack"
+                type = "MaterialAttributeLayers"
+                properties = @{
+                    layers = @($BottomLayerPath, $TopLayerPath)
+                    blends = @($BlendPath)
+                }
+            }
+        )
+        connections = @(
+            @{ from = "stack"; output = ""; to = "root"; input = "MaterialAttributes" }
+        )
+    }
+    $LayerStackReport = Invoke-CodexUefnReport @(
+        "author-material",
+        "--path", $LayerStackMaterialPath,
+        "--graph-file", $LayerStackGraphPath,
+        "--replace-existing",
+        "--runtime", "editor",
+        "--timeout-seconds", "900"
+    )
+    Assert-LayerStackGraphValidation -ReportPath $LayerStackReport -ExpectedLayers @($BottomLayerPath, $TopLayerPath) -ExpectedBlends @($BlendPath)
+    Assert-ComposableMaterialObservation $LayerStackMaterialPath | Out-Null
+
+    $BadCountGraphPath = New-MaterialGraphFile "bad-layer-stack-count-$RunSuffix.json" @{
+        nodes = @(
+            @{
+                id = "stack"
+                type = "MaterialAttributeLayers"
+                properties = @{
+                    layers = @($BottomLayerPath, $TopLayerPath)
+                    blends = @()
+                }
+            }
+        )
+        connections = @(
+            @{ from = "stack"; output = ""; to = "root"; input = "MaterialAttributes" }
+        )
+    }
+    $BadCountOutput = Invoke-CodexUefnCaptureFailure @(
+        "author-material",
+        "--path", "$Root/M_BadLayerCount_$RunSuffix",
+        "--graph-file", $BadCountGraphPath,
+        "--replace-existing",
+        "--runtime", "editor",
+        "--timeout-seconds", "900"
+    )
+    Assert-CommandOutputContains $BadCountOutput "requires exactly layers - 1 blend functions" "Layer-stack count preflight"
+
+    $BadRootGraphPath = New-MaterialGraphFile "bad-layer-stack-root-$RunSuffix.json" @{
+        nodes = @(
+            @{
+                id = "stack"
+                type = "MaterialAttributeLayers"
+                properties = @{
+                    layers = @($BottomLayerPath, $TopLayerPath)
+                    blends = @($BlendPath)
+                }
+            }
+        )
+        connections = @(
+            @{ from = "stack"; output = ""; to = "root"; input = "BaseColor" }
+        )
+    }
+    $BadRootOutput = Invoke-CodexUefnCaptureFailure @(
+        "author-material",
+        "--path", "$Root/M_BadLayerRoot_$RunSuffix",
+        "--graph-file", $BadRootGraphPath,
+        "--replace-existing",
+        "--runtime", "editor",
+        "--timeout-seconds", "900"
+    )
+    Assert-CommandOutputContains $BadRootOutput "must connect to root MaterialAttributes" "Layer-stack root preflight"
+
+    $BadUsageGraphPath = New-MaterialGraphFile "bad-layer-stack-usage-$RunSuffix.json" @{
+        nodes = @(
+            @{
+                id = "stack"
+                type = "MaterialAttributeLayers"
+                properties = @{
+                    layers = @($BottomLayerPath, $BlendPath)
+                    blends = @($TopLayerPath)
+                }
+            }
+        )
+        connections = @(
+            @{ from = "stack"; output = ""; to = "root"; input = "MaterialAttributes" }
+        )
+    }
+    $BadUsageReport = Invoke-CodexUefnReportFailure @(
+        "author-material",
+        "--path", "$Root/M_BadLayerUsage_$RunSuffix",
+        "--graph-file", $BadUsageGraphPath,
+        "--replace-existing",
+        "--runtime", "editor",
+        "--timeout-seconds", "900"
+    )
+    Assert-ReportContainsText $BadUsageReport "invalid usage" "Layer-stack function-kind failure"
+
+    $MissingLayerGraphPath = New-MaterialGraphFile "bad-layer-stack-missing-$RunSuffix.json" @{
+        nodes = @(
+            @{
+                id = "stack"
+                type = "MaterialAttributeLayers"
+                properties = @{
+                    layers = @($BottomLayerPath, "$Root/MF_A3_MissingLayer_$RunSuffix")
+                    blends = @($BlendPath)
+                }
+            }
+        )
+        connections = @(
+            @{ from = "stack"; output = ""; to = "root"; input = "MaterialAttributes" }
+        )
+    }
+    $MissingLayerReport = Invoke-CodexUefnReportFailure @(
+        "author-material",
+        "--path", "$Root/M_MissingLayer_$RunSuffix",
+        "--graph-file", $MissingLayerGraphPath,
+        "--replace-existing",
+        "--runtime", "editor",
+        "--timeout-seconds", "900"
+    )
+    Assert-ReportContainsText $MissingLayerReport "could not be loaded" "Layer-stack missing function failure"
+}
+
 function Assert-NiagaraLiveValidationEvidence {
     param(
         [object]$Validation,
@@ -4337,6 +4798,13 @@ try {
         Invoke-MaterialFunctionReloadGate $RunSuffix
         Assert-NoNewUnrealCrashes "material function reload gate"
         Write-UnrealCrashAuditReport "passed" "material_function_reload_gate_completed" @()
+        return
+    }
+
+    if ($OnlyComposableMaterialGraph) {
+        Invoke-ComposableMaterialGraphGate $RunSuffix
+        Assert-NoNewUnrealCrashes "composable material graph gate"
+        Write-UnrealCrashAuditReport "passed" "composable_material_graph_gate_completed" @()
         return
     }
 

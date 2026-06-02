@@ -77,7 +77,7 @@ internal static partial class Program
         {
             ["schemaVersion"] = "1.0.0",
             ["createdUtc"] = DateTimeOffset.UtcNow.ToString("O"),
-            ["destination_content_path"] = (string?)config["uefnContentPath"],
+            ["destination_content_path"] = ResolveDestinationContentPath(config, options),
             ["conflict_policy"] = conflict,
             ["conflict_policy_explicit"] = options.ContainsKey("conflict")
         };

@@ -4,8 +4,8 @@
 
 This repository is a production UE5/UEFN automation workspace. Work against the configured real projects unless the user explicitly requests a disposable sandbox:
 
-- UE sandbox project: `C:\Users\user\Documents\Unreal Projects\Unreal_5_Test_Here\Unreal_5_Test_Here.uproject`.
-- UEFN target project: `C:\Users\user\Documents\Fortnite Projects\UEFN_Test_Here\UEFN_Test_Here.uefnproject`.
+- UE sandbox project: `<UE_PROJECT_PATH>`.
+- UEFN target project: `<UEFN_PROJECT_PATH>`.
 - Runtime state, evidence, packets, rollback manifests, quarantine records, and logs live under `.codexuefn/`.
 
 Use deterministic CLI reports, UE/UEFN logs, rendered observation bundles, and audit JSON as proof. Do not treat prose, visual intuition, or a clean process exit as proof when the tool report says a validation failed.
