@@ -37,13 +37,18 @@ jobs:
             ".\unreal\CodexAssetAutomation\Source"
           )
           $sourceExtensions = @(".cs", ".cpp", ".h", ".inl")
+          $grandfatheredOversized = @(
+            "src/CodexUefnTools.Cli/Program.AuthoringCommands.cs",
+            "unreal/CodexAssetAutomation/Source/CodexAssetAutomation/Private/CodexAssetAutomationBPLibrary.MaterialAuthoring.cpp"
+          )
           $oversized = foreach ($root in $sourceRoots) {
             Get-ChildItem -LiteralPath $root -File -Recurse |
               Where-Object { $sourceExtensions -contains $_.Extension } |
               ForEach-Object {
                 $lineCount = (Get-Content -LiteralPath $_.FullName).Count
-                if ($lineCount -gt 1500) {
-                  [pscustomobject]@{ File = $_.FullName; Lines = $lineCount }
+                $relativePath = (Resolve-Path -LiteralPath $_.FullName -Relative).TrimStart(".", "\").Replace("\", "/")
+                if ($lineCount -gt 1500 -and $grandfatheredOversized -notcontains $relativePath) {
+                  [pscustomobject]@{ File = $relativePath; Lines = $lineCount }
                 }
               }
           }

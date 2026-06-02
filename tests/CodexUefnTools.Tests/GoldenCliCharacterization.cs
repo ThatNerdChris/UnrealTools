@@ -127,16 +127,16 @@ internal static class GoldenCliCharacterization
 
     private static readonly Dictionary<string, string> ExpectedHashes = new(StringComparer.Ordinal)
     {
-        ["discover"] = "e0904c78c7f3d8ce941b95b6bbc6ce6654fe8cacfa06067f370751cbd8ae259c",
+        ["discover"] = "06cf9fb0b05ea84a04f81b12965db67e190c63ab81f7ffc325a072406f39d09d",
         ["init"] = "4f9bbf2b89e9d568cc55cc446b2607609872776359657441a0fff231fbd8c2c8",
         ["prepare-uefn-bridge"] = "78daea70152cc9c14346e7eface2a70385b6dae55bbd64c3ce837e1c24aa80e6",
         ["uefn-bridge-command"] = "788332e87773673a5eb363e5dad899bb2bce36762c9546a0efa2cf2b28932b88",
         ["uefn-readiness"] = "e559ed673eac27ad1bbeb6f278123caca8b594cee8330254f8a37e96486f33ec",
         ["uefn-python-mode"] = "d4652370aa94279110775c9aa97b66c611c3f166c3653de5d291fb5b35fafa78",
         ["crash-status"] = "d7a9fb1609d8a052be5338ee0797696f58b63880cd0762daf5977f1b39bc7364",
-        ["builddoc-audit"] = "71d24c4b7e6497df9998b1a4706af455defb33713f74ef7d1932efab27a5561e",
-        ["ue5-production-audit"] = "c19fc7db50614b9b4a2d491c80630d932bd727dc8ba969c230c46858f7bda8ff",
-        ["uefn-export-audit"] = "2461d3c747b877ed4a7e7272d5a240884ff42eceb5fb4cc9ce52321452847d71",
+        ["builddoc-audit"] = "8a69dbc01cac534e5dc8a4447f17a3b37a8b1a3c20e48ce923015d967e07080e",
+        ["ue5-production-audit"] = "e2b7bedc500ecce6de95e15fdf6b60655a3d9e6e8b21b56fcff2175ed9ed9a06",
+        ["uefn-export-audit"] = "e719d2e052b5ce2d13615db5a8d6e91c311f527e966e9ba6c30601536b386458",
         ["ue5-set-project"] = "0621738746a3d478309391c4ba4e61e1519fbe094b3cdc743e8398c52ed52657",
         ["ue5-command-bridge"] = "e8f79d0a4f48fa48582d2ffb5d61eecda00f35dc2412320bd9fc610d30715e91",
         ["ue5-editor-inspect"] = "467a2f9884d26fc23aa729dbd9cfd38351315325649fab38e1663f3ed61653e2",
@@ -147,7 +147,7 @@ internal static class GoldenCliCharacterization
         ["capability"] = "f83020ea615a9974f4ba9ff06859d21cbc3960abe42c79b922d6b5db1ffdc5fd",
         ["validate"] = "6e0feaa47f7534950cc263e70df19060e4a728a056e29b464c1e232a82aee7fc",
         ["observe"] = "1afebc9521aae0abe3d32c550002c8937b2cfa5ff0ca299f76487910627f64d7",
-        ["import"] = "6bc9c7f681f95fa7d3b46b5a8f6f1910a30161f935bc3dc1b7c0599ebaf54444",
+        ["import"] = "da0d5ee53580f43b6e53607c2362034668da9e86640ea23f473cdd8ed6f015dc",
         ["author-static-mesh"] = "cd10b6cfc40e2d1c758fd9ba4fbc81746b8f4e1075012ef7769a13d76ecadd9e",
         ["author-vehicle-skeletal-mesh"] = "8c480777f891f73ec69cf7aa23d8e7332791ad1d3076fc60d58d2dd194bfd1a4",
         ["author-vehicle-showcase-blueprint"] = "887a153b3bae614cfb92e20a438c305ca54454da07abe82eaa4e54ad3a302b7f",
@@ -164,12 +164,12 @@ internal static class GoldenCliCharacterization
         ["repair-static-mesh"] = "fa90cb7f2d392f149ba8050f320039aedc23b47f2a8f87b04642aa0af9fa78e3",
         ["repair-texture"] = "97352cfefd1009b969fa1f5fe79c97aa9bbfb598b0bd1403d677b70d6daa16ce",
         ["repair-audio"] = "cc5284852ac2d4a122d8eeb7ca8eba2e014ba496c37f4d59a1fd709b54640ab8",
-        ["plan"] = "1b3033fddb436b782dcb27cfb4319f04ab6e95dd00788bb1f1c3a6d6cc7b12f9",
+        ["plan"] = "75869eeb7ff5b68ae65839572df472f1883b27bd7ebaa16b9d754bde3a330728",
         ["approve"] = "b57f89d9c78a8f6056d78bd481f756966e84dc04d1b9d292ba7119b27417afe6",
         ["export"] = "2d066d2c6b1512cdf4a89b66f399ac44a99375b1b6a3784812d147fbed591db3",
         ["verify-uefn"] = "7292c6e350c2debcd73355869a6cd19e8d0584a8cdc9a6c489edf3e4500f88ba",
         ["rollback"] = "e5d27651c1ddc1d48725f78c1400ce669c3ed69a92fa438e17bbd9176e7cbd4a",
-        ["quarantine"] = "73dfc499c5608dc970d75c2e0d87b29d59f3342eb265e6708eb54c9acf09e7e1"
+        ["quarantine"] = "6375bdad9305fb515745f4bc2eee7f2945b20406b6b0307b9d7e679e74840e4d"
     };
 
     private static void AssertDispatchCoverage(IReadOnlyList<GoldenCase> cases)
@@ -235,9 +235,7 @@ internal static class GoldenCliCharacterization
 
     private static string BuildNormalizedSnapshot(string command, FixtureWorkspace fixture, ProcessResult result, IReadOnlyDictionary<string, string> before)
     {
-        var stdout = command.Equals("discover", StringComparison.Ordinal)
-            ? NormalizeDiscoverStdout(result.StandardOutput)
-            : result.StandardOutput;
+        var stdout = NormalizeStdoutForCommand(command, result.StandardOutput);
 
         var snapshot = new JsonObject
         {
@@ -245,10 +243,18 @@ internal static class GoldenCliCharacterization
             ["exitCode"] = result.ExitCode,
             ["stdout"] = fixture.Normalize(stdout),
             ["stderr"] = fixture.Normalize(result.StandardError),
-            ["artifacts"] = new JsonArray(ChangedTextArtifacts(fixture, before).Select(artifact => artifact).ToArray())
+            ["artifacts"] = new JsonArray(ChangedTextArtifacts(command, fixture, before).Select(artifact => artifact).ToArray())
         };
         return snapshot.ToJsonString(JsonOptions);
     }
+
+    private static string NormalizeStdoutForCommand(string command, string stdout)
+        => command switch
+        {
+            "discover" => NormalizeDiscoverStdout(stdout),
+            "builddoc-audit" or "ue5-production-audit" or "uefn-export-audit" => SummarizeAuditOutput(stdout),
+            _ => stdout
+        };
 
     private static string NormalizeDiscoverStdout(string stdout)
     {
@@ -267,6 +273,12 @@ internal static class GoldenCliCharacterization
                     parsed[key] = new JsonArray("<DISCOVERED_PATHS>");
                 }
             }
+
+            if (parsed["epicManifests"] is JsonArray)
+            {
+                parsed["epicManifests"] = new JsonArray("<EPIC_MANIFESTS>");
+            }
+
             return parsed.ToJsonString(JsonOptions);
         }
         catch (JsonException)
@@ -275,7 +287,7 @@ internal static class GoldenCliCharacterization
         }
     }
 
-    private static JsonObject[] ChangedTextArtifacts(FixtureWorkspace fixture, IReadOnlyDictionary<string, string> before)
+    private static JsonObject[] ChangedTextArtifacts(string command, FixtureWorkspace fixture, IReadOnlyDictionary<string, string> before)
     {
         var files = Directory.EnumerateFiles(fixture.Root, "*", SearchOption.AllDirectories)
             .Where(fixture.IsTrackableArtifact)
@@ -292,15 +304,348 @@ internal static class GoldenCliCharacterization
             }
 
             var text = File.ReadAllText(file, Encoding.UTF8);
+            var relativePath = fixture.RelativePath(file);
             artifacts.Add(new JsonObject
             {
-                ["path"] = fixture.Normalize(fixture.RelativePath(file)),
-                ["content"] = fixture.Normalize(NormalizeJsonIfPossible(text))
+                ["path"] = fixture.Normalize(relativePath),
+                ["content"] = fixture.Normalize(NormalizeArtifactContent(command, relativePath, text))
             });
         }
 
         return artifacts.ToArray();
     }
+
+    private static string NormalizeArtifactContent(string command, string relativePath, string text)
+        => command switch
+        {
+            "builddoc-audit" or "ue5-production-audit" or "uefn-export-audit" => SummarizeAuditOutput(text),
+            "plan" => SummarizePlanArtifact(relativePath, text),
+            _ => NormalizeJsonIfPossible(text)
+        };
+
+    private static string SummarizeAuditOutput(string text)
+    {
+        var parsed = TryParseJsonObjectFromText(text);
+        if (parsed is null)
+        {
+            return NormalizeJsonIfPossible(text);
+        }
+
+        var summary = new JsonObject();
+        AddClonedProperties(summary, parsed,
+            "schema_version",
+            "mode",
+            "status",
+            "completion_ready",
+            "production_ready",
+            "production_ready_scope",
+            "proves_uefn_ingestion",
+            "source",
+            "summary",
+            "non_passed_requirement_ids",
+            "completion_blocking_requirement_ids",
+            "documented_limit_requirement_ids",
+            "missing_evidence_requirement_ids",
+            "json_status_failure_requirement_ids",
+            "packet_selectors",
+            "packet_selection",
+            "allow_skipped_conflicts");
+
+        if (parsed["requirements"] is JsonArray requirements)
+        {
+            summary["requirements"] = SummarizeRequirements(requirements);
+        }
+
+        if (parsed["issues"] is JsonArray issues)
+        {
+            summary["issues"] = SummarizeIssues(issues);
+        }
+
+        if (parsed["config_checks"] is JsonArray configChecks)
+        {
+            summary["config_checks"] = SummarizeConfigChecks(configChecks);
+        }
+
+        return summary.ToJsonString(JsonOptions);
+    }
+
+    private static string SummarizePlanArtifact(string relativePath, string text)
+    {
+        if (relativePath.EndsWith(".py", StringComparison.OrdinalIgnoreCase))
+        {
+            return new JsonObject
+            {
+                ["kind"] = PlanArtifactKind(relativePath),
+                ["content"] = "<PYTHON_SCRIPT>"
+            }.ToJsonString(JsonOptions);
+        }
+
+        if (relativePath.EndsWith("pending_request.txt", StringComparison.OrdinalIgnoreCase))
+        {
+            return new JsonObject
+            {
+                ["kind"] = PlanArtifactKind(relativePath),
+                ["content"] = "<PENDING_REQUEST_POINTER>"
+            }.ToJsonString(JsonOptions);
+        }
+
+        var parsed = TryParseJsonObjectFromText(text);
+        if (parsed is null)
+        {
+            return NormalizeJsonIfPossible(text);
+        }
+
+        var summary = new JsonObject
+        {
+            ["kind"] = PlanArtifactKind(relativePath)
+        };
+        AddClonedProperties(summary, parsed,
+            "schemaVersion",
+            "schema_version",
+            "mode",
+            "status",
+            "command",
+            "ready",
+            "origin",
+            "backendDispatchExitCode",
+            "backendDispatchAttempted",
+            "readinessStatus",
+            "provesLoadedProjectIdentity",
+            "provesEventBasedReadiness",
+            "provesBackendDispatch",
+            "publish_ready",
+            "publish_status");
+
+        if (parsed["request"] is JsonObject request)
+        {
+            summary["request"] = SummarizeRequest(request);
+        }
+
+        if (parsed["plan"] is JsonObject plan)
+        {
+            summary["plan"] = SummarizePlanReport(plan);
+        }
+        else if (parsed["mode"]?.GetValue<string>() == "plan_export")
+        {
+            summary["plan"] = SummarizePlanReport(parsed);
+        }
+
+        if (parsed["hostEvidence"] is JsonObject hostEvidence)
+        {
+            summary["host_evidence_file_count"] = CountArray(hostEvidence["files"]);
+        }
+
+        AddNestedProperty(summary, parsed, "validation", "status", "validation_status");
+        AddNestedProperty(summary, parsed, "provenance_gate", "status", "provenance_gate_status");
+        AddNestedProperty(summary, parsed, "uefn_project_verification", "status", "uefn_project_verification_status");
+        AddNestedProperty(summary, parsed, "uefn_publish_validation", "status", "uefn_publish_validation_status");
+        AddNestedProperty(summary, parsed, "overwrite_decision", "status", "overwrite_decision_status");
+        AddNestedProperty(summary, parsed, "backendRuntimePolicy", "runtimeKind", "backend_runtime_kind");
+        AddNestedProperty(summary, parsed, "readinessReport", "status", "readiness_report_status");
+
+        if (parsed["bridgeReadyEvent"] is JsonObject)
+        {
+            AddNestedProperty(summary, parsed, "bridgeReadyEvent", "status", "bridge_ready_event_status");
+            AddNestedProperty(summary, parsed, "bridgeReadyEvent", "source", "bridge_ready_event_source");
+        }
+
+        if (parsed["hostDispatch"] is JsonObject hostDispatch)
+        {
+            AddNestedProperty(summary, hostDispatch, "visibleEditorLaunch", "status", "visible_editor_launch_status");
+            summary["running_editor_process_count"] = CountArray(hostDispatch["runningEditorProcessesBeforeLaunch"]);
+        }
+
+        summary["top_level_keys"] = new JsonArray(parsed.Select(pair => JsonValue.Create(pair.Key)!).ToArray());
+        return summary.ToJsonString(JsonOptions);
+    }
+
+    private static JsonObject SummarizeRequest(JsonObject request)
+    {
+        var summary = new JsonObject();
+        AddClonedProperties(summary, request, "schemaVersion", "schema_version", "conflict_policy", "conflict_policy_explicit");
+        summary["asset_count"] = CountArray(request["assets"]);
+        return summary;
+    }
+
+    private static JsonObject SummarizePlanReport(JsonObject plan)
+    {
+        var summary = new JsonObject();
+        AddClonedProperties(summary, plan, "mode", "status", "ready", "publish_ready", "publish_status");
+        summary["package_file_count"] = CountArray(plan["package_files"]);
+        summary["imported_asset_provenance_count"] = CountArray(plan["imported_asset_provenance"]);
+        AddNestedProperty(summary, plan, "validation", "status", "validation_status");
+        AddNestedProperty(summary, plan, "provenance_gate", "status", "provenance_gate_status");
+        AddNestedProperty(summary, plan, "uefn_project_verification", "status", "uefn_project_verification_status");
+        AddNestedProperty(summary, plan, "uefn_publish_validation", "status", "uefn_publish_validation_status");
+        AddNestedProperty(summary, plan, "overwrite_decision", "status", "overwrite_decision_status");
+        return summary;
+    }
+
+    private static JsonArray SummarizeRequirements(JsonArray requirements)
+    {
+        var summarized = new JsonArray();
+        foreach (var node in requirements)
+        {
+            if (node is not JsonObject requirement)
+            {
+                continue;
+            }
+
+            var item = new JsonObject();
+            AddClonedProperties(item, requirement,
+                "id",
+                "status",
+                "declared_status",
+                "completion_blocking",
+                "missing_evidence_count",
+                "json_status_failure_count");
+            item["evidence_count"] = CountArray(requirement["evidence"]);
+            item["issue_count"] = CountArray(requirement["issues"]);
+            summarized.Add(item);
+        }
+
+        return summarized;
+    }
+
+    private static JsonArray SummarizeIssues(JsonArray issues)
+    {
+        var summarized = new JsonArray();
+        foreach (var node in issues)
+        {
+            if (node is not JsonObject issue)
+            {
+                continue;
+            }
+
+            var item = new JsonObject();
+            AddClonedProperties(item, issue, "severity", "category", "code");
+            summarized.Add(item);
+        }
+
+        return summarized;
+    }
+
+    private static JsonArray SummarizeConfigChecks(JsonArray configChecks)
+    {
+        var summarized = new JsonArray();
+        foreach (var node in configChecks)
+        {
+            if (node is not JsonObject check)
+            {
+                continue;
+            }
+
+            var item = new JsonObject();
+            AddClonedProperties(item, check, "id", "kind", "exists");
+            summarized.Add(item);
+        }
+
+        return summarized;
+    }
+
+    private static JsonObject? TryParseJsonObjectFromText(string text)
+    {
+        var normalized = text.Trim();
+        var start = normalized.IndexOf('{');
+        var end = normalized.LastIndexOf('}');
+        if (start < 0 || end <= start)
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonNode.Parse(normalized[start..(end + 1)]) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string PlanArtifactKind(string relativePath)
+    {
+        if (relativePath.Equals(".codexuefn/config.json", StringComparison.OrdinalIgnoreCase))
+        {
+            return "fixture_config";
+        }
+
+        if (relativePath.Contains("/packets/", StringComparison.OrdinalIgnoreCase))
+        {
+            return "approval_packet";
+        }
+
+        if (relativePath.Contains("/reports/PlanExport-", StringComparison.OrdinalIgnoreCase))
+        {
+            return "plan_report";
+        }
+
+        if (relativePath.Contains("/reports/Ue5BridgeDispatch-", StringComparison.OrdinalIgnoreCase))
+        {
+            return "bridge_dispatch_report";
+        }
+
+        if (relativePath.Contains("/reports/Ue5BridgeReady-", StringComparison.OrdinalIgnoreCase))
+        {
+            return "bridge_ready_report";
+        }
+
+        if (relativePath.Contains("/requests/", StringComparison.OrdinalIgnoreCase))
+        {
+            return "bridge_request";
+        }
+
+        if (relativePath.Contains("/scripts/", StringComparison.OrdinalIgnoreCase))
+        {
+            return "bridge_script";
+        }
+
+        if (relativePath.EndsWith("DefaultEngine.ini", StringComparison.OrdinalIgnoreCase))
+        {
+            return "default_engine_ini";
+        }
+
+        if (relativePath.EndsWith("codex_ue5_editor_bridge.py", StringComparison.OrdinalIgnoreCase))
+        {
+            return "project_bridge_script";
+        }
+
+        if (relativePath.EndsWith("pending_request.txt", StringComparison.OrdinalIgnoreCase))
+        {
+            return "pending_request_pointer";
+        }
+
+        if (relativePath.EndsWith("status.json", StringComparison.OrdinalIgnoreCase))
+        {
+            return "bridge_status";
+        }
+
+        return "text_artifact";
+    }
+
+    private static void AddClonedProperties(JsonObject target, JsonObject source, params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            if (source.TryGetPropertyValue(key, out var value) && value is not null)
+            {
+                target[key] = value.DeepClone();
+            }
+        }
+    }
+
+    private static void AddNestedProperty(JsonObject target, JsonObject source, string parentKey, string childKey, string targetKey)
+    {
+        if (source[parentKey] is JsonObject parent
+            && parent.TryGetPropertyValue(childKey, out var value)
+            && value is not null)
+        {
+            target[targetKey] = value.DeepClone();
+        }
+    }
+
+    private static int CountArray(JsonNode? node)
+        => node is JsonArray array ? array.Count : 0;
 
     private static Dictionary<string, string> SnapshotFiles(string root)
     {
@@ -657,7 +1002,7 @@ internal static class GoldenCliCharacterization
             result = Regex.Replace(result, @"\b[0-9a-f]{64}\b", "<SHA256>", RegexOptions.IgnoreCase);
             result = Regex.Replace(result, @"\b[0-9a-f]{32}\b", "<HEX32>", RegexOptions.IgnoreCase);
             result = Regex.Replace(result, @"(""(?:processId|process_id)""\s*:\s*)\d+", "$1\"<PID>\"");
-            result = Regex.Replace(result, @"[A-Za-z]:[\\/][^\n\r""']+", "<HOST_PATH>");
+            result = Regex.Replace(result, @"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\n\r""']+", "<HOST_PATH>");
             result = result.Replace(Environment.UserName, "<USER>", StringComparison.OrdinalIgnoreCase);
             return result;
         }

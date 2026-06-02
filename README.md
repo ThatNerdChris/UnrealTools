@@ -4,7 +4,7 @@
 
 # Unreal Tools
 
-**Give AI agents Unreal Engine &amp; UEFN asset work they can actually prove.**
+**AI tools for Unreal Engine &amp; UEFN asset work an agent can do, measure, and improve.**
 
 [![CI](https://github.com/ThatNerdChris/UnrealTools/actions/workflows/ci.yml/badge.svg)](https://github.com/ThatNerdChris/UnrealTools/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -16,22 +16,22 @@
 
 ---
 
-Unreal Tools is an LLM-facing Unreal Engine and UEFN asset toolkit. It gives AI agents and maintainers simple, measurable commands to create, download, edit, validate, observe, export, and test assets — with less guesswork and fewer manual editor steps.
+Unreal Tools is an AI toolkit for Unreal Engine and UEFN asset work. It gives LLM agents a small, measurable command surface for creating, downloading, editing, validating, observing, exporting, and testing assets with fewer prompt steps, less guesswork, and higher-quality results backed by evidence.
 
-The repository contains a **.NET CLI** plus an **Unreal Editor plugin**. The CLI exposes agent-friendly workflows for asset authoring, quarantine/provenance checks, deterministic commandlet flows, live-editor flows where the engine requires them, and hash-backed reports under local runtime state. The plugin supplies the UE-side commandlets and editor automation those workflows drive.
+The design complements how an LLM works: the agent can decide intent and read results, while deterministic tools handle exact paths, engine calls, quarantine checks, validation gates, hashes, approval packets, rollback records, and report writing. The repository contains a **.NET CLI** plus an **Unreal Editor plugin**; together they turn broad asset requests into narrow workflows with structured evidence an agent can act on.
 
 > Unreal Tools is not an Epic Games, Unreal Engine, or OpenAI product.
 
 ## What It Does
 
-- **Create &amp; edit** — import, validate, repair, observe, and report on Unreal assets through narrow CLI flows and UE-side automation instead of manual editor steps.
-- **Download with quarantine** — hold external and downloaded files under provenance and safety checks before they enter real project paths.
-- **Validate with the engine** — deterministic commandlet flows plus live-editor paths where Unreal itself is the meaningful source of truth.
-- **Observe &amp; report** — structured JSON reports, logs, hashes, and rendered observations an agent can read and act on instead of guessing.
+- **Create &amp; edit with fewer prompt steps** — import, validate, repair, observe, and report on Unreal assets through narrow CLI flows and UE-side automation instead of manual editor work.
+- **Download with quarantine** — hold external and downloaded files under provenance, license, file-type, and safety checks before they enter real project paths.
+- **Validate and test with the engine** — deterministic commandlet flows plus live-editor paths where Unreal itself is the meaningful source of truth.
+- **Observe &amp; report for agents** — structured JSON reports, logs, hashes, and rendered observations an agent can read and act on instead of guessing.
 - **Approve, then write** — generate approval packets before any write to a target project.
 - **Export with evidence** — move `.uasset` package sets with rollback manifests and SHA-256 hashes; UEFN export supported.
 - **Separate the claims** — keep file-staging, engine visibility, and publishing as distinct, independently proven gates.
-- **Gate in CI** — deterministic CLI checks for continuous integration and maintainer review.
+- **Gate the software in CI** — deterministic .NET CLI and report-contract checks for continuous integration and maintainer review, without pretending GitHub Actions proves real Unreal runtime behavior.
 
 ## Proof Boundaries
 
@@ -39,6 +39,7 @@ Unreal Tools is intentionally conservative about what each report proves.
 
 - **Engine proof** means the configured Unreal Editor or commandlet workflow produced the reported validation, observation, build, or audit evidence.
 - **File-staging proof** means exported package files match recorded size and SHA-256 evidence at the configured destination.
+- **CI proof** means the no-engine .NET harness, command dispatch, safety checks, and report contracts behaved deterministically on GitHub Actions or a local machine. It is not a substitute for engine proof.
 - **Visibility and publishing are separate gates.** Do not treat a clean process exit or a staged file copy as proof of platform ingestion or publishability.
 - **Moderation, memory calculation, review, and platform-owned outcomes** are manual or platform-owned gates unless a current report proves that exact gate.
 
