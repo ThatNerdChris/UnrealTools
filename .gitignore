@@ -1,4 +1,7 @@
 .codexuefn/
+
+# Private Codex tool artifacts.
+.codex/
 **/bin/
 **/obj/
 **/Binaries/
@@ -17,6 +20,18 @@
 
 # Local generated artifacts. Promote intentional fixtures to test-assets/ or docs/.
 generated/
+
+# Python bytecode caches from the bundled CLI Python scripts.
+__pycache__/
+*.py[cod]
+
+# OS and editor cruft.
+.DS_Store
+Thumbs.db
+ehthumbs.db
+desktop.ini
+*.swp
+*~
 
 # Development workflow state lives only on work branches.
 /ops/
