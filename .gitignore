@@ -2,6 +2,7 @@
 
 # Private Codex tool artifacts.
 .codex/
+
 **/bin/
 **/obj/
 **/Binaries/

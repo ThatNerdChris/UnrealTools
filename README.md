@@ -1,40 +1,40 @@
 <div align="center">
 
-<img src="docs/assets/unreal-tools-agent-pipeline.png" alt="Unreal Tools — an Unreal-style gameplay scene with callouts for Niagara FX, Control Rig NPCs, animated materials, and gun mesh detail" width="100%">
+<img src="docs/assets/unreal-tools-agent-pipeline.png" alt="UnrealTools asset automation overview with callouts for Niagara FX, Control Rig NPCs, animated materials, and mesh detail" width="100%">
 
-# Unreal Tools
+# UnrealTools
 
-**AI tools for Unreal Engine &amp; UEFN asset work an agent can do, measure, and improve.**
+**Evidence-driven automation for Unreal Engine and UEFN asset workflows.**
 
 [![CI](https://github.com/ThatNerdChris/UnrealTools/actions/workflows/ci.yml/badge.svg)](https://github.com/ThatNerdChris/UnrealTools/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-[What it does](#what-it-does) · [Quickstart](#quickstart) · [Proof boundaries](#proof-boundaries) · [Docs](#documentation)
+[What it does](#what-it-does) | [Quickstart](#quickstart) | [Proof boundaries](#proof-boundaries) | [Docs](#documentation)
 
 </div>
 
 ---
 
-Unreal Tools is an AI toolkit for Unreal Engine and UEFN asset work. It gives LLM agents a small, measurable command surface for creating, downloading, editing, validating, observing, exporting, and testing assets with fewer prompt steps, less guesswork, and higher-quality results backed by evidence.
+UnrealTools is a public automation toolkit for Unreal Engine and UEFN asset work. It gives AI coding agents a small, measurable command surface for importing, editing, validating, observing, exporting, and testing assets with evidence instead of guesswork.
 
-The design complements how an LLM works: the agent can decide intent and read results, while deterministic tools handle exact paths, engine calls, quarantine checks, validation gates, hashes, approval packets, rollback records, and report writing. The repository contains a **.NET CLI** plus an **Unreal Editor plugin**; together they turn broad asset requests into narrow workflows with structured evidence an agent can act on.
+The repository contains a **.NET CLI** and an **Unreal Editor plugin**. Together they turn broad asset requests into narrow workflows with deterministic paths, engine calls, quarantine checks, validation gates, hashes, approval packets, rollback records, and structured reports an agent can read and act on.
 
-> Unreal Tools is not an Epic Games, Unreal Engine, or OpenAI product.
+> UnrealTools is an independent project. It is not affiliated with or endorsed by Epic Games, Unreal Engine, UEFN, Fortnite, or OpenAI.
 
 ## What It Does
 
-- **Create &amp; edit with fewer prompt steps** — import, validate, repair, observe, and report on Unreal assets through narrow CLI flows and UE-side automation instead of manual editor work.
-- **Download with quarantine** — hold external and downloaded files under provenance, license, file-type, and safety checks before they enter real project paths.
-- **Validate and test with the engine** — deterministic commandlet flows plus live-editor paths where Unreal itself is the meaningful source of truth.
-- **Observe &amp; report for agents** — structured JSON reports, logs, hashes, and rendered observations an agent can read and act on instead of guessing.
-- **Approve, then write** — generate approval packets before any write to a target project.
-- **Export with evidence** — move `.uasset` package sets with rollback manifests and SHA-256 hashes; UEFN export supported.
-- **Separate the claims** — keep file-staging, engine visibility, and publishing as distinct, independently proven gates.
-- **Gate the software in CI** — deterministic .NET CLI and report-contract checks for continuous integration and maintainer review, without pretending GitHub Actions proves real Unreal runtime behavior.
+- **Import, edit, and repair assets:** run narrow CLI flows and UE-side automation instead of manual editor steps.
+- **Quarantine external files:** hold downloaded content behind provenance, license, file-type, and safety checks before it enters real project paths.
+- **Validate with Unreal:** use commandlet flows and live-editor paths where the engine is the meaningful source of truth.
+- **Observe and report:** produce JSON reports, logs, hashes, and rendered observations that are useful to both maintainers and agents.
+- **Approve before writes:** generate approval packets before changing a target project.
+- **Export with evidence:** move `.uasset` package sets with rollback manifests and SHA-256 hashes, including UEFN content-directory staging.
+- **Separate the claims:** keep file staging, engine visibility, and publishing as distinct gates.
+- **Gate the software in CI:** run deterministic .NET CLI and report-contract checks without pretending GitHub Actions proves real Unreal runtime behavior.
 
 ## Proof Boundaries
 
-Unreal Tools is intentionally conservative about what each report proves.
+UnrealTools is intentionally conservative about what each report proves.
 
 - **Engine proof** means the configured Unreal Editor or commandlet workflow produced the reported validation, observation, build, or audit evidence.
 - **File-staging proof** means exported package files match recorded size and SHA-256 evidence at the configured destination.
@@ -65,10 +65,13 @@ dotnet build .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release
 dotnet run --project .\tests\CodexUefnTools.Tests\CodexUefnTools.Tests.csproj -c Release
 ```
 
-Configure your local project paths:
+Configure your local project paths. Use paths from your own machine; these examples show the expected shape:
 
 ```powershell
-dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- init --sandbox "<UE_PROJECT_PATH>" --uefn "<EXPORT_TARGET_PROJECT_PATH>"
+$SandboxProject = "C:\UnrealProjects\UnrealToolsSandbox\UnrealToolsSandbox.uproject"
+$UefnProject = "$env:USERPROFILE\Documents\Fortnite Projects\MyIsland"
+
+dotnet run --project .\src\CodexUefnTools.Cli\CodexUefnTools.Cli.csproj -c Release -- init --sandbox $SandboxProject --uefn $UefnProject
 ```
 
 Install and build the Unreal plugin for the configured project:
@@ -114,8 +117,8 @@ Please report security issues privately. See [SECURITY.md](SECURITY.md).
 
 ## Support
 
-Use GitHub Issues for reproducible Unreal Tools bugs, docs gaps, and focused feature requests. See [SUPPORT.md](SUPPORT.md) for scope and Epic/Unreal support boundaries.
+Use GitHub Issues for reproducible UnrealTools bugs, docs gaps, and focused feature requests. See [SUPPORT.md](SUPPORT.md) for scope and Epic/Unreal support boundaries.
 
 ## License
 
-Unreal Tools is licensed under the [MIT License](LICENSE).
+UnrealTools is licensed under the [MIT License](LICENSE).
