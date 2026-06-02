@@ -106,7 +106,7 @@ Asset-specific commands depend on the domain and runtime. Prefer the narrowest c
 
 ## Contributing
 
-Contributions are welcome after the project is public. Start with [CONTRIBUTING.md](CONTRIBUTING.md), keep changes scoped, and include the narrowest deterministic proof command for the behavior you changed.
+Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), keep changes scoped, and include the narrowest deterministic proof command for the behavior you changed.
 
 ## Security
 
