@@ -8,9 +8,8 @@
 
 [![CI](https://github.com/ThatNerdChris/UnrealTools/actions/workflows/ci.yml/badge.svg)](https://github.com/ThatNerdChris/UnrealTools/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Project page](https://img.shields.io/badge/Project%20page-thatnerdchris.github.io-0b827c)](https://thatnerdchris.github.io/UnrealTools/)
 
-[Project page](https://thatnerdchris.github.io/UnrealTools/) · [What it does](#what-it-does) · [Quickstart](#quickstart) · [Proof boundaries](#proof-boundaries) · [Docs](#documentation)
+[What it does](#what-it-does) · [Quickstart](#quickstart) · [Proof boundaries](#proof-boundaries) · [Docs](#documentation)
 
 </div>
 
@@ -99,11 +98,10 @@ Asset-specific commands depend on the domain and runtime. Prefer the narrowest c
 | `scripts/` | Validation and smoke-test helpers. |
 | `skills/` | Repo-local agent workflow guidance. |
 | `test-assets/` | Small fixtures with documented provenance. |
-| `docs/` | Current limits, evidence notes, and the project page. |
+| `docs/` | Current limits, evidence notes, and supporting documentation. |
 
 ## Documentation
 
-- [Project page](https://thatnerdchris.github.io/UnrealTools/) — overview of what the toolkit does and how agents use it.
 - [Historical evidence index](docs/historical-evidence-index.md) points to older evidence files. Treat those as historical proof notes, not setup instructions.
 
 ## Contributing
